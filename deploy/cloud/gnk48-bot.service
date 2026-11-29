@@ -1,0 +1,28 @@
+# GNK48 QQ 机器人（bot.py）。安装方法见 deploy/cloud/README.md 第 8 节；默认不设置开机自启，切换日验证通过后才启用（第 9 节）。
+# 密钥只放在项目根目录的 .env 里，由程序自己读取；这个单元里不放任何密钥。
+# 代码与数据都在 /home/ubuntu 下，所以不写 ProtectHome / ProtectSystem。
+[Unit]
+Description=GNK48 QQ bot (bot.py)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/gnk48-agent
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/bin/bash /home/ubuntu/gnk48-agent/deploy/cloud/wait_for_db.sh
+ExecStart=/home/ubuntu/gnk48-agent/.venv/bin/python bot.py
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=60
+MemoryMax=5G
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
