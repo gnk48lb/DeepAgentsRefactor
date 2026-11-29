@@ -2,6 +2,7 @@
 set -euo pipefail
 # 把代码回退到某个提交：停服务 → git checkout --detach → uv sync --locked → 启动 → 确认起来了。
 # 只动代码，不动 storage/；回退后 HEAD 是 detached 的，下次运行 update.sh 会先切回 main。
+# 服务原本没在运行、也没有 enable 时，不停也不启动它，只回退代码（规则与 update.sh 一致）。
 #
 # 用法：deploy/cloud/rollback.sh [COMMIT] [--yes]
 #   COMMIT  要回到的提交；不写就读 $GNK48_DATA_DIR/last_good_commit（update.sh 在每次更新前记下的）
@@ -79,29 +80,50 @@ if (( ASSUME_YES == 0 )); then
   fi
 fi
 
-echo "停止 ${SERVICE}…"
-run_systemctl stop "$SERVICE" || exit 1
+# 启动规则与 update.sh 一致：回退前服务在运行、或已经 enable，回退后才启动它；
+# 否则只回退代码（切换日之前别把 bot 拉起来，Windows 上的 bot 可能还在跑）。服务没装或命令返回非 0 都当作“否”。
+was_active=0
+should_start=0
+if systemctl is-active --quiet "$SERVICE"; then
+  was_active=1
+  should_start=1
+elif systemctl is-enabled --quiet "$SERVICE" 2>/dev/null; then
+  should_start=1
+fi
+
+if (( was_active == 1 )); then
+  echo "停止 ${SERVICE}…"
+  run_systemctl stop "$SERVICE" || exit 1
+fi
 git checkout --detach "$target"
 uv sync --locked
-echo "启动 ${SERVICE}…"
-run_systemctl start "$SERVICE" || exit 1
+if (( should_start == 1 )); then
+  echo "启动 ${SERVICE}…"
+  run_systemctl start "$SERVICE" || exit 1
+else
+  echo "${SERVICE} 原本没在运行，也没有设置开机自启，回退后不启动它；需要时手动: sudo -n systemctl start ${SERVICE}"
+fi
 
 status=0
-active=0
-for (( i = 0; i < 30; i++ )); do
-  if systemctl is-active --quiet "$SERVICE"; then
-    active=1
-    break
+if (( should_start == 1 )); then
+  active=0
+  for (( i = 0; i < 30; i++ )); do
+    if systemctl is-active --quiet "$SERVICE"; then
+      active=1
+      break
+    fi
+    sleep 1
+  done
+  echo "── ${SERVICE} 最近 20 行日志 ──"
+  journalctl -u "$SERVICE" -n 20 --no-pager || echo "（读不到日志：把 ubuntu 加进 systemd-journal 组，或自己用 journalctl 看）"
+  if (( active == 1 )); then
+    echo "✅ 已回退到 ${target:0:12}，${SERVICE} 是 active。"
+  else
+    echo "❌ 30 秒内 ${SERVICE} 没有变成 active（现在是: $(systemctl is-active "$SERVICE" || true)）。先看上面的日志。"
+    status=1
   fi
-  sleep 1
-done
-echo "── ${SERVICE} 最近 20 行日志 ──"
-journalctl -u "$SERVICE" -n 20 --no-pager || echo "（读不到日志：把 ubuntu 加进 systemd-journal 组，或自己用 journalctl 看）"
-if (( active == 1 )); then
-  echo "✅ 已回退到 ${target:0:12}，${SERVICE} 是 active。"
 else
-  echo "❌ 30 秒内 ${SERVICE} 没有变成 active（现在是: $(systemctl is-active "$SERVICE" || true)）。先看上面的日志。"
-  status=1
+  echo "✅ 已回退到 ${target:0:12}（只回退了代码）。"
 fi
 
 echo

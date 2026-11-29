@@ -594,6 +594,23 @@ def _a6_update_and_rollback(sb):
     # 指定提交
     rc, out, calls = sb.run("rollback.sh", v1, "--yes")
     assert rc == 0 and sb.head() == v1, out
+    assert "回退后不启动它" not in out, "服务在运行时不该出现“不启动”的说明"
+    # 服务没在跑、也没 enable：只回退代码，不 stop 也不 start（切换日之前别把 bot 拉起来），说明手动启动的办法，退出 0
+    rc, out, calls = sb.run("rollback.sh", v3, "--yes", state="inactive")
+    assert rc == 0, out
+    _assert_sequence(calls, ["git checkout --detach", "uv sync --locked"], "rollback（服务没在跑也没 enable）")
+    assert not any(c.startswith(("systemctl stop", "systemctl start")) for c in sb.all_calls()), f"不该 stop 也不该 start: {sb.all_calls()}"
+    assert sb.head() == v3 and not sb.on_branch()
+    assert sb.state.read_text(encoding="utf-8").strip() == "inactive", "服务应仍是 inactive"
+    assert "回退后不启动它" in out and "sudo -n systemctl start gnk48-bot" in out, f"要说明没启动以及手动启动的办法: {out}"
+    assert _tree_digest(sb.deploy / "storage") == storage_before, "rollback 不该动 storage/"
+    # 服务没在跑、但已 enable：不 stop，但要 start，最终是 active（enable 表示这台机器要它一直跑）
+    rc, out, calls = sb.run("rollback.sh", v2, "--yes", state="inactive", enabled=True)
+    assert rc == 0, out
+    _assert_sequence(calls, ["git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"], "rollback（没在跑但已 enable）")
+    assert not any(c.startswith("systemctl stop") for c in sb.all_calls()), f"没在跑就不该 stop: {sb.all_calls()}"
+    assert sb.head() == v2 and sb.state.read_text(encoding="utf-8").strip() == "active", "应已启动并是 active"
+    assert "回退后不启动它" not in out
     # 没记录又没给参数：报错，不调用 systemctl
     (sb.data / "last_good_commit").unlink()
     rc, out, calls = sb.run("rollback.sh", "--yes")
@@ -745,6 +762,21 @@ def test_a7_runbook():
             assert "systemctl enable" not in body, f"systemctl enable 只能出现在第 9 节，第 {no} 节里也有"
     assert "systemctl enable" in sections[9], "第 9 节要有 systemctl enable"
     assert text.count("systemctl enable") == sections[9].count("systemctl enable")
+
+    # 第 5 节：只有 Milvus Lite 目录那条 rsync 带 --delete（演练时大鸡上的 Lite 目录被 main.py 改过，传完必须和 Windows 侧完全一致），
+    # data/、BM25 模型、SQLite 库那三条不能带（它们不能让目标端少文件）；Lite 那条仍要先 --dry-run
+    rsync_cmds = [ln.strip() for ln in sections[5].splitlines() if ln.strip().startswith("rsync ")]
+    assert len(rsync_cmds) == 4, f"第 5 节应有 4 条 rsync 命令，实际 {len(rsync_cmds)} 条: {rsync_cmds}"
+    lite_cmds = [c for c in rsync_cmds if "gnk48_agent_collection.db/" in c]
+    assert len(lite_cmds) == 1, f"第 5 节里 Milvus Lite 目录的 rsync 应恰好一条: {lite_cmds}"
+    assert "--delete" in lite_cmds[0] and "--dry-run" in lite_cmds[0], f"Lite 目录那条 rsync 要带 --delete 且保留 --dry-run: {lite_cmds[0]}"
+    for cmd in rsync_cmds:
+        if cmd not in lite_cmds:
+            assert "--delete" not in cmd, f"只有 Lite 目录那条 rsync 能带 --delete: {cmd}"
+    assert "deleting" in sections[5], "第 5 节要提醒逐行看 dry-run 输出里以 deleting 开头的行"
+    # 第 9 节第 3 步（切换日重传）也要用带 --delete 的写法，而不是“同第 5 步”的含糊指代
+    step3 = re.search(r"(?m)^3\. (.*)$", sections[9])
+    assert step3 and "--delete" in step3.group(1), "第 9 节第 3 步要写明 Lite 目录用 --delete"
 
     allowed_missing = {"deploy/cloud/.env"}                      # 运维自己从 .env.example 复制出来的（被 git 忽略）
     for ref in set(re.findall(r"(?:deploy/cloud|scripts)/[A-Za-z0-9_./-]*[A-Za-z0-9_/]", text)):
