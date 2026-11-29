@@ -200,8 +200,8 @@ ssh <ssh别名> 'mkdir -p /home/ubuntu/gnk48-agent/data /home/ubuntu/gnk48-agent
 # 1) data/ 整个目录（Windows 侧：先关掉 bot.py、所有 main.py 和正在写 data/ 的脚本）
 rsync -avh --dry-run "$SRC/data/" <ssh别名>:/home/ubuntu/gnk48-agent/data/
 
-# 2) Milvus Lite 目录（Windows 侧：必须先关掉所有会打开 Milvus Lite 的进程：bot.py、main.py、跑过知识库的脚本）
-rsync -avh --dry-run "$SRC/storage/gnk48_agent_collection.db/" <ssh别名>:/home/ubuntu/gnk48-agent/storage/gnk48_agent_collection.db/
+# 2) Milvus Lite 目录（Windows 侧：必须先关掉所有会打开 Milvus Lite 的进程：bot.py、main.py、跑过知识库的脚本）。只有这一条带 --delete，见下面的说明
+rsync -avh --delete --dry-run "$SRC/storage/gnk48_agent_collection.db/" <ssh别名>:/home/ubuntu/gnk48-agent/storage/gnk48_agent_collection.db/
 
 # 3) BM25 模型（Windows 侧：先关掉 bot.py 与 main.py，它们启动时会读写这两个文件）
 rsync -avh --dry-run "$SRC/storage/bm25_model.json" "$SRC/storage/av_bm25_model.json" <ssh别名>:/home/ubuntu/gnk48-agent/storage/
@@ -211,6 +211,13 @@ rsync -avh --dry-run "$SRC/storage/sessions.db" "$SRC/storage/schedules.db" <ssh
 ```
 
 预期：每条命令的 dry-run 末尾打印 `sent ... bytes  received ... bytes` 和 `(DRY RUN)`，列出将要传的文件。确认后去掉 `--dry-run` 再跑一遍。
+
+**第 2 条（Milvus Lite 目录）为什么带 `--delete`：**
+
+- 演练期间你会在大鸡上跑 `main.py`，它会改动大鸡上的 Lite 目录（新增、改写文件）。切换日再从 Windows 重传时，如果不删掉 Windows 侧已经没有的文件，新旧文件会混在一起，Lite 可能读到过期数据，甚至打不开。所以这一条传完必须和 Windows 侧完全一致，不能新旧文件混在一起。
+- `--delete` 会删掉目标目录里源端没有的文件，所以源和目标都必须是 Lite 目录本身、路径以 `/` 结尾（上面的写法就是），源和目标也不要写反。**dry-run 输出里以 `deleting` 开头的行要逐行看过**，确认都在 `gnk48_agent_collection.db` 目录里，再去掉 `--dry-run`。要删的文件数量明显不对（比如几乎整个目录都要删），先停下来，不要真传。
+- 第一次同步时目标目录还不存在，没有 `deleting` 行是正常的。
+- 第 1、3、4 条（`data/`、两个 BM25 文件、两个 SQLite 文件）**不要**加 `--delete`。
 
 传完在大鸡上看一眼：
 
@@ -325,7 +332,7 @@ sudo rm /etc/systemd/system/gnk48-bot.service && sudo systemctl daemon-reload
 
 1. **Windows 上**停掉 `bot.py` 与所有 `main.py`（任务管理器里确认没有 python 进程在占着项目目录）。
 2. **大鸡上**确认没有 bot 在跑：`pgrep -af 'bot.py|main.py' || echo "没有在跑"`，以及 `systemctl is-active gnk48-bot || true`（应是 inactive）。
-3. 重新 `rsync` 最新的 Lite 目录、`sessions.db`、`schedules.db`（命令同第 5 步的第 2 与第 4 条，先 `--dry-run`；Windows 侧要先关掉的进程同第 5 步）。
+3. 重新 `rsync` 最新的 Lite 目录、`sessions.db`、`schedules.db`（Windows 侧要先关掉的进程同第 5 步）：Lite 目录用第 5 步第 2 条的命令（带 `--delete`，先 `--dry-run`，逐行看 `deleting` 行，确认都在 `gnk48_agent_collection.db` 目录里再真传）；`sessions.db` 与 `schedules.db` 用第 5 步第 4 条（先 `--dry-run`）。原因：演练期间大鸡上的 Lite 目录被 `main.py` 改过，必须还原成 Windows 侧的样子。
 4. 删掉大鸡上演练留下的 `storage/checkpoints.db` 及其 `-wal`、`-shm`。演练产生的对话上下文与你真实会话用的是同一批会话 ID，不删会混进真实会话。**只删这三个文件**：
    ```bash
    rm -f /home/ubuntu/gnk48-agent/storage/checkpoints.db /home/ubuntu/gnk48-agent/storage/checkpoints.db-wal /home/ubuntu/gnk48-agent/storage/checkpoints.db-shm
@@ -395,7 +402,7 @@ systemctl show gnk48-bot -p NRestarts -p MemoryCurrent        # 重启次数与�
 
 **更新：** `deploy/cloud/update.sh [--ref REF] [--yes]`。流程：检查工作区干净、有 `.env` → 拉取并对比 → 打印新增的提交与改动文件并询问 → 记录当前提交到 `/home/ubuntu/gnk48-data/last_good_commit` → 停服务 → 冷备份 → 合并（分支）或 `checkout --detach`（tag / 提交号）→ `uv sync --locked` → 启动 → 最多等 30 秒确认 active 并打印最近 20 行日志。启动失败不会自动回退，按提示运行 `rollback.sh`。工作区有未提交改动时它会拒绝，不会去动你的改动；仓库里的 `gnk48-bot.service` 与 `/etc` 里的不一致时只打印提醒和重装命令，不改 `/etc`。服务原本没在运行、也没设置开机自启时，更新代码后不会把它启动起来（避免切换日之前误把 bot 拉起来）。
 
-**回退：** `deploy/cloud/rollback.sh [COMMIT] [--yes]`，不给 COMMIT 就回到 `last_good_commit`。只回退代码，不动 `storage/`；结尾会打印“数据也要回退”的手动步骤（先停服务，把 `storage` 改名成 `storage.bad-<时间>`，再从选定的备份解包），脚本不执行。回退后 HEAD 是 detached 的，下次 `update.sh` 会先切回 `main`。
+**回退：** `deploy/cloud/rollback.sh [COMMIT] [--yes]`，不给 COMMIT 就回到 `last_good_commit`。只回退代码，不动 `storage/`；结尾会打印“数据也要回退”的手动步骤（先停服务，把 `storage` 改名成 `storage.bad-<时间>`，再从选定的备份解包），脚本不执行。回退后 HEAD 是 detached 的，下次 `update.sh` 会先切回 `main`。启动规则与上面的更新一致：回退前服务在运行、或者已经设置开机自启，回退后才会启动它；否则只回退代码，并打印手动启动的命令（`sudo -n systemctl start gnk48-bot`），不替你启动（避免切换日之前误把 bot 拉起来，和 Windows 上还在跑的 bot 同时连 QQ）。
 
 **备份：** `deploy/cloud/backup.sh [--keep N] [--dir DIR]`。冷备份 `storage/`（排除 `browser_profile` 与 `outbox_debug`，不含 `.env`），默认放 `/home/ubuntu/gnk48-data/backups`，权限 600，只保留最新 8 个。服务在跑就先停、打包完自动启动（原本没在跑就不碰它）。每周一次的 crontab 示例（`crontab -e` 里加这一行；备份会短暂停服务，选低峰时间）：
 
