@@ -292,7 +292,8 @@ def check_neo4j(driver, expected, n) -> list:
 def _milvus_count(client, name: str) -> int:
     """先试 query count(*)，不行退到 get_collection_stats 的 row_count；两种都失败就抛 RuntimeError。
 
-    query 带上 id >= 0：本仓库对每个集合的 query 都带这个永远为真的条件（Milvus Lite 的 query 需要 filter）。"""
+    query 带上 id >= 0：沿用本仓库里不带其它条件的 query 的写法（knowledge_base.py、builder.py、memory/store.py）；
+    Lite 对空 filter 的态度本机验证不了，所以不赌。"""
     errors = []
     try:
         rows = client.query(collection_name=name, filter="id >= 0", output_fields=["count(*)"])
