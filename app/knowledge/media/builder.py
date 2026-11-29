@@ -225,25 +225,7 @@ class MediaDataBuilder:
         tx.run(query, batch=batch)
 
     def _compute_graph_weights(self):
-        logger.info("Computing graph weights...")
-        with self.neo4j_driver.session() as session:
-            co_star_query = """
-            MATCH (p1)-[:ACTED_IN]->(w:Work)<-[:ACTED_IN]-(p2)
-            WHERE (p1:Actress OR p1:Actor) AND (p2:Actress OR p2:Actor) AND elementId(p1) < elementId(p2)
-            WITH p1, p2, count(w) AS co_star_count
-            MERGE (p1)-[r:CO_STARRED_WITH]-(p2)
-            SET r.co_star_count = co_star_count
-            """
-            session.run(co_star_query)
-            
-            known_for_tag_query = """
-            MATCH (a:Actress)-[:ACTED_IN]->(w:Work)-[:HAS_TAG]->(t:Tag)
-            WITH a, t, count(w) AS weight
-            MERGE (a)-[r:KNOWN_FOR_TAG]->(t)
-            SET r.weight = weight
-            """
-            session.run(known_for_tag_query)
-        logger.info("Graph weights computed.")
+        compute_graph_weights(self.neo4j_driver)
 
     def _milvus_insert_batch(self, batch: List[Dict[str, Any]]):
         codes = []
@@ -303,6 +285,90 @@ class MediaDataBuilder:
             })
             
         self.client.insert(collection_name=self.collection_name, data=data)
+
+
+def compute_graph_weights(driver) -> None:
+    """计算共演与擅长标签两种图关系的权重（只用 MERGE 与 SET，可重复执行）。
+
+    由 MediaDataBuilder._compute_graph_weights 与 rebuild_graph_from_file 共用；driver 由调用方负责关闭。"""
+    logger.info("Computing graph weights...")
+    with driver.session() as session:
+        co_star_query = """
+            MATCH (p1)-[:ACTED_IN]->(w:Work)<-[:ACTED_IN]-(p2)
+            WHERE (p1:Actress OR p1:Actor) AND (p2:Actress OR p2:Actor) AND elementId(p1) < elementId(p2)
+            WITH p1, p2, count(w) AS co_star_count
+            MERGE (p1)-[r:CO_STARRED_WITH]-(p2)
+            SET r.co_star_count = co_star_count
+            """
+        session.run(co_star_query)
+
+        known_for_tag_query = """
+            MATCH (a:Actress)-[:ACTED_IN]->(w:Work)-[:HAS_TAG]->(t:Tag)
+            WITH a, t, count(w) AS weight
+            MERGE (a)-[r:KNOWN_FOR_TAG]->(t)
+            SET r.weight = weight
+            """
+        session.run(known_for_tag_query)
+    logger.info("Graph weights computed.")
+
+
+def rebuild_graph_from_file(file_path: str, *, batch_size: int = 500, driver=None) -> dict:
+    """只写 Neo4j 的图谱重建：不碰 Milvus、不调嵌入模型、不读写 BM25 文件。
+
+    用于 Milvus Lite 目录整体复制到新机器之后：av_works 非空，init_av_graph_rag 只补约束，
+    不会再建图，Neo4j 是空的。这里按 build_from_file 同样的方式把 work.jsonl 写进图：
+    约束 → 分批 MERGE → 权重。只用 MERGE 与 SET，重复运行结果不变，不删任何东西。
+
+    driver 为 None 时自己建并在结束时（含异常）关闭；调用方传进来的 driver 不关闭。
+    源文件按行流式读取：空行忽略；某行不是合法 JSON 抛 ValueError（只带行号，不带行内容）；
+    没有非空 code 的行计入 skipped 并跳过（与 scripts/migrate_to_mysql.py 一致）。
+    返回 {"rows": 写入的行数, "skipped": 跳过的行数, "batches": 批数}。"""
+    if batch_size < 1:
+        raise ValueError(f"batch_size 必须 >= 1，收到 {batch_size}")
+    own_driver = driver is None
+    if own_driver:
+        driver = GraphDatabase.driver(config.NEO4J_URI, auth=(config.NEO4J_USER, config.NEO4J_PASSWORD))
+    try:
+        driver.verify_connectivity()
+        with driver.session() as session:
+            for stmt in GRAPH_SCHEMA_STATEMENTS:
+                session.run(stmt)
+
+        stats = {"rows": 0, "skipped": 0, "batches": 0}
+
+        def _flush(batch: List[Dict[str, Any]]) -> None:
+            with driver.session() as session:
+                session.execute_write(MediaDataBuilder._neo4j_merge_batch, batch)
+            stats["rows"] += len(batch)
+            stats["batches"] += 1
+
+        batch: List[Dict[str, Any]] = []
+        with open(file_path, "r", encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    raise ValueError(f"{file_path} 第 {lineno} 行不是合法的 JSON") from None
+                if not isinstance(row, dict) or not row.get("code"):
+                    stats["skipped"] += 1
+                    continue
+                batch.append(row)
+                if len(batch) >= batch_size:
+                    _flush(batch)
+                    batch = []
+        if batch:
+            _flush(batch)
+
+        compute_graph_weights(driver)
+        return stats
+    finally:
+        if own_driver:
+            try:
+                driver.close()
+            except Exception as e:
+                logger.warning(f"关闭 Neo4j driver 异常: {e}")
 
 
 if __name__ == "__main__":

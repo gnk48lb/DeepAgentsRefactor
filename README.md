@@ -338,6 +338,8 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 
 **从 desktop 迁到 cloud 要知道的**：`sessions.db` 里 Windows 时代留下的文件事件路径是 `/workspace/inbox/...`，cloud 下会被判为失效（清单块会请用户重新发送），这是预期行为；Modal 令牌没配齐时，cloud 里没有 CodeAgent，所有人的文件附件都会收到“当前未启用云端代码环境……”。对应的离线测试是 `tests/smoke_cloud_mode.py`（配置、编排、提示词、Modal 门控）与 `tests/smoke_cloud_service.py`（服务层），见第 8 节。
 
+**迁到 cloud 时的数据步骤**：把 Windows 上的 Milvus Lite 目录整个复制到云主机后，`av_works` 已经有数据，启动时的 `init_av_graph_rag` 只在 `av_works` 为空时才建图（非空只补约束），所以云主机上的 Neo4j 是空的，MediaAgent 的图谱查询会全空却不报错。用 `uv run python scripts/rebuild_av_graph.py [--file PATH] [--batch-size N]` 按 `data/graphrag/work.jsonl` 重建：只写 Neo4j（约束、`MERGE`、权重的 `SET`），不碰 Milvus、不调嵌入模型、不读写 BM25 文件；没有清库选项，重复运行结果不变。迁完用 `uv run python scripts/verify_cloud_data.py` 一次校验：文件齐不齐、Milvus Lite / Neo4j / MySQL 的数量（与 `deploy/cloud/expected_counts.json` 里 2026-11-26 Windows 本机快照比较，`--no-compare` 可以不比）、MySQL 账号是不是只读、知识库元数据里的 Windows 反斜杠路径在 Linux 上能不能解析到真实文件；对三个库都只读，有 FAIL 时退出码为 1，`--skip-milvus`、`--skip-neo4j`、`--skip-mysql` 可以跳过某一项。Milvus Lite 目录同一时刻只允许一个进程打开，校验前先 `sudo systemctl stop gnk48-bot` 并确认没有在跑 `main.py`。对应的离线测试是 `tests/smoke_cloud_data.py`，见第 8 节。
+
 ---
 
 ## 3. 目录结构
@@ -418,6 +420,8 @@ DeepAgentsRefactor/
 │       └── session_log.py    # 事件日志镜像（mirror_messages）与命令输出格式化
 ├── deploy/                   # 部署配置
 │   ├── docker-compose.yml    # Neo4j 等后台服务容器编排
+│   ├── cloud/
+│   │   └── expected_counts.json # 迁到云主机后 verify_cloud_data.py 比较的期望数量（2026-11-26 Windows 本机快照）
 │   └── sandbox/              # Docker 沙箱镜像定义
 │       └── Dockerfile
 ├── mcp_servers/              # 独立 MCP 服务实现
@@ -430,6 +434,8 @@ DeepAgentsRefactor/
 │   ├── manage_sessions.py    # 会话管理工具 (list/show/delete，list 支持 --user；彻底删除会话与其 checkpoint)
 │   ├── build_modal_image.py  # 构建并发布 Modal 云端沙箱镜像，并在临时沙箱里验收（手动运行；--check-only 只验收）
 │   ├── manage_modal_sandboxes.py # 手动管理 Modal 云端沙箱：list / kill --all / kill --user <哈希前缀>
+│   ├── rebuild_av_graph.py   # 按 work.jsonl 重建 Neo4j 图谱（只写 Neo4j：MERGE 与 SET，可重复运行；迁到 cloud 后用）
+│   ├── verify_cloud_data.py  # 云端数据校验（只读）：文件、Milvus Lite / Neo4j / MySQL 数量、MySQL 账号只读、知识库元数据路径
 │   └── migrate_to_mysql.py   # 数据迁移至 MySQL
 ├── skills/                   # deepagents 官方 Skills 目录（owner 用）
 │   └── matplotlib-chart/     # Matplotlib 绘图规范技能
@@ -451,6 +457,7 @@ DeepAgentsRefactor/
 │   ├── smoke_chat_service.py # chat_service 服务层离线冒烟测试
 │   ├── smoke_cloud_mode.py   # DEPLOY_MODE=cloud 离线冒烟测试：配置解析、desktop 回归、云端 KnowledgeAgent 与读网页工具、知识库路径归一、云端提示词、云端构建与启动期断言、Modal 门控、browser_use 惰性导入
 │   ├── smoke_cloud_service.py# DEPLOY_MODE=cloud 服务层离线冒烟测试：文件落地与回执、/reset /whoami /stop、失败回合、启动与关闭，以及 desktop 回归（自成一体，不 import 其他 smoke 模块）
+│   ├── smoke_cloud_data.py   # 云端数据工具离线冒烟测试：图谱重建只写 Neo4j、数据校验脚本的流程与只读保证（假 driver / 假连接 / 假 Milvus 客户端，自成一体）
 │   ├── smoke_file_agent.py   # FileAgent 离线冒烟测试
 │   ├── smoke_host_shell.py   # 宿主机命令运行器离线冒烟测试
 │   ├── smoke_knowledge.py    # 知识库离线冒烟测试
@@ -688,7 +695,7 @@ uv run python tests/live_modal.py --live
 uv run python tests/run_smoke.py
 ```
 
-测试包含以下 22 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
+测试包含以下 23 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
 3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
@@ -717,6 +724,8 @@ uv run python tests/run_smoke.py
 21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（9 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入。
 
 22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（没有模块级 `is_cloud_mode()` 调用或缓存，cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器）。
+
+23. `tests/smoke_cloud_data.py`：云端数据工具（`scripts/rebuild_av_graph.py` 与 `scripts/verify_cloud_data.py`）的离线冒烟测试（6 个场景，自成一体：假 Neo4j driver、假 MySQL 连接、假 Milvus 客户端，不连任何真实库）：D1 `compute_graph_weights` 只执行两条原文 Cypher、`_compute_graph_weights` 只是委托，D2 `rebuild_graph_from_file` 的执行顺序、计数、driver 的开关与坏输入的报错（含脚本入口的退出码），D3 重建只写 Neo4j（Milvus、嵌入模型、BM25 文件换成绊线，执行过的语句里没有破坏性关键字），D4 校验脚本的纯函数（数量比较、只读授权判断、`work.jsonl` 计数、元数据路径解析），D5 校验脚本的流程（退出码、`--skip-*` 与 `--no-compare`、锁错误提示、Lite 目录不存在时不打开 Milvus、输出里没有密码），D6 静态检查（两个脚本与新函数里没有破坏性关键字，`--help` 正常且不 import 重依赖）。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 
