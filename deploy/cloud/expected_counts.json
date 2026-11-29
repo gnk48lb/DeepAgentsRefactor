@@ -1,0 +1,19 @@
+{
+  "snapshot": "2026-11-26 Windows 本机快照：scripts/verify_cloud_data.py 迁移后与它比较数量；memory 两个集合会随使用变化，不一致只记 INFO",
+  "milvus": {
+    "knowledge": 165,
+    "av_works": 99,
+    "user_memory": 2,
+    "user_memory_v2": 2
+  },
+  "neo4j": {
+    "nodes": 381,
+    "relationships": 1682,
+    "min_constraints": 6
+  },
+  "mysql": {
+    "works": 99,
+    "actresses": 71,
+    "work_actress": 112
+  }
+}
