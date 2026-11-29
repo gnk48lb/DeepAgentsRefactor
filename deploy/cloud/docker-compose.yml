@@ -1,0 +1,65 @@
+# 云主机（大鸡）上的数据库：只有 Neo4j 与 MySQL。Milvus 用 Lite，跑在 bot 进程里，不开容器。
+# 只绑 127.0.0.1，不开放公网端口；所有数据放在 GNK48_DATA_DIR 一个目录里（bind mount，目录要先用 ubuntu 用户建好，见 README）。
+# 用法（密码放在 deploy/cloud/.env，见 .env.example）：
+#   docker compose --env-file deploy/cloud/.env -f deploy/cloud/docker-compose.yml config --quiet   # 只验证
+#   docker compose --env-file deploy/cloud/.env -f deploy/cloud/docker-compose.yml up -d
+name: gnk48
+
+services:
+  # --- Neo4j：MediaAgent 的图谱查询 ---
+  neo4j:
+    image: neo4j:5.26
+    container_name: gnk48-neo4j
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?请在 deploy/cloud/.env 里设置 NEO4J_PASSWORD}
+      NEO4J_server_memory_heap_initial__size: 256M
+      NEO4J_server_memory_heap_max__size: 512M
+      NEO4J_server_memory_pagecache_size: 256M
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+      NEO4J_dbms_security_procedures_allowlist: apoc.*
+    volumes:
+      - ${GNK48_DATA_DIR:-/home/ubuntu/gnk48-data}/neo4j/data:/data
+      - ${GNK48_DATA_DIR:-/home/ubuntu/gnk48-data}/neo4j/logs:/logs
+      - ${GNK48_DATA_DIR:-/home/ubuntu/gnk48-data}/neo4j/plugins:/plugins
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "${NEO4J_PASSWORD:?请在 deploy/cloud/.env 里设置 NEO4J_PASSWORD}", "RETURN 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 90s   # 首次启动要下载 APOC
+
+  # --- MySQL：MediaAgent 的 SQL 查询（bot 只用只读账号） ---
+  mysql:
+    image: mysql:8.4
+    container_name: gnk48-mysql
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8964:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 deploy/cloud/.env 里设置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-av_db}
+      # 只给 mysql-init/01-readonly-user.sh 用：数据目录第一次初始化时创建只读账号
+      MYSQL_RO_USER: ${MYSQL_RO_USER:?请在 deploy/cloud/.env 里设置 MYSQL_RO_USER}
+      MYSQL_RO_PASSWORD: ${MYSQL_RO_PASSWORD:?请在 deploy/cloud/.env 里设置 MYSQL_RO_PASSWORD}
+    command:
+      - --character-set-server=utf8mb4
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=50
+      - --performance-schema=OFF
+    volumes:
+      - ${GNK48_DATA_DIR:-/home/ubuntu/gnk48-data}/mysql:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    mem_limit: 1g
+    healthcheck:
+      # $$ 让容器里的 shell 展开密码，不让 compose 把它插进命令行；-h 127.0.0.1 走 TCP，初始化期间的临时服务器（只开 socket）不会被误判为健康
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
