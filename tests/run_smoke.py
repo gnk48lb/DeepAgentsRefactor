@@ -28,6 +28,7 @@ SMOKES = [
     "tests/smoke_cloud_service.py",
     "tests/smoke_cloud_data.py",
     "tests/smoke_cloud_assets.py",
+    "tests/smoke_lite_paths.py",
     "tests/smoke_models.py",
     "tests/smoke_units.py",
     "tests/smoke_sandbox.py",
