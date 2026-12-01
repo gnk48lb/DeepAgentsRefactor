@@ -9,6 +9,9 @@ work.jsonl 里有非空 code 的行数 N 不随使用变化：MySQL works、Neo4
 
 Milvus Lite 目录同一时刻只允许一个进程打开：跑之前先 sudo systemctl stop gnk48-bot，并确认没有在跑 main.py。
 
+顺序：Lite 目录从 Windows 复制过来后，先跑 scripts/fix_lite_paths.py 修 manifest.json 里的路径，再跑本脚本。
+没修的 Lite 在 Linux 上读不到数据，所以本脚本在非 Windows 上会先扫一遍，没修就不打开它（输出一条 FAIL）。
+
 用法：
     uv run python scripts/verify_cloud_data.py [--expected PATH] [--no-compare]
                                                [--skip-milvus] [--skip-neo4j] [--skip-mysql]
@@ -26,6 +29,7 @@ import re
 import sys
 
 from app import config
+from app.infra import lite_manifest
 
 DEFAULT_EXPECTED = os.path.join(config.PROJECT_ROOT, "deploy", "cloud", "expected_counts.json")
 MYSQL_TABLES = ("works", "actresses", "work_actress")
@@ -203,6 +207,14 @@ def milvus_lite_present() -> tuple:
     return False, f"Milvus Lite 目录不存在（{_rel(path)}），跳过 Milvus 各项；不会去打开它，免得凭空建出一个空库"
 
 
+def find_unfixed_lite() -> list:
+    """还带着 Windows 反斜杠路径的 manifest：[(相对路径, 集合名)]。只在非 Windows 且 Lite 是本地目录时才扫（只读、很轻），其余返回空。"""
+    path = config.MILVUS_DB_PATH
+    if path.startswith("http://") or path.startswith("https://") or lite_manifest.host_is_windows():
+        return []
+    return lite_manifest.find_unfixed(path)
+
+
 def check_mysql(conn, expected, n) -> list:
     """b. 三张表的行数、与 work.jsonl 互相印证、账号只读。expected 是快照里的 mysql 一节（None 表示不比较），n 是 work.jsonl 有效行数。"""
     results = []
@@ -338,6 +350,12 @@ def check_milvus(client, names, expected, n) -> list:
         status, text = _count_result(label, actual, expected, key)
         if volatile and status == "FAIL":
             status, text = "INFO", text + "（会随使用变化，仅供参考）"
+        if key == "knowledge" and actual == 0:               # 不比快照（--no-compare）时也判
+            empty_note = "迁移后的知识库不该是空的，Lite 可能没读到数据，先看手册第 5 节的路径修复（5b）"
+            if status == "FAIL":
+                text += f"（{empty_note}）"
+            else:
+                status, text = "FAIL", f"{label}: 0 条。{empty_note}"
         results.append((status, text))
 
     if "av_works" in counts:
@@ -355,7 +373,9 @@ def check_milvus(client, names, expected, n) -> list:
             missing = find_missing_metadata_files(rows)
             if len(rows) >= METADATA_QUERY_LIMIT:
                 results.append(("INFO", f"知识库元数据路径: 条数达到单次查询上限 {METADATA_QUERY_LIMIT}，后面的没检查"))
-            if missing:
+            if not paths:
+                results.append(("INFO", f"知识库元数据路径: {kname} 里没有可检查的行（没读到带 source_path / image_path 的行），没检查"))
+            elif missing:
                 shown = "；".join(p[:120] for p in missing[:5])
                 results.append(("FAIL", f"知识库元数据路径: {len(paths)} 个不同路径里 {len(missing)} 个在 DATA_DIR 下找不到文件，例如: {shown}"))
             else:
@@ -495,10 +515,16 @@ def main(argv=None) -> int:
         else:
             emit([("PASS" if note.startswith("Milvus Lite") else "INFO", note)])
             client = None
-            try:
-                client = _open_milvus()
-            except Exception as e:
-                emit([("FAIL", f"Milvus: 打不开，{_brief(e)}。{LOCK_HINT}")])
+            unfixed = find_unfixed_lite()
+            if unfixed:                                       # 没修路径的 Lite 在 Linux 上读不到数据，不去打开它
+                emit([("FAIL", f"Milvus: 没有打开 Lite。{lite_manifest.unfixed_message(unfixed)}")])
+            else:
+                try:
+                    client = _open_milvus()
+                except lite_manifest.LiteManifestError as e:
+                    emit([("FAIL", f"Milvus: 没有打开 Lite。{e}")])
+                except Exception as e:
+                    emit([("FAIL", f"Milvus: 打不开，{_brief(e)}。{LOCK_HINT}")])
             if client is not None:
                 try:
                     emit(check_milvus(client, milvus_collection_names(), _section(expected, "milvus"), n))

@@ -4,6 +4,7 @@ import os
 import threading
 from pymilvus import MilvusClient
 from app import config
+from app.infra import lite_manifest
 
 client = None
 _lock = threading.Lock()
@@ -19,6 +20,13 @@ def get_client() -> MilvusClient:
                     db_dir = os.path.dirname(config.MILVUS_DB_PATH)
                     if db_dir:
                         os.makedirs(db_dir, exist_ok=True)
+                # 守卫（只在非 Windows 上启用）：Windows 生成的 Lite 目录复制过来后，manifest.json 里是反斜杠路径，
+                # 没修复就打开会读出 0 条，Lite 的恢复流程还会把真实数据文件当成孤儿文件清走。不自动修复，也不吞异常；单例保持 None，下次调用会再检查。
+                if (not config.MILVUS_DB_PATH.startswith("http://") and not config.MILVUS_DB_PATH.startswith("https://")
+                        and not lite_manifest.host_is_windows() and os.path.isdir(config.MILVUS_DB_PATH)):
+                    unfixed = lite_manifest.find_unfixed(config.MILVUS_DB_PATH)
+                    if unfixed:
+                        raise lite_manifest.LiteManifestError(lite_manifest.unfixed_message(unfixed))
                 # Use local Milvus DB Path from config, and disable keep_alive to prevent gRPC too_many_pings on Windows
                 client = MilvusClient(uri=config.MILVUS_DB_PATH, keep_alive=False)
     return client

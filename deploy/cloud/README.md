@@ -20,10 +20,11 @@
 ## 0. 约定与禁区
 
 - 不改防火墙（不碰 ufw、iptables、Oracle 控制台的安全列表），不开放任何公网端口：所有容器端口只绑 `127.0.0.1`。
-- 不改系统级配置，不装系统包。`/etc` 下只放一个 `gnk48-bot.service`，而且默认不设置开机自启，切换日验证通过后才启用（第 9 节）。
+- 不改系统级配置，不装系统包（唯一的例外：Ubuntu Minimal 镜像没有 rsync，第 1 节检查后缺了才装这一个）。`/etc` 下只放一个 `gnk48-bot.service`，而且默认不设置开机自启，切换日验证通过后才启用（第 9 节）。
 - 不要 `docker compose down -v`（会连数据卷一起删），不要碰 `magpie` 容器和它的数据卷，不要用 `docker volume`、`docker system` 一类全局命令。
 - 大鸡上永远不要运行 `uv run python main.py --rebuild`：它会强制重建知识库索引，要调用嵌入模型并重写向量库。
 - 两台机器不要同时跑 `bot.py`：QQ 机器人不能两处同时连，Milvus Lite 目录同一时刻也只允许一个进程打开。
+- 把 Windows 生成的 Milvus Lite 目录复制到大鸡之后，第 5 节的 5b（修路径）做完之前，任何会打开它的东西都不能运行：`verify_cloud_data.py`、`main.py`、`bot.py`、`gnk48-bot` 服务。没修路径的 Lite 在 Linux 上打开，读出来是 0 条，Lite 启动时的恢复流程还会把分区目录下的数据文件当成孤儿文件清走（在 Linux 上实测：打开一次，文件全没了；演练时大鸡上也是这样）。代码里加了守卫，会拒绝打开并提示，但不要靠它兜底。
 - 不要用 sudo 跑 `uv` 或 `python`（会把 `.venv` 和 `storage/` 变成 root 的）。
 - `.env` 不进 git，也不进备份（`backup.sh` 只打包 `storage/`，并明确排除 `.env`）；密码用 `read -rs` 读进变量，不写在命令行里。
 - 所有会改动大鸡状态的步骤，旁边都写了回退办法。先读完再动手。
@@ -34,8 +35,9 @@
 
 ```bash
 docker --version                      # 预期：Docker version 2x.x.x, build ...
-docker compose version                # 预期：Docker Compose version v2.x.x
+docker compose version                # 预期：Docker Compose version v2.x.x 或更高（演练时是 v5.8.0）
 uv --version                          # 预期：uv 0.x.x
+rsync --version | head -n 1           # 预期：第一行是 rsync  version 3.x.x ...（报 command not found 就看下面的说明）
 sudo -n true && echo "免密 sudo 可用"   # 预期：免密 sudo 可用（如果卡住或报 a password is required，先找我）
 free -h                               # 看 available 一列
 df -h /home                           # 看 Avail 一列
@@ -44,6 +46,8 @@ docker ps --format '{{.Names}}  {{.Status}}'   # 预期：能看到 magpie，状
 ```
 
 最低要求：可用内存 6 GiB、可用磁盘 10 GiB。不满足就先停下来，不要继续。
+
+Ubuntu Minimal 镜像默认没有 rsync 和 nano（演练时就是这样）。第 5 节要用 rsync：上面的 `rsync --version` 报 command not found，就只装这一个包：`sudo apt-get install -y rsync`（回退：`sudo apt-get remove -y rsync`）。其他系统包不要装；没有 nano 就用 `vi`，或者直接用手册里给的命令，不要为了编辑器去装包。
 
 ## 2. 取代码
 
@@ -113,10 +117,15 @@ CYPHER
 # 预期：count(*) 下面是一个大于 0 的数字（实测 190 左右）
 ```
 
-用只读账号登录 MySQL，确认能读、写被拒绝（密码用 `read -rs` 读进变量，不写在命令行里）：
+用只读账号登录 MySQL，确认能读、写被拒绝（密码用 `read -rs` 读进变量，不写在命令行里）。**分两段粘贴**：`read -rs` 会停下来等你输入密码，和后面的命令一起粘进去的话，它会把紧跟着的下一行当成密码读走。先只粘这一段，输完密码回车：
 
 ```bash
 read -rs -p "只读账号密码: " MYSQL_PWD; echo; export MYSQL_PWD
+```
+
+密码读好之后，再粘下面这一段：
+
+```bash
 docker exec -i -e MYSQL_PWD gnk48-mysql mysql -u gnk48_ro av_db <<'SQL'
 SELECT 1 AS can_read;
 SHOW GRANTS;
@@ -160,7 +169,7 @@ sudo rm -rf /home/ubuntu/gnk48-data/mysql && mkdir -p /home/ubuntu/gnk48-data/my
 | `WORKSPACE_DIR` 等 Windows 风格的路径项 | 删掉 | 例如 `C:\...` 在 Linux 上没有意义；cloud 下 `WORKSPACE_DIR` 不生效 |
 | `MILVUS_DB_PATH` | 用默认值（不写） | 默认是项目里的 `storage/` 下的 Lite 目录 |
 
-**从 Windows 原样复制的：** 各 API key（`GEMINI_API_KEY`、`SILICON_FLOW_API_KEY`、`HUGGINGFACEHUB_API_TOKEN`、`AMAP_API_KEY`、`TAVILY_API_KEY` 等）、QQ 机器人相关配置（`DRIVER`、`QQ_IS_SANDBOX`、`QQ_BOTS`）、`OWNER_USER_IDS`、`MODAL_TOKEN_ID`、`MODAL_TOKEN_SECRET`、`DEFAULT_TIMEZONE`、`SCHEDULER_ENABLED` 等。cloud 下 owner 的代码与所有人的文件接收都靠 Modal，读网页靠 `TAVILY_API_KEY`，这几项不要漏。
+**从 Windows 原样复制的：** 各 API key（`GEMINI_API_KEY`、`SILICON_FLOW_API_KEY`、`HUGGINGFACEHUB_API_TOKEN`、`AMAP_API_KEY`、`TAVILY_API_KEY` 等）、QQ 机器人相关配置（`DRIVER`、`QQ_IS_SANDBOX`、`QQ_BOTS`；这几项在 Windows 上可能写在 `.env.dev`（NoneBot 的开发环境文件）里而不是 `.env`，两个文件都查一遍，在哪个里面就按原值抄进大鸡的 `.env`）、`OWNER_USER_IDS`、`MODAL_TOKEN_ID`、`MODAL_TOKEN_SECRET`、`DEFAULT_TIMEZONE`、`SCHEDULER_ENABLED` 等。cloud 下 owner 的代码与所有人的文件接收都靠 Modal，读网页靠 `TAVILY_API_KEY`，这几项不要漏。
 
 **cloud 下不生效、可以删的：** `DOCKER_*`、`SANDBOX_*`、`HOST_SHELL_*`、`BROWSER_*`、`DESKTOP_VLM_*`、`MARKITDOWN_*`、`QQ_INBOX_TTL_DAYS`。
 
@@ -182,7 +191,7 @@ chmod 600 /home/ubuntu/gnk48-agent/.env
 
 ## 5. 同步状态文件（我手动，在 WSL 里执行）
 
-这一步由你手动做，脚本不做。下面命令在你 Windows 机器的 WSL 里执行；`<ssh别名>` 是你为大鸡配的 ssh Host 别名，`<Windows 项目目录>` 是项目在 WSL 里的路径（例如 `/mnt/d/...`）。**每条命令都先带 `--dry-run` 看一遍，确认无误再去掉它真传。** 两端都要有 `rsync`（Ubuntu 默认带；大鸡上没有的话先找我，不要自己装系统包）。
+这一步由你手动做，脚本不做。下面命令在你 Windows 机器的 WSL 里执行；`<ssh别名>` 是你为大鸡配的 ssh Host 别名，`<Windows 项目目录>` 是项目在 WSL 里的路径（例如 `/mnt/d/...`）。**每条命令都先带 `--dry-run` 看一遍，确认无误再去掉它真传。** 两端都要有 `rsync`（WSL 里的 Ubuntu 一般自带；大鸡的 Ubuntu Minimal 默认没有，装法见第 1 节）。
 
 要同步的：
 
@@ -228,9 +237,49 @@ ls -l /home/ubuntu/gnk48-agent/storage/
 
 回退：这些都是复制，Windows 侧的原件没动；大鸡上传错了就删掉 `/home/ubuntu/gnk48-agent/data` 与 `storage/` 下对应的文件重来（`storage/` 与 `data/` 都被 git 忽略，不影响代码）。
 
+### 5b. 修 Lite 的路径（必须在任何进程打开 Lite 之前）
+
+**为什么：** Windows 生成的 Lite，每个集合的 `manifest.json` 里数据文件清单（`partitions.<分区>.data_files` 等）写的是反斜杠路径，例如 `data\data_000001_000165.parquet`。复制到 Linux 之后这些路径解析不到文件：Lite 报 `manifest references missing data file`，所有集合读出 0 条，而且它启动时的恢复流程会把分区目录（`collections/<集合>/partitions/<分区>/` 下的 data、delta、indexes）里的文件当成孤儿文件清走。在 Linux 上用 pymilvus 3.0.0 / milvus-lite 3.0 实测过：打开一次，分区目录下的文件全没了，`manifest.json` 里还是反斜杠。演练时大鸡上的真实数据文件也是这样没的。所以第 5 节传完之后、第 6 节之前先修路径；修完之前，`verify_cloud_data.py`、`main.py`、`bot.py`、`gnk48-bot` 服务一个都不要运行。
+
+先做检查、还原点和预演（只读，不改 Lite 里的任何文件）。**同一个终端里接着做**，`DB`、`STAMP` 两个变量要还在：
+
+```bash
+cd /home/ubuntu/gnk48-agent
+DB=/home/ubuntu/gnk48-agent/storage/gnk48_agent_collection.db
+STAMP=$(date +%Y%m%d-%H%M%S)
+pgrep -af 'bot.py|main.py' || echo "没有在跑"          # 预期：没有在跑
+systemctl is-active gnk48-bot || true                    # 预期：inactive（还没安装单元时提示 not found 或 inactive 都对）
+find "$DB"/collections/*/partitions -type f | wc -l      # 分区目录下的文件数，演练时是 13
+cp -a "$DB" "/home/ubuntu/gnk48-data/backups/lite-as-copied-$STAMP"      # 还原点：整个 Lite 目录原样拷一份（先 df -h /home 看空间够不够）
+uv run python scripts/fix_lite_paths.py --db "$DB"       # 预演：每个集合一行，不改任何文件
+```
+
+Windows 侧的对照数法：在 WSL 里对 Windows 的 Lite 目录（第 5 节第 2 条的源目录）用同样的 `find`，文件数应当与大鸡上的相等，不相等就是第 5 节没传全。
+
+预期输出：
+
+- 每个集合一行，形如 `collections/<集合>/manifest.json: 需转换 N 条, 转换后找不到文件 0 条, 原文里找不到写法 0 条, 其它含反斜杠 0 条, 例: [...]`。知识库与作品两个集合（名字以输出为准）的「需转换」大于 0；每一行里后三项都必须是 0。
+- 最后一行是「未修改任何文件（预演，确认无误后加 --write）」。
+- 如果最后一行是「未修改任何文件（有问题，已拒绝写入）」，说明某个集合有问题（转换后找不到文件、原文的写法认不出来、含盘符或空格的反斜杠字符串、JSON 损坏）：**停下来，把整段输出发给我**，不要手改 `manifest.json`。有问题时整批都不会写。
+
+确认无误后写入（先把要改的 `manifest.json` 按相对路径备份到 `--backup-dir`，再逐个原子替换；脚本不删任何文件）：
+
+```bash
+uv run python scripts/fix_lite_paths.py --db "$DB" --backup-dir "/home/ubuntu/gnk48-data/backups/lite-manifests-win-$STAMP" --write
+uv run python scripts/fix_lite_paths.py --db "$DB"       # 再预演一次
+```
+
+预期：写入时每个转换的集合打印一行「已转换 collections/<集合>/manifest.json」，并打印备份目录；再预演的最后一行是「未修改任何文件（没有需要转换的）」。这一步做完才能进第 6 节。
+
+**回退：** 先确认没有任何进程在用 Lite。只想撤销这次改写：把 `--backup-dir` 里的 `manifest.json` 按原来的相对路径放回 Lite 目录（放回去之后它又是没修的状态，代码里的守卫会再次拦住它）；想整个回到刚传完的样子：用 `rsync -a --delete --dry-run <还原点>/ "$DB"/` 先看（两边路径都以 `/` 结尾，`deleting` 行逐行看），确认后去掉 `--dry-run`；或者按第 5 节第 2 条重新传一遍。
+
+**如果修路径之前 Lite 已经被打开过**（跑了 `verify_cloud_data.py`、`main.py`、`bot.py` 或启动了服务）：分区目录下的文件可能已经被清走了，上面 `find` 数出来的文件数会明显变少甚至是 0，校验里的 Milvus knowledge 也会是 0。不要在这个目录上继续修，按第 5 节第 2 条重传（带 `--delete`，先 `--dry-run`，逐行看 `deleting` 行），再从头做 5b。
+
+切换稳定之后，还原点和 manifest 备份占的空间不大（先用 `du -sh` 看一眼），由你手动删除，脚本不会删。
+
 ## 6. 建库
 
-先确认没有 bot 和 `main.py` 在运行（Lite 只允许一个进程打开）：
+先确认第 5b 已经做完（Lite 的路径已修），再确认没有 bot 和 `main.py` 在运行（Lite 只允许一个进程打开）：
 
 ```bash
 pgrep -af 'bot.py|main.py' || echo "没有在跑"        # 预期：没有在跑
@@ -244,6 +293,11 @@ systemctl is-active gnk48-bot || true                # 预期：inactive（还�
 ```bash
 cd /home/ubuntu/gnk48-agent
 read -rs -p "MySQL root 密码: " MYSQL_PASSWORD; echo; export MYSQL_PASSWORD
+```
+
+这里同样**分两段粘贴**（原因同第 3 节：`read -rs` 会把紧跟着粘进来的下一行当成密码）。密码读好之后，再粘下面这一段：
+
+```bash
 MYSQL_USER=root uv run python scripts/migrate_to_mysql.py
 unset MYSQL_PASSWORD
 ```
@@ -264,6 +318,7 @@ uv run python scripts/rebuild_av_graph.py
 ```bash
 uv run python scripts/verify_cloud_data.py
 # 预期：每项 [PASS]，最后 汇总: ... FAIL 0 和 结论: 没有 FAIL。
+#       Milvus 的 knowledge 不是 0，「知识库元数据路径」一项里的路径数大于 0（这一项是 PASS，不是 INFO）。
 ```
 
 它对三个库都只读，也不写 `storage/`。有任何 FAIL 退出码为 1。常见 FAIL 的含义与处理：
@@ -278,6 +333,8 @@ uv run python scripts/verify_cloud_data.py
 | `Neo4j APOC 过程: 0 个` | APOC 没装上（首次启动要下载） | 看 `docker compose ... logs neo4j`，确认能联网下载插件 |
 | `Milvus Lite 目录不存在` | 第 5 步第 2 条没传，或 `MILVUS_DB_PATH` 指错了 | 重新 rsync；脚本不会去打开它（避免凭空建出一个空库） |
 | `Milvus: 打不开 ...` | Lite 目录被另一个进程占着（脚本里写明了原因） | `sudo systemctl stop gnk48-bot`，`pgrep -af main.py` 确认没有 main.py，再重跑 |
+| `Milvus: 没有打开 Lite。... manifest.json 还带着 Windows 的反斜杠路径 ...` | 第 5b 没做：校验脚本看到 manifest 还没修，所以没有打开它（打开了会读出 0 条并清走文件） | 做第 5 节的 5b；修完之前不要用别的办法先打开 Lite |
+| `Milvus knowledge: 0 条`，或日志里有 `manifest references missing data file` | Lite 在修路径之前被打开过，分区目录下的文件可能已经被清走了 | 照 5b 末尾处理：先 `--dry-run` 再带 `--delete` 重传（第 5 节第 2 条），再修路径、再校验；不要在大鸡上跑 `main.py --rebuild` |
 | `Milvus ...: 取不到条数` | `count(*)` 与 `get_collection_stats` 都失败 | 把完整的 FAIL 行发给我 |
 | `Milvus knowledge: 实际 ...，期望 165` | Lite 目录没传全，或 Windows 侧在快照之后新增了知识 | 先重传；确认是有意的新增就用 `--no-compare` 跳过快照比较 |
 | `知识库元数据路径: ... 找不到文件` | `data/` 没传全 | 重新 rsync `data/`（列出的例子是元数据里的相对路径） |
@@ -288,7 +345,7 @@ uv run python scripts/verify_cloud_data.py
 
 ## 7. 影子验证（还没有启用服务）
 
-用命令行入口验证行为，**整个演练期间不要启动 `bot.py`**（QQ 不能两处同时连）。注意同一时刻只开一个：它们都会打开同一个 Milvus Lite 目录。
+`main.py` 会打开 Lite，确认第 5b 已经做完再开。用命令行入口验证行为，**整个演练期间不要启动 `bot.py`**（QQ 不能两处同时连）。注意同一时刻只开一个：它们都会打开同一个 Milvus Lite 目录。
 
 ```bash
 cd /home/ubuntu/gnk48-agent
@@ -316,7 +373,7 @@ uv run python main.py --member shadow    # 以 member 身份（名字只能是�
 cd /home/ubuntu/gnk48-agent
 sudo install -m 644 deploy/cloud/gnk48-bot.service /etc/systemd/system/gnk48-bot.service
 sudo systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/gnk48-bot.service     # 预期：没有任何输出
+systemd-analyze verify /etc/systemd/system/gnk48-bot.service     # 预期：输出里没有 gnk48-bot.service 的任何内容（OCI 的镜像会多打印几行 unified-monitoring-agent_* 的提示，与本项目无关，不用管）
 systemctl status gnk48-bot --no-pager                            # 预期：Loaded: loaded (...; disabled; ...)，Active: inactive (dead)
 ```
 
@@ -332,15 +389,23 @@ sudo rm /etc/systemd/system/gnk48-bot.service && sudo systemctl daemon-reload
 
 1. **Windows 上**停掉 `bot.py` 与所有 `main.py`（任务管理器里确认没有 python 进程在占着项目目录）。
 2. **大鸡上**确认没有 bot 在跑：`pgrep -af 'bot.py|main.py' || echo "没有在跑"`，以及 `systemctl is-active gnk48-bot || true`（应是 inactive）。
-3. 重新 `rsync` 最新的 Lite 目录、`sessions.db`、`schedules.db`（Windows 侧要先关掉的进程同第 5 步）：Lite 目录用第 5 步第 2 条的命令（带 `--delete`，先 `--dry-run`，逐行看 `deleting` 行，确认都在 `gnk48_agent_collection.db` 目录里再真传）；`sessions.db` 与 `schedules.db` 用第 5 步第 4 条（先 `--dry-run`）。原因：演练期间大鸡上的 Lite 目录被 `main.py` 改过，必须还原成 Windows 侧的样子。
+3. 重新 `rsync` 最新的状态文件，其中 Lite 目录要带 `--delete`（先 `--dry-run`，逐行看 `deleting` 行，确认都在 `gnk48_agent_collection.db` 目录里再真传）；下面每一项都先 `--dry-run` 再真传，Windows 侧要先关掉的进程同第 5 节：
+   - `data/`：第 5 节第 1 条；
+   - Milvus Lite 目录：第 5 节第 2 条（带 `--delete`）；
+   - 两个 BM25 文件：第 5 节第 3 条；
+   - `sessions.db` 与 `schedules.db`：第 5 节第 4 条。
+
+   原因：演练期间大鸡上的 Lite 目录被 `main.py` 改过，必须还原成 Windows 侧的样子；`data/` 和两个 BM25 文件在演练之后可能又有变化，比演练时传的新。
+
+   **Lite 目录一传完，马上做第 5 节的 5b（还原点、修路径）。做完之前，任何会打开 Lite 的东西都不要运行：校验、`main.py`、`bot.py`、启动服务。**
 4. 删掉大鸡上演练留下的 `storage/checkpoints.db` 及其 `-wal`、`-shm`。演练产生的对话上下文与你真实会话用的是同一批会话 ID，不删会混进真实会话。**只删这三个文件**：
    ```bash
    rm -f /home/ubuntu/gnk48-agent/storage/checkpoints.db /home/ubuntu/gnk48-agent/storage/checkpoints.db-wal /home/ubuntu/gnk48-agent/storage/checkpoints.db-shm
    ```
-5. 再跑一遍校验。Neo4j 与 MySQL 的数据没变，不用重建；Lite 目录是新复制的，所以重新校验，并且不和快照比数量（切换日的数据已经比快照新）：
+5. 再跑一遍校验（要在第 3 步里的 5b 做完之后）。Neo4j 与 MySQL 的数据没变，不用重建；Lite 目录是新复制的，所以重新校验，并且不和快照比数量（切换日的数据已经比快照新）：
    ```bash
    cd /home/ubuntu/gnk48-agent && uv run python scripts/verify_cloud_data.py --no-compare
-   # 预期：没有 FAIL
+   # 预期：没有 FAIL；Milvus 的 knowledge 不是 0，知识库元数据路径一项的路径数大于 0
    ```
 6. 启动并看日志：
    ```bash
@@ -369,7 +434,7 @@ sudo systemctl disable gnk48-bot          # 已设置过开机自启的才需要
 docker compose --env-file /home/ubuntu/gnk48-agent/deploy/cloud/.env -f /home/ubuntu/gnk48-agent/deploy/cloud/docker-compose.yml stop    # 只停不删
 ```
 
-然后在 Windows 上重新启动 `bot.py`。Windows 的数据没动过，最多丢大鸡上这段时间新增的对话。
+然后在 Windows 上重新启动 `bot.py`。Windows 的数据没动过，最多丢大鸡上这段时间新增的对话。大鸡上修过路径的 Lite 不要拷回 Windows：Windows 用它自己原来的那份（里面是 Windows 写法的路径）。
 
 **(b) 彻底撤掉：** 先停服务、停容器（不带 `-v`）：
 
@@ -428,6 +493,7 @@ docker stats --no-stream gnk48-neo4j gnk48-mysql
 | bot 起不来，或 `ExecStartPre` 超时 | `journalctl -u gnk48-bot -n 50 --no-pager`；`docker compose --env-file deploy/cloud/.env -f deploy/cloud/docker-compose.yml ps` | `wait_for_db.sh` 等了 180 秒还没通：容器没起来或没 healthy，先把容器弄好；单元里 5 次启动失败（10 分钟内）会被 systemd 限流，修好后 `sudo systemctl reset-failed gnk48-bot` 再 start |
 | Neo4j 连接被拒绝 | `.env` 里的 `NEO4J_URI` | 必须写 `bolt://127.0.0.1:7687`，不要写 `localhost`；密码要与 `deploy/cloud/.env` 的 `NEO4J_PASSWORD` 一致 |
 | Lite 打不开 | 有没有别的进程占着 | `sudo systemctl stop gnk48-bot`，再 `pgrep -af main.py` 看有没有 `main.py`，有就退出它 |
+| Milvus 读出 0 条，或日志里有 `manifest references missing data file` | 先用 `uv run python scripts/fix_lite_paths.py`（预演，只读）看 `manifest.json` 里是不是还有反斜杠路径；再想想是不是在修路径之前就打开过 Lite | 见第 5 节的 5b 和 6c 的表；分区目录下的文件被清走了就要重传再修 |
 | MediaAgent 的图谱查询为空 | `verify_cloud_data.py` 里 Neo4j 节点是不是 0 | 跑 `uv run python scripts/rebuild_av_graph.py` |
 | 知识库问答缺图片或文章 | `verify_cloud_data.py` 的“知识库元数据路径”一项 | 重新 rsync `data/`（Windows 反斜杠路径在 Linux 上由程序归一，文件本身要在） |
 | MySQL 认证报 cryptography 相关错误 | PyMySQL 连 MySQL 8.4 的 `caching_sha2_password` 需要 `cryptography` 包 | `uv.lock` 里已有；先确认 `uv sync --locked` 成功，并且是用项目的 `.venv` 在跑 |

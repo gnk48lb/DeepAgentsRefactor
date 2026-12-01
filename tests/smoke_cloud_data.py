@@ -8,6 +8,7 @@ tests/smoke_cloud_data.py
   D4 校验脚本的纯函数：compare_counts / mysql_grants_read_only / count_work_rows / find_missing_metadata_files
   D5 校验脚本的流程（假后端）：退出码、skip 与 no-compare 开关、锁错误提示、不写数据库、不泄露密码
   D6 静态检查：新代码与两个脚本里没有破坏性关键字、重建函数不引用 Milvus 与模型、两个脚本 --help 正常且很轻
+  D7 校验脚本的加固：没修路径的 Lite 不打开（一条 FAIL、不提示锁、其余项照常）、知识库 0 条判 FAIL、没有可检查的行时元数据路径一项不报 PASS
 自成一体：夹具照抄自 smoke_cloud_service.py 与 smoke_units.py 的写法，不 import 其它 smoke 模块。
 """
 import ast
@@ -42,7 +43,7 @@ os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["DEPLOY_MODE"] = "desktop"
 
 from app import config  # noqa: E402
-from app.infra import milvus_client, models  # noqa: E402
+from app.infra import lite_manifest, milvus_client, models  # noqa: E402
 from app.knowledge.media import builder  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -900,6 +901,95 @@ def test_d6_static():
         assert direct.returncode == 0 and "usage" in direct.stdout.lower(), f"{path.name} --help 退出码 {direct.returncode}:\n{direct.stderr}"
 
 
+# ───────────────────────── D7 校验脚本的加固（Lite 路径、空知识库、没有可检查的行） ─────────────────────────
+
+_WIN_MANIFEST = json.dumps({"partitions": {"_default": {"data_files": ["data\\data_000001_000165.parquet"], "delta_files": []}}}, indent=2)
+
+
+def _make_lite_unfixed(env):
+    """给 VerifyEnv 的 Lite 目录加上两个带 Windows 反斜杠路径的 manifest.json（knowledge 与 av_works）。"""
+    for key in ("knowledge", "av_works"):
+        _write(os.path.join(env.lite, "collections", env.names[key], "manifest.json"), _WIN_MANIFEST)
+
+
+def _tree_bytes(root):
+    return {os.path.relpath(os.path.join(d, f), root): Path(d, f).read_bytes() for d, _dirs, files in os.walk(root) for f in files}
+
+
+def test_d7_verify_hardening():
+    def off_windows():
+        return _patched(lite_manifest, host_is_windows=lambda: False)
+
+    # 1. 非 Windows + 没修路径的 Lite：只有一条 FAIL（说明哪些集合、为什么没打开、怎么修），不调用打开入口，不提示锁，其余项照常，退出码 1
+    with VerifyEnv() as env, off_windows():
+        _make_lite_unfixed(env)
+        before = _tree_bytes(env.lite)
+        rc, out = env.run()
+        assert rc == 1, out
+        fails = _lines(out, "FAIL")
+        assert len(fails) == 1, out
+        line = fails[0]
+        for needle in ("没有打开 Lite", env.names["knowledge"], env.names["av_works"], "fix_lite_paths.py", "5b"):
+            assert needle in line, f"FAIL 行里应有 {needle!r}: {line}"
+        assert "systemctl stop gnk48-bot" not in out and "同一时刻只允许一个进程" not in out, "这不是锁的问题，不该提示停 bot"
+        assert env.calls["milvus_open"] == 0 and env.calls["milvus_close"] == 0, env.calls
+        assert not env.client.events, "没打开就不该有任何 Milvus 调用"
+        assert "MySQL works: 99" in out and "Neo4j 节点: 381" in out, "其余检查项要照常运行"
+        assert _tree_bytes(env.lite) == before, "校验脚本只读，不碰 Lite 目录"
+
+        # 1b. --skip-milvus 时不扫描、不报错
+        rc, out = env.run(["--skip-milvus"])
+        assert rc == 0 and not _lines(out, "FAIL"), out
+
+    # 2. Windows 上不扫描：同样的目录照常打开（Windows 上的 Lite 本来就是反斜杠写法）
+    with VerifyEnv() as env, _patched(lite_manifest, host_is_windows=lambda: True):
+        _make_lite_unfixed(env)
+        rc, out = env.run()
+        assert rc == 0 and env.calls["milvus_open"] == 1, (rc, out, env.calls)
+
+    # 3. 没有反斜杠路径的 Lite（修好之后）：照常打开
+    with VerifyEnv() as env, off_windows():
+        for key in ("knowledge", "av_works"):
+            _write(os.path.join(env.lite, "collections", env.names[key], "manifest.json"), _WIN_MANIFEST.replace("\\\\", "/"))
+        rc, out = env.run()
+        assert rc == 0 and env.calls["milvus_open"] == 1, (rc, out, env.calls)
+
+    # 4. 打开入口（get_client 的守卫）自己抛出 LiteManifestError：同样的提示，不带锁的说明
+    with VerifyEnv() as env, off_windows():
+        rc, out = env.run(milvus=lite_manifest.LiteManifestError("守卫拒绝了：先看第 5b 节"))
+        assert rc == 1 and env.calls["milvus_open"] == 1, out
+        line = _lines(out, "FAIL")[0]
+        assert "没有打开 Lite" in line and "守卫拒绝了" in line, out
+        assert "systemctl stop gnk48-bot" not in out, "不是锁的问题，不该提示停 bot"
+        assert len(_lines(out, "FAIL")) == 1, out
+
+    # 5. 知识库 0 条：即使不比快照（--no-compare）也判 FAIL，并指向路径修复
+    with VerifyEnv() as env:
+        env.client.collections[env.names["knowledge"]] = 0
+        rc, out = env.run(["--no-compare"])
+        assert rc == 1, out
+        fails = [ln for ln in _lines(out, "FAIL") if "knowledge" in ln]
+        assert len(fails) == 1 and "迁移后的知识库不该是空的" in fails[0] and "5b" in fails[0], out
+        # 5b. 比较快照时同样是一条 FAIL（0 与快照不一致），不重复出两条
+        rc, out = env.run()
+        fails = [ln for ln in _lines(out, "FAIL") if f"Milvus {env.names['knowledge']}" in ln]
+        assert rc == 1 and len(fails) == 1 and "实际 0" in fails[0] and "迁移后的知识库不该是空的" in fails[0], out
+    # 5c. 不是 0：输出照旧；memory 集合为 0 不判 FAIL（会随使用变化）
+    with VerifyEnv() as env:
+        env.client.collections[env.names["user_memory"]] = 0
+        rc, out = env.run(["--no-compare"])
+        assert rc == 0 and f"Milvus {env.names['knowledge']}: 165" in out and not _lines(out, "FAIL"), out
+
+    # 6. 没有可检查的行：知识库元数据路径一项不能报 PASS（读到 0 行，或者读到的行里都没有路径），记 INFO
+    for rows in ([], [{"source_path": "", "image_path": ""}]):
+        with VerifyEnv() as env:
+            env.client.rows = rows
+            rc, out = env.run()
+            assert rc == 0, out
+            assert not [ln for ln in _lines(out, "PASS") if "知识库元数据路径" in ln], f"没有可检查的行时不该 PASS:\n{out}"
+            assert [ln for ln in _lines(out, "INFO") if "知识库元数据路径" in ln and "没有可检查的行" in ln], out
+
+
 SCENARIOS = [
     ("D1 权重", test_d1_weights),
     ("D2 重建行为", test_d2_rebuild_behavior),
@@ -907,6 +997,7 @@ SCENARIOS = [
     ("D4 校验脚本的纯函数", test_d4_verify_pure_functions),
     ("D5 校验脚本的流程（假后端）", test_d5_verify_flow),
     ("D6 静态检查", test_d6_static),
+    ("D7 校验脚本的加固", test_d7_verify_hardening),
 ]
 
 
