@@ -777,6 +777,23 @@ def test_a7_runbook():
     # 第 9 节第 3 步（切换日重传）也要用带 --delete 的写法，而不是“同第 5 步”的含糊指代
     step3 = re.search(r"(?m)^3\. (.*)$", sections[9])
     assert step3 and "--delete" in step3.group(1), "第 9 节第 3 步要写明 Lite 目录用 --delete"
+    step3_block = re.search(r"(?ms)^3\. .*?(?=^4\. )", sections[9])
+    assert step3_block, "第 9 节第 3 步后面应紧接着第 4 步"
+    for needle in ("data/", "BM25", "5b"):
+        assert needle in step3_block.group(0), f"第 9 节第 3 步要覆盖 data/、两个 BM25 文件，并要求传完 Lite 马上做 5b，缺 {needle}"
+
+    # Windows 生成的 Lite 复制过来后，要先修 manifest.json 里的反斜杠路径（5b）：没修就打开会读出 0 条，还会清走数据文件。
+    # 只断言稳定的关键词，不断言整句
+    assert "### 5b." in sections[5], "第 5 节要有 5b 小节（修 Lite 的路径）"
+    assert "scripts/fix_lite_paths.py" in sections[5] and "cp -a" in sections[5], "5b 要用 fix_lite_paths.py，并先用 cp -a 做还原点"
+    assert "--backup-dir" in sections[5] and "--write" in sections[5], "5b 要先预演，再带 --backup-dir 与 --write 写入"
+    assert "rsync --version" in sections[1], "第 1 节要检查 rsync（Ubuntu Minimal 默认没有）"
+    assert "unified-monitoring-agent" in sections[8], "第 8 节要说明 OCI 镜像上 systemd-analyze verify 多出来的提示与本项目无关"
+    assert "任何会打开它" in sections[0] and "5b" in sections[0], "第 0 节要有“5b 之前任何会打开 Lite 的东西都不能运行”的规则"
+    assert "5b" in sections[6] and "5b" in sections[7], "第 6、7 节开头要先确认 5b 做完"
+    for no in (6, 12):
+        assert "manifest references missing data file" in sections[no], f"第 {no} 节的表里要有 manifest references missing data file 这一行"
+    assert "拷回 Windows" in sections[10], "第 10 节要说明大鸡上修过路径的 Lite 不能拷回 Windows"
 
     allowed_missing = {"deploy/cloud/.env"}                      # 运维自己从 .env.example 复制出来的（被 git 忽略）
     for ref in set(re.findall(r"(?:deploy/cloud|scripts)/[A-Za-z0-9_./-]*[A-Za-z0-9_/]", text)):
