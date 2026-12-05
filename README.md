@@ -13,7 +13,7 @@ GNK48-Agent 采用声明式主智能体配合垂直领域子专家架构。主 A
 - 多用户（owner / member）：能力在编译期门控，member 只有资料库、媒体、地图与云端代码沙箱（见 2.4）。
 - QQ 文件接收：先发文件、再用文字提问（见 2.4）。
 - 会话与事件日志：多会话、重启恢复、挂起授权持久化、会话记录回溯（见 2.11）。
-- **定时任务与主动推送**：用自然语言创建提醒或定时查询（“每天早上 7:30 提醒我带不带伞，先查北京天气”），到点无人值守地执行并经 QQ 主动消息推给用户；`/tasks` 管理，默认关闭（见 2.12）。
+- **定时任务与主动推送**：用自然语言创建提醒或定时查询（“每天早上 7:30 提醒我带不带伞，先查台北天气”），到点无人值守地执行并经 QQ 主动消息推给用户；`/tasks` 管理，默认关闭（见 2.12）。
 
 ---
 
@@ -262,7 +262,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 **严格 msgpack**：checkpointer 创建时显式传入 `allowed_msgpack_modules=None`（等价于 `LANGGRAPH_STRICT_MSGPACK=true`），checkpoint 反序列化只允许 LangGraph 内置的安全类型；重启恢复测试覆盖了本项目用到的状态类型。
 
 ### 2.12 定时任务与主动推送
-owner 和 member 都可以在 QQ 私聊里用自然语言让机器人定时做事，例如：“每天早上 7:30 提醒我带不带伞，先查北京天气”（agent 模式 + `30 7 * * *`）、“30 分钟后提醒我关火”（reminder 模式 + `in_minutes=30`）、“每周一三五 9 点提醒我吃药”（reminder + `0 9 * * 1,3,5`）、“我有哪些提醒 / 把第二个删掉”。到点后系统无人值守地执行，再经 QQ 主动消息推给创建它的那个用户。各管各的任务，没有任何跨用户的创建 / 查看 / 取消（owner 只能用 `/tasks` 管理，见下）。
+owner 和 member 都可以在 QQ 私聊里用自然语言让机器人定时做事，例如：“每天早上 7:30 提醒我带不带伞，先查台北天气”（agent 模式 + `30 7 * * *`）、“30 分钟后提醒我关火”（reminder 模式 + `in_minutes=30`）、“每周一三五 9 点提醒我吃药”（reminder + `0 9 * * 1,3,5`）、“我有哪些提醒 / 把第二个删掉”。到点后系统无人值守地执行，再经 QQ 主动消息推给创建它的那个用户。各管各的任务，没有任何跨用户的创建 / 查看 / 取消（owner 只能用 `/tasks` 管理，见下）。
 
 **默认关闭**：`.env` 里设 `SCHEDULER_ENABLED=true` 并重启 `bot.py` 才启用。关闭时不创建 `schedules.db`、不编译第三张图、不挂 schedule 工具、不追加提示词段、不启动调度器，`/tasks` 回复“定时任务功能未启用。”，`/block` 也完全不碰任务库。所有 `SCHEDULER_*` 与 `DEFAULT_TIMEZONE` 的含义和默认值见 `.env.example`（写错的值回退或夹紧，不会让 import 崩溃）。
 
@@ -271,7 +271,7 @@ owner 和 member 都可以在 QQ 私聊里用自然语言让机器人定时做�
 - `agent`：到点由系统按创建时写好的指令执行一次受限的 Agent，把最终文字发给用户。指令必须自包含（到点时没有当前对话、看不到上下文和长期记忆）；到点执行时只有资料库 / 媒体 / 地图（含天气）三类能力，做不到的需求主管会直接告诉用户做不到，不会创建任务。
 - 时间参数三选一，由主管模型把“明天下午三点”之类换算好（代码里不解析自然语言时间）：`in_minutes`（几分钟后，一次性）、`run_at`（用户本地时间 `YYYY-MM-DD HH:MM`，一次性，必须晚于现在 10 秒以上、一年之内）、`cron`（5 段：分 时 日 月 周，重复）。cron 的校验在 `app/utils/schedule_time.py`：恰好 5 段，不接受 `@daily` 之类的别名与秒 / 年字段；366 天内一次都不触发（如 2 月 30 日）或相邻两次触发间隔小于 `SCHEDULER_MIN_INTERVAL_MINUTES`（默认 30 分钟）都会拒绝，并带着当前业务时间提示模型怎么改。
 
-**时区**：业务时区是 `DEFAULT_TIMEZONE`（IANA 名，默认 `Asia/Shanghai`；依赖 `tzdata`，Windows 与精简 Linux 镜像都没有系统时区库）。库里只存 epoch 秒、cron 字符串和创建任务时的时区名，之后改配置不会悄悄挪动已有任务；`get_current_time` 也改成输出业务时区的时间（格式不变）。`session_tools` 的事件时间与文件清单的时间仍用系统本地时区，所以 **VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐**（`timedatectl set-timezone Asia/Shanghai` 或设置 `TZ` 环境变量）。cron 在夏令时地区的行为取 cronsim 的实测结果：缺失的小时里固定时刻的任务顺延到当天第一个存在的时刻，带步长的任务当天跳过；重复的小时里固定时刻的任务只触发一次。
+**时区**：业务时区是 `DEFAULT_TIMEZONE`（IANA 名，默认 `Asia/Taipei`；依赖 `tzdata`，Windows 与精简 Linux 镜像都没有系统时区库）。库里只存 epoch 秒、cron 字符串和创建任务时的时区名，之后改配置不会悄悄挪动已有任务；`get_current_time` 也改成输出业务时区的时间（格式不变）。`session_tools` 的事件时间与文件清单的时间仍用系统本地时区，所以 **VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐**（`timedatectl set-timezone Asia/Taipei` 或设置 `TZ` 环境变量）。cron 在夏令时地区的行为取 cronsim 的实测结果：缺失的小时里固定时刻的任务顺延到当天第一个存在的时刻，带步长的任务当天跳过；重复的小时里固定时刻的任务只触发一次。
 
 **架构（能力门控仍在编译期）**
 - 启动时在 owner / member 两张图之外再编译第三张图（只在开关打开时）：专家只有 Knowledge / Media / Map 三个声明式专家，主管工具只有 `get_current_time`，没有会话回溯工具、没有 schedule 工具、没有任何会产生 HITL 中断的工具，也不带云端 CodeAgent（没有 Modal 费用）；owner 的定时任务也走它，不复用 owner 图（有宿主机能力）或 member 图。`_assert_scheduled_graph_safe` 在启动期断言这些，违反直接阻止启动。提示词是 `SCHEDULED_MAIN_AGENT_PROMPT`（无人值守、不得提问或请求确认、最终回复会被原样推送：自然简短的纯文本、不含网址）。
@@ -516,7 +516,7 @@ uv sync
 - `SESSIONS_DB_PATH` / `CHECKPOINT_DB_PATH` / `CHECKPOINT_PRUNE_NESTED`（可选）：会话库、checkpoint 库路径与嵌套 checkpoint 清理开关，默认 `storage/sessions.db`、`storage/checkpoints.db`、开启，见 2.11。
 - `OWNER_USER_IDS`（多用户）：逗号分隔的平台 openid，命中的 QQ 用户与本地 CLI 是 owner（管理员），其余是 member。先用主号私聊机器人发 `/whoami` 取得平台 ID，再写进来并重启；openid 与机器人 AppID 绑定，见 2.4。
 - `MAX_CONCURRENT_MEMBER_TURNS`（可选，默认 3）：member 同时处理的轮数上限，owner 不占用；`MEMBER_WELCOME_TEXT`（可选）：新 member 的第一条回复前附带一次的欢迎语。
-- `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Shanghai`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
+- `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Taipei`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
 - `QQ_FILE_*` / `QQ_INBOX_TTL_DAYS`（可选）：QQ 文件接收的总开关、member 开关、单文件大小、下载期限、数量与并发限制、inbox 保留天数、清单长度与文件名显示方式，全部有默认值，见 2.4「QQ 文件接收」与 `.env.example`。
 - `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`（可选）：Modal 云端沙箱令牌（member 的 CodeAgent 用）。**不配置则 member 没有代码能力，行为与阶段 1 一致**；令牌只放在 `.env` 里，绝不会传进沙箱。另有一组 `MODAL_*` 旁路可调项（总开关 `MODAL_DISABLED`、镜像名、CPU / 内存、空闲超时、每用户 / 全局沙箱上限、是否断网、中止方式 `MODAL_INTERRUPT_MODE`、审计日志路径……），默认值与说明见 `.env.example` 与 2.4；费用上限要在 Modal 控制台设。
 

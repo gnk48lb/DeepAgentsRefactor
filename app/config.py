@@ -315,7 +315,7 @@ MEMBER_WELCOME_TEXT = os.getenv("MEMBER_WELCOME_TEXT") or (
 # 默认关闭：关闭时不创建 schedules.db、不编译无人值守的 scheduled 图、不挂 schedule 工具、不追加提示词段、不启动调度器。
 # 非法值回落默认，越界值夹紧，不能让一个写错的数字把 import 搞崩。
 # DEFAULT_TIMEZONE 只存字符串（IANA 时区名）；ZoneInfo 对象由 app/utils/schedule_time.py 惰性创建，import 时不读时区库。
-DEFAULT_TIMEZONE = (os.getenv("DEFAULT_TIMEZONE") or "").strip() or "Asia/Shanghai"
+DEFAULT_TIMEZONE = (os.getenv("DEFAULT_TIMEZONE") or "").strip() or "Asia/Taipei"
 SCHEDULER_ENABLED = os.getenv("SCHEDULER_ENABLED", "false").strip().lower() in ("1", "true", "yes")
 SCHEDULES_DB_PATH = _resolve_path(os.getenv("SCHEDULES_DB_PATH") or "storage/schedules.db")
 SCHEDULER_MAX_JOBS_OWNER = min(_env_pos_int("SCHEDULER_MAX_JOBS_OWNER", 30), 1000)         # 每个用户最多几个任务（active 与 paused 一起算）

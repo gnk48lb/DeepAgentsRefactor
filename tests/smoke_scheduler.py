@@ -48,7 +48,7 @@ from app.utils import schedule_time
 from app.utils.schedule_time import ScheduleError
 
 ROOT = Path(__file__).resolve().parents[1]
-SH = "Asia/Shanghai"
+SH = "Asia/Taipei"
 NY = "America/New_York"
 NOW = datetime(2026, 11, 26, 8, 30, 0, tzinfo=ZoneInfo(SH)).timestamp()       # 周四
 U1 = "A1B2C3D4E5F6A7B8"        # member 的 user_id 就是 openid
@@ -230,7 +230,7 @@ def test_a1_time():
     ts = local_epoch("2026-03-07 12:00", NY)
     assert schedule_time.next_fire("30 2 * * *", ts, NY) == local_epoch("2026-03-08 03:00", NY), "缺失的小时：顺延到 03:00"
     assert schedule_time.next_fire("*/30 2 * * *", ts, NY) == local_epoch("2026-03-09 02:00", NY), "带步长的任务当天跳过"
-    assert schedule_time.next_fire("30 2 * * *", ts, SH) == local_epoch("2026-03-08 02:30", SH), "上海没有夏令时"
+    assert schedule_time.next_fire("30 2 * * *", ts, SH) == local_epoch("2026-03-08 02:30", SH), "台北没有夏令时"
     ts = local_epoch("2026-10-31 12:00", NY)
     first = schedule_time.next_fire("30 1 * * *", ts, NY)
     assert first == local_epoch("2026-11-01 01:30", NY)
@@ -291,7 +291,7 @@ def test_a2_config_and_import_hygiene():
                     " c.SCHEDULER_LOCK_WAIT_SECONDS, c.SCHEDULER_MAX_CONCURRENT_RUNS, c.SCHEDULER_PUSH_MAX_CHARS,"
                     " c.SCHEDULER_PUSH_MIN_INTERVAL_SECONDS, c.SCHEDULER_MAX_CONSECUTIVE_FAILURES, c.SCHEDULER_RETRY_MAX,"
                     " c.SCHEDULER_RETRY_DELAY_SECONDS, c.SCHEDULES_DB_PATH.replace(chr(92), '/').endswith('storage/schedules.db'))")
-    assert out == "False Asia/Shanghai 30 5 30 900 60 2 1500 0.5 3 3 30 True", out
+    assert out == "False Asia/Taipei 30 5 30 900 60 2 1500 0.5 3 3 30 True", out
     # 开关写法：1 / true / yes（不分大小写）为真，其余为假
     for raw, want in (("1", True), ("True", True), (" YES ", True), ("0", False), ("no", False), ("", False), ("enable", False)):
         got = probe({"SCHEDULER_ENABLED": raw}, "from app import config as c; print(c.SCHEDULER_ENABLED)")
@@ -307,7 +307,7 @@ def test_a2_config_and_import_hygiene():
         " c.SCHEDULER_MIN_INTERVAL_MINUTES, c.SCHEDULER_MISFIRE_GRACE_SECONDS, c.SCHEDULER_LOCK_WAIT_SECONDS,"
         " c.SCHEDULER_MAX_CONCURRENT_RUNS, c.SCHEDULER_PUSH_MAX_CHARS, c.SCHEDULER_PUSH_MIN_INTERVAL_SECONDS,"
         " c.SCHEDULER_MAX_CONSECUTIVE_FAILURES, c.SCHEDULER_RETRY_MAX, c.SCHEDULER_RETRY_DELAY_SECONDS)")
-    assert out == "Asia/Shanghai 30 5 1 30 3600 1 4000 0.5 3 0 1", out
+    assert out == "Asia/Taipei 30 5 1 30 3600 1 4000 0.5 3 0 1", out
     out = probe({"SCHEDULER_MIN_INTERVAL_MINUTES": "99999", "SCHEDULER_MAX_JOBS_OWNER": "99999"},
                 "from app import config as c; print(c.SCHEDULER_MIN_INTERVAL_MINUTES, c.SCHEDULER_MAX_JOBS_OWNER)")
     assert out == "1440 1000", out
@@ -1274,9 +1274,9 @@ def test_c6_cli_scheduler_only_takes_cli_jobs():
 def test_c7_agent_success_and_run_turn_contract():
     with _SchedEnv() as env, patched(**FAST):
         s = env.store
-        job = mk(s, user=U1, title="天气", kind="once", next_run_at=soon(0.1), mode="agent", prompt="查询北京今天的天气", tz=NY)
+        job = mk(s, user=U1, title="天气", kind="once", next_run_at=soon(0.1), mode="agent", prompt="查询台北今天的天气", tz=NY)
         long_job = mk(s, user=U2, title="长", kind="once", next_run_at=soon(0.1), mode="agent", prompt="写长文", spec_key="l")
-        calls_text = {job.id: "北京今天晴，带伞不用。", long_job.id: "字" * 2000}
+        calls_text = {job.id: "台北今天晴，带伞不用。", long_job.id: "字" * 2000}
         push = FakePush()
 
         class _Run(FakeRun):
@@ -1291,12 +1291,12 @@ def test_c7_agent_success_and_run_turn_contract():
             await scheduler_service.stop()
         run_scenario(scenario)
         by_target = {c[0]: c[1] for c in push.calls}
-        assert by_target[U1] == "北京今天晴，带伞不用。", "agent 的推送正文不带 ⏰ 前缀"
+        assert by_target[U1] == "台北今天晴，带伞不用。", "agent 的推送正文不带 ⏰ 前缀"
         assert by_target[U2] == "字" * config.SCHEDULER_PUSH_MAX_CHARS + "（内容过长已截断）"
         call = next(c for c in run.calls if c["job_id"] == job.id)
         run_id = s.get_runs(job.id)[0].id
         assert call == {"job_id": job.id, "user_id": U1, "target_openid": U1, "title": "天气",
-                        "prompt": "查询北京今天的天气", "timezone": NY, "run_ref": f"{run_id}-0"}, call
+                        "prompt": "查询台北今天的天气", "timezone": NY, "run_ref": f"{run_id}-0"}, call
         assert s.get_job(job.id).last_status == "ok"
 
 
@@ -1689,8 +1689,8 @@ def test_f2_validation_limits_dedupe_hint():
                 assert out.startswith("已创建") and want in out, (kw, out)
             assert re.search(r"每天 08:30，下次 \d\d-\d\d 08:30。", create(title="t4", in_minutes=0, cron="30 8 * * *", prompt="x"))
             assert "到点会发送「该喝水了」" in create(title="t5", in_minutes=45)
-            out = create(title="t6", mode="agent", in_minutes=0, cron="0 9 * * 1,3,5", prompt="查询北京今天的天气，用一两句话提醒用户出门要不要带伞")
-            assert "每周一、三、五 09:00" in out and "到点会按这条指令执行，并把结果发给你：「查询北京今天的天气" in out, out
+            out = create(title="t6", mode="agent", in_minutes=0, cron="0 9 * * 1,3,5", prompt="查询台北今天的天气，用一两句话提醒用户出门要不要带伞")
+            assert "每周一、三、五 09:00" in out and "到点会按这条指令执行，并把结果发给你：「查询台北今天的天气" in out, out
         # 限额：member 与 owner 各按各的，active 与 paused 一起算
         with patched(SCHEDULER_MAX_JOBS_MEMBER=2, SCHEDULER_MAX_JOBS_OWNER=3):
             with _rc(U1, U1):
@@ -1739,7 +1739,7 @@ def test_f3_list_and_cancel():
             assert lst() == "你现在没有定时任务。"
             create(title="喝水", in_minutes=0, cron="30 8 * * *")
             create(title="开会", in_minutes=30)
-            create(title="查天气", mode="agent", in_minutes=0, cron="0 9 * * 1,3,5", prompt="查询北京天气")
+            create(title="查天气", mode="agent", in_minutes=0, cron="0 9 * * 1,3,5", prompt="查询台北天气")
             out = lst()
             lines = out.split("\n")
             assert len(lines) == 3 and lines[0].startswith("1. 「喝水」（固定提醒）编号 "), out

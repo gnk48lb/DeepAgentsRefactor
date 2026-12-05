@@ -54,7 +54,7 @@ class _State:
 class FakeAgent:
     """假的 scheduled 图：记录每次 ainvoke 看到的输入 / config / 请求上下文，行为由 behavior 协程控制。"""
 
-    def __init__(self, final="北京今天晴，不用带伞。", *, interrupts=(), behavior=None, raises=None):
+    def __init__(self, final="台北今天晴，不用带伞。", *, interrupts=(), behavior=None, raises=None):
         self.final = final
         self.interrupts = interrupts
         self.behavior = behavior
@@ -150,7 +150,7 @@ def env(agent=None, *, patched=None):
 
 def run_turn(user_id=U1, **overrides):
     kwargs = dict(job_id=JOB, user_id=user_id, target_openid=OWNER_RAW if user_id == "owner" else user_id,
-                  title="带伞提醒", prompt="查询北京今天的天气，用一两句话提醒用户出门要不要带伞", timezone="Asia/Shanghai", run_ref="7-0")
+                  title="带伞提醒", prompt="查询台北今天的天气，用一两句话提醒用户出门要不要带伞", timezone="Asia/Taipei", run_ref="7-0")
     kwargs.update(overrides)
     return cs.run_scheduled_turn(**kwargs)
 
@@ -180,7 +180,7 @@ def test_a_success_path():
         agent = FakeAgent()
         with env(agent) as saver, _Forbidden() as forbidden:
             result = asyncio.run(run_turn(user_id))
-            assert result == AgentRunResult(True, "北京今天晴，不用带伞。", ""), result
+            assert result == AgentRunResult(True, "台北今天晴，不用带伞。", ""), result
             assert forbidden.hits == []
             assert len(agent.invocations) == 1
             call = agent.invocations[0]
@@ -188,7 +188,7 @@ def test_a_success_path():
             messages = call["inputs"]["messages"]
             assert len(messages) == 1 and isinstance(messages[0], HumanMessage)
             body = messages[0].content
-            assert body.startswith("<scheduled_task>\n标题：带伞提醒\n触发时间（业务时区）：") and body.endswith("\n指令：\n查询北京今天的天气，用一两句话提醒用户出门要不要带伞\n</scheduled_task>"), body
+            assert body.startswith("<scheduled_task>\n标题：带伞提醒\n触发时间（业务时区）：") and body.endswith("\n指令：\n查询台北今天的天气，用一两句话提醒用户出门要不要带伞\n</scheduled_task>"), body
             assert "星期" in body.split("\n")[2]
             # config：临时线程、recursion_limit、user_id（会话回溯工具和 cli_logger 靠它们）
             thread_id = f"sched-{JOB[:8]}-7-0"

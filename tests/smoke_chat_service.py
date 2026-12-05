@@ -1759,7 +1759,7 @@ def _seed_job(store, user_id, title, *, cron="30 8 * * *", mode="reminder"):
     now = time.time()
     job, _ = store.create_job(
         user_id=user_id, target_openid=target, title=title, mode=mode, prompt=f"{title}的内容", kind="cron", cron=cron,
-        timezone="Asia/Shanghai", next_run_at=now + 3600, spec_key=f"cron:{cron}:{title}", max_jobs=50, now=now,
+        timezone="Asia/Taipei", next_run_at=now + 3600, spec_key=f"cron:{cron}:{title}", max_jobs=50, now=now,
     )
     return job
 
