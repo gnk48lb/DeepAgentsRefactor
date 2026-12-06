@@ -21,14 +21,19 @@ process_message 只负责“写入入站事件 + wake(session_id)”，wake 不�
   上面“owner 路径上没有任何 Modal 调用”只对 desktop 成立。cloud 下 owner 的 /reset、/stop、失败回合与文件接收都和 member 一样走 Modal
   （沙箱键是 ('owner', session_id)），不碰本机 Docker 沙箱、宿主机命令与浏览器，也没有宿主机 inbox。
   owner 的特殊待遇不变：管理类命令仅 owner、不占 member 的并发信号量、单文件上限更高。
+- /archive 与 /export 和 /new、/switch 一样在该用户的锁内执行；锁被占用时回忙提示（_busy_reply），不走 /reset 的“先强杀在途任务”分支，
+  也不进 steering 的补充队列（它们是斜杠命令）。/archive 是软删除（sessions.archived_at），归档后该会话在聊天链路里完全不可见，
+  同时尽力释放它的 checkpoint 线程、挂起态与沙箱 / inbox（_cleanup_session_resources：失败只打印警告，不改变归档结果）；
+  /export 纯代码从事件日志渲染 Markdown（不调用 LLM、不写库），文件经 ChatReply.files 交给 QQ 插件 / CLI 发送。
 """
 
 import asyncio
 import base64
+import dataclasses
 import re
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Sequence, Set, Any
 import httpx
 
@@ -43,11 +48,19 @@ from app.services import startup, session_log, file_staging, scheduler_service, 
 from app.runtime import outbox, hitl, cli_logger, steering
 from app.infra import models, session_store, checkpointer, modal_sandbox, schedule_store
 from app.utils.text import extract_text
-from app.utils.files import IncomingFile
+from app.utils.files import IncomingFile, format_file_size
 from app.utils.images import guess_mime_type
 from app.utils import schedule_time
 from app.utils.context import RequestContext, set_request_context, reset_request_context
 from app.utils.identity import OWNER_USER_ID, Identity, invalid_owner_ids, validate_user_id
+
+
+@dataclass(frozen=True)
+class OutgoingFile:
+    """随回复一起发给用户的文件（目前只有 /export 的 Markdown）。内容在内存里、不落盘；怎么发由 QQ 插件 / CLI 各自负责。"""
+    filename: str
+    data: bytes
+    mime: str = "text/markdown; charset=utf-8"
 
 
 @dataclass
@@ -55,6 +68,7 @@ class ChatReply:
     text: str
     images: list                  # [{"type": "image_url", "image_url": {"url": "data:image/..."}}]
     awaiting_approval: bool = False
+    files: list = field(default_factory=list)      # [OutgoingFile]；改写回复文字时一律用 dataclasses.replace，别按位置重建，否则文件会悄悄丢掉
 
 
 # ── 全局状态：两张编译好的主图 + 每用户一把锁；会话状态全部在 SessionStore / checkpoint 里 ──
@@ -73,7 +87,7 @@ _member_code_enabled: bool = False
 _background_tasks: Set[asyncio.Task] = set()
 
 _SLASH_COMMANDS = {
-    "/new", "/sessions", "/switch", "/reset", "/stop",
+    "/new", "/sessions", "/switch", "/reset", "/stop", "/archive", "/export",
     "/whoami", "/users", "/label", "/block", "/unblock", "/tasks",
 }
 _ADMIN_COMMANDS = {"/users", "/label", "/block", "/unblock"}
@@ -437,9 +451,9 @@ async def shutdown_service() -> None:
 # 斜杠命令（在 HITL 判断之前拦截；回复一律纯文本，QQ 不渲染 Markdown）
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _command_reply(text: str, turn_start: float, awaiting: bool = False) -> ChatReply:
+def _command_reply(text: str, turn_start: float, awaiting: bool = False, files: Optional[list] = None) -> ChatReply:
     cli_logger.log_turn_end(text, 0, awaiting, time.perf_counter() - turn_start)
-    return ChatReply(text, [], awaiting_approval=awaiting)
+    return ChatReply(text, [], awaiting_approval=awaiting, files=list(files or []))
 
 
 def _parse_command(text: str) -> Optional[tuple[str, str]]:
@@ -463,6 +477,10 @@ async def _handle_command(cmd: str, arg: str, turn_start: float, identity: Ident
         return await _cmd_sessions(arg, turn_start, identity)
     if cmd == "/switch":
         return await _cmd_switch(arg, turn_start, identity)
+    if cmd == "/archive":                              # 每条命令都要有明确分支：末尾的默认分支是 /reset，漏写就会把 /archive 当成 /reset
+        return await _cmd_archive(arg, turn_start, identity)
+    if cmd == "/export":
+        return await _cmd_export(arg, turn_start, identity)
     if cmd == "/whoami":
         return _cmd_whoami(turn_start, identity)
     if cmd == "/tasks":                                # 不是管理员命令：member 管自己的，owner 另可管所有人的
@@ -506,8 +524,33 @@ async def _cmd_sessions(arg: str, turn_start: float, identity: Identity) -> Chat
         except Exception:
             pending = False
         lines.append(session_log.format_session_line(i, info, is_active=info.id == active, is_pending=pending, now=now))
-    msg = "最近的会话：\n" + "\n".join(lines) + "\n用 /switch <序号或id前缀> 切换会话，/new [标题] 新建会话。"
+    # 序号会随最近活跃变化，所以破坏性的 /archive 引导用 id 前缀
+    msg = (
+        "最近的会话：\n" + "\n".join(lines)
+        + "\n用 /switch <序号或id前缀> 切换，/new [标题] 新建，/archive <id前缀> 归档，/export <id前缀> 导出记录。"
+    )
     return _command_reply(msg, turn_start)
+
+
+async def _resolve_user_session(store, uid: str, arg: str):
+    """/switch /archive /export 共用的目标解析（arg 非空）。返回 (会话, 错误文案)，两者恰有一个不为 None。
+
+    序号与前缀都只在当前用户自己的（未归档）会话里解析：找不到就说没找到，不透露别人的会话是否存在，
+    也不透露已归档的会话是否存在。文案由 /switch 原样沿用过来，三个命令必须逐字一致。
+    """
+    if arg.isdigit():
+        # 序号与 /sessions 的顺序一致：它们都是同一个“最近更新”排序的前缀
+        infos = await asyncio.to_thread(store.list_sessions, _SESSIONS_CMD_MAX, user_id=uid)
+        idx = int(arg)
+        if 1 <= idx <= len(infos):
+            return infos[idx - 1], None
+    try:
+        target = await asyncio.to_thread(store.resolve_session, arg, user_id=uid)
+    except ValueError as e:
+        return None, f"{e}，请多写几位 id 前缀。"
+    if target is None:
+        return None, f"没有找到会话「{arg}」，用 /sessions 查看列表。"
+    return target, None
 
 
 async def _cmd_switch(arg: str, turn_start: float, identity: Identity) -> ChatReply:
@@ -517,21 +560,9 @@ async def _cmd_switch(arg: str, turn_start: float, identity: Identity) -> ChatRe
     if not arg:
         return _command_reply("用法：/switch <序号或id前缀>（先用 /sessions 查看列表）。", turn_start)
 
-    # 序号与前缀都只在当前用户自己的会话里解析：找不到就说没找到，不透露别人的会话是否存在
-    target = None
-    if arg.isdigit():
-        # 序号与 /sessions 的顺序一致：它们都是同一个“最近更新”排序的前缀
-        infos = await asyncio.to_thread(store.list_sessions, _SESSIONS_CMD_MAX, user_id=uid)
-        idx = int(arg)
-        if 1 <= idx <= len(infos):
-            target = infos[idx - 1]
+    target, err = await _resolve_user_session(store, uid, arg)
     if target is None:
-        try:
-            target = await asyncio.to_thread(store.resolve_session, arg, user_id=uid)
-        except ValueError as e:
-            return _command_reply(f"{e}，请多写几位 id 前缀。", turn_start)
-        if target is None:
-            return _command_reply(f"没有找到会话「{arg}」，用 /sessions 查看列表。", turn_start)
+        return _command_reply(err, turn_start)
 
     if target.id == store.get_active_session_id(user_id=uid):
         return _command_reply(f"已经在会话 {target.short_id}「{target.title or '（无标题）'}」里了。", turn_start)
@@ -543,6 +574,131 @@ async def _cmd_switch(arg: str, turn_start: float, identity: Identity) -> ChatRe
         msg += "\n该会话有待授权的操作：\n\n" + hitl.format_hitl_warning(state)
         return _command_reply(msg, turn_start, awaiting=True)
     return _command_reply(msg, turn_start)
+
+
+_ARCHIVE_USAGE = "用法：/archive [序号或id前缀]"
+_EXPORT_USAGE = "用法：/export [序号或id前缀]（仅支持导出 Markdown）"
+
+
+async def _target_or_active(store, uid: str, arg: str):
+    """/archive /export 的目标：给了参数就按 _resolve_user_session 解析；不给就是当前活动会话。返回 (会话, 错误文案)。"""
+    if arg:
+        return await _resolve_user_session(store, uid, arg)
+    sid = await asyncio.to_thread(store.get_active_session_id, user_id=uid)
+    target = await asyncio.to_thread(store.get_session, sid, user_id=uid)
+    if target is None:                  # 刚取到的活动会话马上又不见了（竞态）：同样说没找到
+        return None, f"没有找到会话「{sid[:8]}」，用 /sessions 查看列表。"
+    return target, None
+
+
+async def _cleanup_session_resources(sid: str, identity: Identity) -> None:
+    """归档之后释放这个会话的重资源。尽力而为、永不抛：每一步独立 try/except，失败只打印一行警告，不改变归档结果。
+
+    - checkpoint 线程（连带挂起的 HITL 中断）；turn_state 已由 archive_session 在同一个事务里清掉，这里不再重复；
+    - desktop 下的 owner：只清该会话的宿主机 inbox；
+    - 其余（member，以及 cloud 下的 owner）：终止这个 (用户, 会话) 的云端沙箱；
+    - 不重置本机 Docker 沙箱：它是进程级全局的，不属于任何会话（README 已知限制 16：/new、/switch 不动它，归档同理）。
+    """
+    uid = identity.user_id
+    if _checkpointer is not None:
+        try:
+            await _checkpointer.adelete_thread(sid)
+        except Exception as e:
+            print(f"⚠️ 警告：清理会话 checkpoint 失败 (非致命): {type(e).__name__}")
+    if identity.is_owner and not config.is_cloud_mode():
+        try:
+            await asyncio.to_thread(file_staging.clear_session_inbox, sid)
+        except Exception as e:
+            print(f"⚠️ 警告：清理会话 inbox 失败 (非致命): {type(e).__name__}")
+    else:
+        try:
+            await asyncio.to_thread(modal_sandbox.reset_session, uid, sid)
+        except Exception as e:
+            print(f"⚠️ 警告：云端沙箱重置失败 (非致命): {e}")
+
+
+async def _cmd_archive(arg: str, turn_start: float, identity: Identity) -> ChatReply:
+    """/archive [序号|id前缀]：软删除（不带参数 = 当前活动会话），不二次确认。
+
+    先归档（落库）再清理资源。归档的是活动会话时自动回落到最近的未归档会话（没有就新建默认会话）；
+    回落到的会话有待授权操作时，要像 /switch 一样附上授权提示并 awaiting=True，否则用户下一条普通消息会被“请回复 Y/N”拦住。
+    """
+    uid = identity.user_id
+    store = session_store.get_store()
+    arg = arg.strip()
+    if len(arg.split()) > 1:
+        return _command_reply(_ARCHIVE_USAGE, turn_start)
+    target, err = await _target_or_active(store, uid, arg)
+    if target is None:
+        return _command_reply(err, turn_start)
+
+    active_id = await asyncio.to_thread(store.get_active_session_id, user_id=uid)
+    was_active = target.id == active_id
+    unarchived = await asyncio.to_thread(store.count_sessions, user_id=uid, archived=False)
+    has_fallback = unarchived > 1                     # 除了它自己，还有别的未归档会话可以回落
+    try:
+        pending = await _has_pending_approval(target.id, uid)
+    except Exception:
+        pending = False
+
+    ok = await asyncio.to_thread(store.archive_session, target.id, user_id=uid)
+    if not ok:                                        # 竞态：刚解析到它，转眼就被归档 / 删除了
+        return _command_reply(f"没有找到会话「{arg or target.short_id}」，用 /sessions 查看列表。", turn_start)
+    await _cleanup_session_resources(target.id, identity)
+
+    msg = f"已归档会话 {target.short_id}「{target.title or '（无标题）'}」（{target.turns}轮）。"
+    hitl_text = ""
+    if was_active:
+        new_sid = await asyncio.to_thread(store.get_active_session_id, user_id=uid)      # 自动回落；没有别的会话就新建默认会话
+        new_info = await asyncio.to_thread(store.get_session, new_sid, user_id=uid)
+        if has_fallback and new_info is not None:
+            msg += f"已自动切换到会话 {new_info.short_id}「{new_info.title or '（无标题）'}」（{new_info.turns}轮）。"
+        else:
+            msg += f"已自动新建空会话 {new_sid[:8]}。"
+        try:
+            state = await _agent_for(uid).aget_state(_state_config(new_sid))
+            if hitl.has_pending_interrupts(state):
+                hitl_text = "\n该会话有待授权的操作：\n\n" + hitl.format_hitl_warning(state)
+        except Exception as e:
+            print(f"⚠️ 警告：读取新活动会话的授权状态失败 (非致命): {type(e).__name__}")
+    else:
+        active_info = await asyncio.to_thread(store.get_session, active_id, user_id=uid)
+        msg += f"当前仍在会话 {active_id[:8]}「{(active_info.title if active_info is not None else '') or '（无标题）'}」里。"
+    if pending:
+        msg += "该会话有未处理的授权请求，已随归档丢弃。"
+    msg += "归档后在聊天里无法再查看或恢复。"
+    if not identity.is_owner:
+        msg += "记录不会被彻底删除，需要彻底删除请联系管理员。"
+    return _command_reply(msg + hitl_text, turn_start, awaiting=bool(hitl_text))
+
+
+async def _cmd_export(arg: str, turn_start: float, identity: Identity) -> ChatReply:
+    """/export [序号|id前缀]：把会话渲染成精简 Markdown 作为文件发出（不带参数 = 当前活动会话）。
+
+    纯读操作：不写事件、不改 updated_at、不动活动会话，也不调用任何 LLM（纯代码从事件日志渲染）。
+    回复文字里不放文件名：.md 是合法顶级域名，QQ 可能把它当成域名而整条拒收（README 已知限制 15 的同类问题）。
+    """
+    uid = identity.user_id
+    store = session_store.get_store()
+    arg = arg.strip()
+    if len(arg.split()) > 1:
+        return _command_reply(_EXPORT_USAGE, turn_start)
+    target, err = await _target_or_active(store, uid, arg)
+    if target is None:
+        return _command_reply(err, turn_start)
+
+    events = await asyncio.to_thread(session_log.collect_export_events, store, target.id)
+    if not session_log.has_exportable_content(events):
+        return _command_reply(f"会话 {target.short_id} 暂无可导出的对话记录。", turn_start)
+    data = await asyncio.to_thread(lambda: session_log.render_session_markdown(target, events).encode("utf-8"))
+    limit = config.SESSION_EXPORT_MAX_BYTES
+    if len(data) > limit:
+        msg = f"会话 {target.short_id} 的导出内容有 {format_file_size(len(data))}，超过 {format_file_size(limit)} 的上限，没有发送。"
+        if identity.is_owner:
+            msg += "可调大 SESSION_EXPORT_MAX_BYTES。"
+        return _command_reply(msg, turn_start)
+    msg = f"已导出会话 {target.short_id}「{target.title or '（无标题）'}」（共 {target.turns} 轮），正在发送文件。"
+    return _command_reply(msg, turn_start, files=[OutgoingFile(session_log.make_export_filename(target), data)])
 
 
 async def _cmd_reset(turn_start: float, identity: Identity) -> ChatReply:
@@ -624,10 +780,11 @@ def _cmd_users(turn_start: float) -> ChatReply:
     now = time.time()
     lines = []
     for i, u in enumerate(users, 1):
-        sessions = store.count_sessions(user_id=u.user_id)
+        sessions = store.count_sessions(user_id=u.user_id, archived=False)
+        archived = store.count_sessions(user_id=u.user_id, archived=True)
         lines.append(
             f"{i}. {u.label or '（无备注）'} | {u.user_id[:8]} | 最后活跃 {session_log.format_relative_time(u.last_seen, now)}"
-            f" | {sessions} 个会话" + (" [已封禁]" if u.blocked else "")
+            f" | {sessions} 个会话" + (f"（另有 {archived} 个已归档）" if archived else "") + (" [已封禁]" if u.blocked else "")
         )
     msg = "用户列表：\n" + "\n".join(lines) + "\n用 /label <序号|id前缀> <备注> 加备注，/block 或 /unblock <序号|id前缀> 封禁 / 解封。"
     return _command_reply(msg, turn_start)
@@ -983,7 +1140,7 @@ async def process_message(
 
     reply = await _process_with_files(text, image_url, identity, files)
     if welcome and reply is not None:
-        reply = ChatReply(welcome + "\n\n" + reply.text, reply.images, reply.awaiting_approval)
+        reply = dataclasses.replace(reply, text=welcome + "\n\n" + reply.text)
     return reply
 
 
@@ -1011,7 +1168,7 @@ async def _process_with_files(
         if pure_file:
             return ChatReply(why, [])
         reply = await _process_unblocked(text, image_url, identity)        # 带文字：忽略文件，照常回答，并在前面说明
-        return reply if reply is None else ChatReply(why + "\n\n" + reply.text, reply.images, reply.awaiting_approval)
+        return reply if reply is None else dataclasses.replace(reply, text=why + "\n\n" + reply.text)
 
     # 4) 落地（锁外：一个慢下载不会让该用户后续消息都收到"忙"，正在跑的回合也不会让文件收不进来）
     sid = session_store.get_store().get_active_session_id(user_id=uid)
@@ -1030,7 +1187,7 @@ async def _process_with_files(
     # 6) 带文字（少见）：成功的文件靠 collect / inject 自动进入本回合；失败的逐条说明放在回答前面
     reply = await _process_unblocked(text, image_url, identity)
     if reply is not None and outcome.errors:
-        reply = ChatReply("\n".join(outcome.errors) + "\n\n" + reply.text, reply.images, reply.awaiting_approval)
+        reply = dataclasses.replace(reply, text="\n".join(outcome.errors) + "\n\n" + reply.text)
     return reply
 
 
@@ -1191,7 +1348,7 @@ async def _process_unblocked(text: str, image_url: Optional[str], identity: Iden
             if parsed is not None:
                 reply = await _handle_command(parsed[0], parsed[1], turn_start, identity)
                 if reset_prefix:
-                    reply = ChatReply(reset_prefix + reply.text, reply.images, reply.awaiting_approval)
+                    reply = dataclasses.replace(reply, text=reset_prefix + reply.text)
                 return reply
 
             sid = session_store.get_store().get_active_session_id(user_id=uid)

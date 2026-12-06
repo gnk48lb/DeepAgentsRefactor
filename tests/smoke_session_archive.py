@@ -6,23 +6,80 @@ tests/smoke_session_archive.py
   B 渲染层：session_log 的 /export 渲染（各事件类型 / 不泄露路径 / 业务时区 / 围栏补齐 / 文件名 / 跨页取全）
 自成一体：夹具照抄自 smoke_session.py / smoke_multiuser.py / smoke_cloud_service.py，不 import 其他 smoke 模块。
 """
+import asyncio
+import contextlib
+import io
 import json
+import operator
 import os
+import re
 import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import traceback
+import types
+from typing import Annotated, List
+from typing_extensions import TypedDict
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
+for _k in ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY", "TAVILY_API_KEY"):
+    os.environ[_k] = "dummy"   # 占位值：本测试绝不应使用真实 key
+# 本机 .env 里可能有真实的 Modal 令牌 / 定时任务开关 / DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
+# 云端场景由 _Svc 临时 monkeypatch config.DEPLOY_MODE；Modal 与 Docker 沙箱的入口都换成记账的替身。
+os.environ["MODAL_DISABLED"] = "true"
+os.environ["SCHEDULER_ENABLED"] = "false"
+os.environ["DEPLOY_MODE"] = "desktop"
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage  # noqa: E402
+from langgraph.graph import END, START, StateGraph  # noqa: E402
+from langgraph.types import interrupt  # noqa: E402
+
+# ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus ──
+import app  # noqa: E402
+import app.agents  # noqa: E402
+import app.memory  # noqa: E402
+import app.services  # noqa: E402
+
+
+def _stub(pkg, name, **attrs):
+    m = types.ModuleType(f"{pkg.__name__}.{name}")
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    sys.modules[m.__name__] = m
+    setattr(pkg, name, m)
+    return m
+
+
+async def _fake_extract_memory(user_text, *, user_id):
+    return None
+
+
+_stub(app.agents, "orchestrator", build_main_agents=None)
+_stub(
+    app.memory,
+    "injector",
+    build_initial_messages=lambda user_query, history_messages=None, *, user_id: [HumanMessage(content=user_query, name="user")],
+)
+_stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
+_stub(app.services, "startup", run_global_database_init=lambda: None)
+
 from app import config  # noqa: E402
-from app.infra import session_store  # noqa: E402
+from app.infra import checkpointer, modal_sandbox, session_store  # noqa: E402
+from app.infra import sandbox as docker_sandbox  # noqa: E402
 from app.infra.session_store import SessionEvent, SessionInfo, SessionStore  # noqa: E402
-from app.services import session_log  # noqa: E402
+from app.runtime import hitl  # noqa: E402
+from app.services import chat_service as cs  # noqa: E402
+from app.services import file_staging, session_log  # noqa: E402
+from app.tools import session_tools  # noqa: E402
+from app.utils.files import IncomingFile  # noqa: E402
+from app.utils.identity import owner_identity, resolve_platform_user  # noqa: E402
 
 OWNER = "owner"
 A_USER = "memberaaa1"
@@ -641,6 +698,654 @@ def test_b6_collect_export_events_pages():
         assert md.count("## 用户 ·") == 130 and md.count("## 助手 ·") == 130 and md.count("## 定时推送 ·") == 130
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# C 服务层：真实 AsyncSqliteSaver + SessionStore + 脚本化假主图（图里的“模型”调用次数可数）
+# ══════════════════════════════════════════════════════════════════════════════
+
+ID = owner_identity()
+MEMBER = resolve_platform_user("MEMBERAAA0001")
+MEMBER_B = resolve_platform_user("MEMBERBBB0002")
+SLOW_SECONDS = 0.6
+BUSY_PREFIX = "上一条消息还在处理中，请稍候再发。"
+SWITCH_FOOTER = "用 /switch <序号或id前缀> 切换，/new [标题] 新建，/archive <id前缀> 归档，/export <id前缀> 导出记录。"
+PERMANENT_NOTE = "归档后在聊天里无法再查看或恢复。"
+MEMBER_NOTE = "记录不会被彻底删除，需要彻底删除请联系管理员。"
+RESET_TEXT = "对话上下文已清空"
+
+
+class _GS(TypedDict):
+    messages: Annotated[List[BaseMessage], operator.add]
+
+
+def _build_agent(saver, calls):
+    """最小的主图：每次“模型”调用记一条；文本含 NEEDAUTH 时挂起一个授权中断；含 SLOW 时慢 SLOW_SECONDS 秒。"""
+    async def node(state):
+        calls.append(1)
+        text = str(getattr(state["messages"][-1], "content", ""))
+        if "SLOW" in text:
+            await asyncio.sleep(SLOW_SECONDS)
+        if "NEEDAUTH" in text:
+            decision = interrupt("🛡️ 需要授权，请回复 Y/N")
+            return {"messages": [AIMessage(content=f"授权结果={decision}")]}
+        return {"messages": [AIMessage(content=f"回复:{text}")]}
+
+    g = StateGraph(_GS)
+    g.add_node("n", node)
+    g.add_edge(START, "n")
+    g.add_edge("n", END)
+    return g.compile(checkpointer=saver)
+
+
+class _Svc:
+    """异步上下文：临时目录里的真实 AsyncSqliteSaver + SessionStore + 假主图，装进 chat_service；
+    Docker 沙箱 / Modal / 宿主机 inbox 的入口换成会记账的替身（self.log），退出时全部还原。
+    fail 是 {"modal"/"inbox"/"checkpoint": True} 形式的故障注入开关。"""
+
+    def __init__(self, *, cloud: bool = False, **cfg):
+        self.cloud, self.cfg = cloud, cfg
+        self.log: list = []
+        self.fail: dict = {}
+        self.model_calls: list = []
+
+    async def __aenter__(self):
+        self.base = tempfile.mkdtemp(prefix="arch_svc_")
+        self.saver = await checkpointer.open_checkpointer(os.path.join(self.base, "db", "checkpoints.db"))
+        self.store = SessionStore(os.path.join(self.base, "db", "sessions.db"))
+        session_store.set_store(self.store)
+        self.agent = _build_agent(self.saver, self.model_calls)
+        self._patches: list = []
+        overrides = {"DEPLOY_MODE": "cloud" if self.cloud else "desktop", **self.cfg}
+        for k, v in overrides.items():
+            self._patch(config, k, v)
+        self._patch(docker_sandbox, "reset_sandbox", lambda: self.log.append(("docker.reset_sandbox",)))
+        self._patch(file_staging, "clear_session_inbox", self._clear_inbox)
+        self._patch(modal_sandbox, "reset_session", self._modal_reset)
+        self._patch(modal_sandbox, "interrupt_session_nowait", lambda uid, sid: self.log.append(("modal.interrupt", uid, sid)))
+        self._patch(modal_sandbox, "reset_user", lambda uid: self.log.append(("modal.reset_user", uid)) or 0)
+        orig_delete = self.saver.adelete_thread
+
+        async def adelete_thread(sid):
+            self.log.append(("checkpoint.delete", sid, self._archived(sid)))
+            if self.fail.get("checkpoint"):
+                raise RuntimeError("boom-checkpoint")
+            return await orig_delete(sid)
+
+        self._patch(self.saver, "adelete_thread", adelete_thread)
+        cs._reset_runtime_state()
+        self._saved_cs = (cs._initialized, cs._agents, cs._checkpointer)
+        cs._agents = {"owner": self.agent, "member": self.agent}
+        cs._initialized, cs._checkpointer = True, self.saver
+        return self
+
+    async def __aexit__(self, *exc):
+        cs._reset_runtime_state()
+        cs._initialized, cs._agents, cs._checkpointer = self._saved_cs
+        for obj, attr, old in reversed(self._patches):
+            setattr(obj, attr, old)
+        await checkpointer.close_checkpointer(self.saver)
+        session_store.close_store()
+        self.store.close()
+        shutil.rmtree(self.base, ignore_errors=True)
+        return False
+
+    def _patch(self, obj, attr, new):
+        self._patches.append((obj, attr, getattr(obj, attr)))
+        setattr(obj, attr, new)
+
+    def _archived(self, sid) -> bool:
+        info = self.store.get_session(sid, include_archived=True)
+        return bool(info is not None and info.is_archived)
+
+    def _clear_inbox(self, sid):
+        self.log.append(("inbox.clear", sid, threading.get_ident(), self._archived(sid)))
+        if self.fail.get("inbox"):
+            raise OSError("boom-inbox")
+
+    def _modal_reset(self, uid, sid):
+        self.log.append(("modal.reset_session", uid, sid, threading.get_ident(), self._archived(sid)))
+        if self.fail.get("modal"):
+            raise RuntimeError("boom-modal")
+
+    def calls(self, name):
+        return [e for e in self.log if e[0] == name]
+
+    def set_updated(self, sid, ts):
+        self.store._conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (ts, sid))
+
+    async def messages(self, sid):
+        state = await self.agent.aget_state({"configurable": {"thread_id": sid}})
+        return state.values.get("messages", [])
+
+    async def pending(self, sid) -> bool:
+        return hitl.has_pending_interrupts(await self.agent.aget_state({"configurable": {"thread_id": sid}}))
+
+    def snapshot(self, sid):
+        """会话的全部可观察状态：事件、updated_at、游标、归档标记。"""
+        info = self.store.get_session(sid, include_archived=True)
+        return (
+            [(e.seq, e.ts, e.type, e.payload) for e in self.store.get_events(sid, limit=1000)],
+            info.updated_at, info.processed_seq, info.archived_at,
+        )
+
+
+def _sid(user_id):
+    return cs.get_active_session_id(user_id=user_id)
+
+
+async def _say(identity, text, **kw):
+    return await cs.process_message(text, identity=identity, **kw)
+
+
+def _not_found(ref):
+    return f"没有找到会话「{ref}」，用 /sessions 查看列表。"
+
+
+def _run(coro_fn):
+    return lambda: asyncio.run(coro_fn())
+
+
+async def sc_c1_archive_active_with_fallback():
+    """/archive（无参数）归档活动会话：回落到最近的未归档会话；之后 /sessions 序号收缩，/switch /export /archive 都说没找到；
+    checkpoint 被删、事件日志仍在；全程不调用模型。"""
+    async with _Svc() as v:
+        await _say(ID, "第一个会话的话题")
+        s1 = _sid("owner")
+        await _say(ID, "/new 第二会话")
+        s2 = _sid("owner")
+        await _say(ID, "第二会话的话题")
+        v.set_updated(s1, 100.0)
+        v.set_updated(s2, 200.0)
+        assert s1 != s2 and len(await v.messages(s2)) == 2 and len(await v.messages(s1)) == 2
+        events_before = v.snapshot(s2)[0]
+        calls_before = len(v.model_calls)
+
+        r = await _say(ID, "/archive")
+        assert r.text == (
+            f"已归档会话 {s2[:8]}「第二会话」（1轮）。已自动切换到会话 {s1[:8]}「第一个会话的话题」（1轮）。" + PERMANENT_NOTE
+        ), r.text
+        assert not r.awaiting_approval and r.files == [] and r.images == []
+        assert RESET_TEXT not in r.text, "不能被当成 /reset（_handle_command 末尾的默认分支）"
+        assert _sid("owner") == s1
+        assert len(v.model_calls) == calls_before, "/archive 不调用模型"
+        # 聊天链路里它不存在了
+        r = await _say(ID, "/sessions")
+        assert s2[:8] not in r.text and s1[:8] in r.text and r.text.splitlines()[1].startswith("1. [当前] "), r.text
+        assert r.text.splitlines()[-1] == SWITCH_FOOTER
+        for ref in (s2[:8], s2, s2[:12]):
+            for cmd in ("/switch", "/export", "/archive"):
+                assert (await _say(ID, f"{cmd} {ref}")).text == _not_found(ref), (cmd, ref)
+        assert _sid("owner") == s1 and not v.store.get_session(s1).is_archived
+        # checkpoint 被删（另一个会话的不受影响）；事件日志与会话行原样保留
+        assert await v.messages(s2) == [] and len(await v.messages(s1)) == 2
+        assert v.snapshot(s2)[0] == events_before
+        archived = v.store.get_session(s2, include_archived=True)
+        assert archived.is_archived and archived.title == "第二会话"
+        assert [e[1:] for e in v.calls("checkpoint.delete")] == [(s2, True)], "先归档（落库）再清理：删 checkpoint 时它已经是已归档"
+        assert len(v.model_calls) == calls_before
+
+
+async def sc_c2_archive_only_session_creates_default():
+    """用户只有一个会话时归档它：自动新建一个空的默认会话并成为活动会话。"""
+    async with _Svc() as v:
+        await _say(ID, "唯一的会话")
+        s = _sid("owner")
+        r = await _say(ID, "/archive")
+        new = _sid("owner")
+        assert new != s
+        assert r.text == f"已归档会话 {s[:8]}「唯一的会话」（1轮）。已自动新建空会话 {new[:8]}。" + PERMANENT_NOTE, r.text
+        info = v.store.get_session(new, user_id="owner")
+        assert info.title == "" and info.turns == 0 and not info.is_archived
+        lines = (await _say(ID, "/sessions")).text.splitlines()
+        assert len(lines) == 3 and lines[1].startswith("1. [当前] ") and new[:8] in lines[1], lines
+        # 接着聊天：落在新会话里，旧会话的事件不再增加
+        n_old = len(v.snapshot(s)[0])
+        assert (await _say(ID, "新的开始")).text == "回复:新的开始"
+        assert len(v.snapshot(s)[0]) == n_old and v.store.get_session(new).turns == 1
+
+
+async def sc_c3_archive_inactive_member_wording():
+    """member 归档非活动会话（按序号 / 按完整 id）：活动会话不变；回复多一句“记录不会被彻底删除…”；owner 的回复里没有这一句。"""
+    async with _Svc() as v:
+        await _say(MEMBER, "m1话题")
+        s1 = _sid(MEMBER.user_id)
+        await _say(MEMBER, "/new X")
+        s2 = _sid(MEMBER.user_id)
+        await _say(MEMBER, "m2话题")
+        await _say(MEMBER, "/new Y")
+        s3 = _sid(MEMBER.user_id)
+        await _say(MEMBER, "m3话题")
+        for sid, ts in ((s1, 100.0), (s2, 200.0), (s3, 300.0)):
+            v.set_updated(sid, ts)
+        r = await _say(MEMBER, "/archive 3")                      # /sessions 的第 3 个 = 最旧的 s1
+        assert r.text == f"已归档会话 {s1[:8]}「m1话题」（1轮）。当前仍在会话 {s3[:8]}「Y」里。" + PERMANENT_NOTE + MEMBER_NOTE, r.text
+        assert _sid(MEMBER.user_id) == s3 and v.store.get_session(s1, include_archived=True).is_archived
+        r = await _say(MEMBER, f"/archive {s2}")                   # 完整 id
+        assert r.text == f"已归档会话 {s2[:8]}「X」（1轮）。当前仍在会话 {s3[:8]}「Y」里。" + PERMANENT_NOTE + MEMBER_NOTE, r.text
+        assert [e[2] for e in v.calls("modal.reset_session")] == [s1, s2]
+        # owner 的同类回复没有“联系管理员”那一句（C1 已逐字断言）；这里再确认一次措辞边界
+        await _say(ID, "o1")
+        await _say(ID, "/new o2")
+        r = await _say(ID, "/archive 2")
+        assert PERMANENT_NOTE in r.text and MEMBER_NOTE not in r.text and "联系管理员" not in r.text, r.text
+
+
+async def sc_c4_usage_for_extra_arguments():
+    """多余参数回用法提示，且不归档、不导出任何东西。"""
+    async with _Svc() as v:
+        await _say(ID, "话题")
+        s = _sid("owner")
+        assert (await _say(ID, "/archive 1 2")).text == "用法：/archive [序号或id前缀]"
+        assert (await _say(ID, "/archive abc def ghi")).text == "用法：/archive [序号或id前缀]"
+        r = await _say(ID, "/export a b")
+        assert r.text == "用法：/export [序号或id前缀]（仅支持导出 Markdown）" and r.files == []
+        assert not v.store.get_session(s).is_archived and v.log == []
+        assert len(await v.messages(s)) == 2
+
+
+async def sc_c5a_cleanup_desktop_owner():
+    """desktop 下的 owner：只清该会话的宿主机 inbox，不重置 Docker 沙箱，不调 Modal。"""
+    async with _Svc() as v:
+        await _say(ID, "旧话题")
+        s1 = _sid("owner")
+        await _say(ID, "/new 新会话")
+        s2 = _sid("owner")
+        await _say(ID, "新话题")
+        loop_thread = threading.get_ident()
+        await _say(ID, f"/archive {s1[:8]}")
+        inbox = v.calls("inbox.clear")
+        assert len(inbox) == 1 and inbox[0][1] == s1 and inbox[0][2] != loop_thread and inbox[0][3] is True, inbox
+        assert v.calls("docker.reset_sandbox") == [] and v.calls("modal.reset_session") == []
+        assert [e[1:] for e in v.calls("checkpoint.delete")] == [(s1, True)]
+        # 再归档活动会话：同样只清它自己的 inbox
+        await _say(ID, "/archive")
+        assert [e[1] for e in v.calls("inbox.clear")] == [s1, s2]
+        assert v.calls("docker.reset_sandbox") == [] and v.calls("modal.reset_session") == []
+
+
+async def sc_c5b_cleanup_member():
+    """member：只终止该 (用户, 会话) 的云端沙箱（恰好一次、不在事件循环线程里），不碰 Docker 与 inbox。"""
+    async with _Svc() as v:
+        await _say(MEMBER, "话题一")
+        s1 = _sid(MEMBER.user_id)
+        await _say(MEMBER, "/new 二")
+        loop_thread = threading.get_ident()
+        await _say(MEMBER, f"/archive {s1[:8]}")
+        modal = v.calls("modal.reset_session")
+        assert len(modal) == 1 and modal[0][1:3] == (MEMBER.user_id, s1) and modal[0][3] != loop_thread and modal[0][4] is True, modal
+        assert v.calls("docker.reset_sandbox") == [] and v.calls("inbox.clear") == []
+        assert [e[1:] for e in v.calls("checkpoint.delete")] == [(s1, True)]
+
+
+async def sc_c5c_cleanup_cloud_owner():
+    """cloud 下的 owner 与 member 同走云端沙箱：键是 ('owner', 会话)，不碰 Docker 与宿主机 inbox。"""
+    async with _Svc(cloud=True) as v:
+        await _say(ID, "话题一")
+        s1 = _sid("owner")
+        await _say(ID, "/new 二")
+        loop_thread = threading.get_ident()
+        await _say(ID, f"/archive {s1[:8]}")
+        modal = v.calls("modal.reset_session")
+        assert len(modal) == 1 and modal[0][1:3] == ("owner", s1) and modal[0][3] != loop_thread and modal[0][4] is True, modal
+        assert v.calls("docker.reset_sandbox") == [] and v.calls("inbox.clear") == []
+
+
+async def sc_c5d_cleanup_failures_are_non_fatal():
+    """清理的每一步独立 try/except：失败只打印警告，归档结果与回复不变。"""
+    async with _Svc() as v:
+        await _say(ID, "话题一")
+        s1 = _sid("owner")
+        await _say(ID, "/new 二")
+        s2 = _sid("owner")
+        v.fail.update(checkpoint=True, inbox=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            r = await _say(ID, f"/archive {s1[:8]}")
+        out = buf.getvalue()
+        assert r.text == f"已归档会话 {s1[:8]}「话题一」（1轮）。当前仍在会话 {s2[:8]}「二」里。" + PERMANENT_NOTE, r.text
+        assert "⚠️ 警告：清理会话 checkpoint 失败 (非致命)" in out and "⚠️ 警告：清理会话 inbox 失败 (非致命)" in out, out
+        assert v.store.get_session(s1, include_archived=True).is_archived
+        assert len(v.calls("checkpoint.delete")) == 1 and len(v.calls("inbox.clear")) == 1, "一步失败不影响后一步"
+    async with _Svc() as v:
+        await _say(MEMBER, "话题一")
+        s1 = _sid(MEMBER.user_id)
+        v.fail["modal"] = True
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            r = await _say(MEMBER, "/archive")
+        assert "⚠️ 警告：云端沙箱重置失败 (非致命)" in buf.getvalue()
+        assert r.text.startswith(f"已归档会话 {s1[:8]}「话题一」（1轮）。已自动新建空会话 ") and r.text.endswith(MEMBER_NOTE), r.text
+        assert v.store.get_session(s1, include_archived=True).is_archived
+
+
+async def sc_c6_pending_approval():
+    """被归档会话自己有待授权操作：说明“已随归档丢弃”；自动回落到的会话有待授权操作：附授权提示并 awaiting=True，回复 Y 照常恢复。"""
+    async with _Svc() as v:
+        # a) 归档带着待授权的活动会话
+        r = await _say(ID, "NEEDAUTH 第一件事")
+        assert r.awaiting_approval and "需要授权" in r.text
+        s_a = _sid("owner")
+        assert await v.pending(s_a) and v.store.load_turn_state(s_a) is not None
+        await _say(ID, "/new 普通会话")
+        s_b = _sid("owner")
+        await _say(ID, "普通话题")
+        v.set_updated(s_a, 100.0)
+        v.set_updated(s_b, 200.0)
+        r = await _say(ID, f"/switch {s_a[:8]}")
+        assert r.awaiting_approval and "待授权" in r.text
+        r = await _say(ID, "/archive")
+        assert "该会话有未处理的授权请求，已随归档丢弃。" in r.text, r.text
+        assert not r.awaiting_approval and "需要授权" not in r.text.split("已随归档丢弃")[1], r.text
+        assert not await v.pending(s_a) and await v.messages(s_a) == [] and v.store.load_turn_state(s_a) is None
+        assert _sid("owner") == s_b
+        assert (await _say(ID, "你好")).text == "回复:你好", "回落到的会话没有待授权操作：下一条普通消息不被“请回复 Y/N”拦住"
+        assert (await _say(ID, "你好")).awaiting_approval is False
+
+    async with _Svc() as v:
+        # b) 回落到有待授权操作的会话
+        await _say(ID, "NEEDAUTH 另一件事")
+        s_x = _sid("owner")
+        await _say(ID, "/new Y会话")
+        s_y = _sid("owner")
+        await _say(ID, "普通话题")
+        v.set_updated(s_x, 100.0)
+        v.set_updated(s_y, 200.0)
+        r = await _say(ID, "/archive")
+        assert r.text.startswith(f"已归档会话 {s_y[:8]}「Y会话」（1轮）。已自动切换到会话 {s_x[:8]}"), r.text
+        assert r.awaiting_approval is True and "\n该会话有待授权的操作：\n\n" in r.text and "需要授权" in r.text, r.text
+        assert "已随归档丢弃" not in r.text
+        r = await _say(ID, "Y")                                      # 下一条回复 Y 照常恢复被回落到的会话
+        assert r.text == "授权结果=Y" and not r.awaiting_approval, r.text
+
+
+async def sc_c7_export():
+    """/export：空会话 / 正常会话 / 超过上限 / 非活动会话；纯读（不写事件、不改 updated_at、不动活动会话）；全程不调用模型。"""
+    async with _Svc() as v:
+        r = await _say(ID, "/export")
+        s0 = _sid("owner")
+        assert r.text == f"会话 {s0[:8]} 暂无可导出的对话记录。" and r.files == [], r.text
+
+        await _say(ID, "苹果怎么做")
+        await _say(ID, "还有别的做法吗 https://example.com/apple")
+        s1 = _sid("owner")
+        await _say(ID, "/new 另一个")
+        s2 = _sid("owner")
+        await _say(ID, "香蕉话题")
+        v.set_updated(s1, 100.0)
+        v.set_updated(s2, 200.0)
+        snap1, snap2 = v.snapshot(s1), v.snapshot(s2)
+        calls_before = len(v.model_calls)
+
+        r = await _say(ID, f"/export {s1[:8]}")                    # 导出非活动会话
+        info = v.store.get_session(s1)
+        assert r.text == f"已导出会话 {s1[:8]}「苹果怎么做」（共 2 轮），正在发送文件。", r.text
+        assert ".md" not in r.text and "会话_" not in r.text, "文字里不放文件名"
+        assert len(r.files) == 1 and isinstance(r.files[0], cs.OutgoingFile)
+        f = r.files[0]
+        assert f.filename == session_log.make_export_filename(info) == f"会话_{s1[:8]}_苹果怎么做.md"
+        assert f.mime == "text/markdown; charset=utf-8" and isinstance(f.data, bytes)
+        md = f.data.decode("utf-8")
+        assert md.startswith("# 会话记录：苹果怎么做\n") and f"（简写 {s1[:8]}）" in md and "- 对话轮数：2" in md
+        for needle in ("苹果怎么做", "回复:苹果怎么做", "还有别的做法吗 https://example.com/apple", "回复:还有别的做法吗"):
+            assert needle in md, needle
+        assert md.index("## 用户") < md.index("## 助手") and "香蕉话题" not in md
+        # 纯读：什么都没变，活动会话还是 s2，没调用模型
+        assert v.snapshot(s1) == snap1 and v.snapshot(s2) == snap2 and _sid("owner") == s2
+        assert len(v.model_calls) == calls_before and v.log == []
+
+        # 当前会话（无参数）与按序号
+        r = await _say(ID, "/export")
+        assert r.files and r.files[0].filename == f"会话_{s2[:8]}_另一个.md"
+        r = await _say(ID, "/export 2")
+        assert r.files and r.files[0].filename == f"会话_{s1[:8]}_苹果怎么做.md"
+        assert v.snapshot(s1) == snap1 and v.snapshot(s2) == snap2 and _sid("owner") == s2
+
+        # 超过上限：说明实际大小与上限，不发文件（owner 多一句调大的提示）
+        old = config.SESSION_EXPORT_MAX_BYTES
+        config.SESSION_EXPORT_MAX_BYTES = 200
+        try:
+            r = await _say(ID, f"/export {s1[:8]}")
+            assert r.files == [] and re.fullmatch(
+                rf"会话 {s1[:8]} 的导出内容有 [\d.]+ (B|KB)，超过 200 B 的上限，没有发送。可调大 SESSION_EXPORT_MAX_BYTES。", r.text
+            ), r.text
+            r = await _say(MEMBER, "/export")
+            assert r.files == [] and "暂无可导出的对话记录" in r.text
+            await _say(MEMBER, "成员的话题 " + "很长" * 200)
+            r = await _say(MEMBER, "/export")
+            assert r.files == [] and "SESSION_EXPORT_MAX_BYTES" not in r.text and "超过 200 B 的上限，没有发送。" in r.text, r.text
+        finally:
+            config.SESSION_EXPORT_MAX_BYTES = old
+
+
+async def sc_c8_isolation_between_users():
+    """member A 用序号 / 前缀 / 完整 id 都归档、导出不了 B 或 owner 的会话；回复与“不存在”逐字一致（除去回显）。"""
+    async with _Svc() as v:
+        await _say(MEMBER, "A的话题")
+        await _say(MEMBER_B, "B的机密话题")
+        await _say(ID, "owner的机密话题")
+        sa, sb, so = _sid(MEMBER.user_id), _sid(MEMBER_B.user_id), _sid("owner")
+        assert len({sa, sb, so}) == 3
+        fake = "deadbeef" + "0" * 24
+        base = {cmd: (await _say(MEMBER, f"{cmd} {fake}")).text.replace(fake, "<ref>") for cmd in ("/archive", "/export")}
+        assert all("没有找到" in t for t in base.values()), base
+        for ref in (sb, sb[:8], sb[:12], so, so[:8], so[:12]):
+            for cmd in ("/archive", "/export"):
+                r = await _say(MEMBER, f"{cmd} {ref}")
+                assert r.files == [] and r.text.replace(ref, "<ref>") == base[cmd], (cmd, ref, r.text)
+        for idx in (n for n in ("2", "3", "4", "5", "6", "7", "8", "9") if not sa.startswith(n)):
+            for cmd in ("/archive", "/export"):
+                r = await _say(MEMBER, f"{cmd} {idx}")
+                assert r.files == [] and r.text == _not_found(idx), (cmd, idx, r.text)
+        assert not v.store.get_session(sb).is_archived and not v.store.get_session(so).is_archived
+        assert not v.store.get_session(sa).is_archived and _sid(MEMBER.user_id) == sa
+        assert len(await v.messages(sb)) == 2 and len(await v.messages(so)) == 2
+        assert v.log == [], "越权尝试没有触发任何清理"
+        # 反过来：owner 也只能处理自己的
+        assert (await _say(ID, f"/archive {sa}")).text == _not_found(sa)
+        assert (await _say(ID, f"/export {sa[:8]}")).text == _not_found(sa[:8])
+        # 自己的会话照常可以
+        assert (await _say(MEMBER, "/export")).files
+        assert PERMANENT_NOTE in (await _say(MEMBER, "/archive")).text and v.store.get_session(sa, include_archived=True).is_archived
+
+
+async def _wait_running(uid):
+    for _ in range(100):
+        if uid in cs._current_turns:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("在途的那一轮没有按预期开始")
+
+
+async def sc_c9a_busy_lock_held():
+    """用户锁被占用时 /archive、/export 回忙提示，没有任何副作用。"""
+    async with _Svc() as v:
+        await _say(ID, "话题")
+        s = _sid("owner")
+        snap, calls_before = v.snapshot(s), len(v.model_calls)
+        lock = cs._user_lock("owner")
+        await lock.acquire()
+        try:
+            for cmd in ("/archive", "/archive 1", "/export", "/export 1"):
+                r = await _say(ID, cmd)
+                assert r.text.startswith(BUSY_PREFIX) and r.text.endswith("如需中止请发送 /stop") and r.files == [], (cmd, r.text)
+        finally:
+            lock.release()
+        assert v.snapshot(s) == snap and len(await v.messages(s)) == 2 and len(v.model_calls) == calls_before and v.log == []
+        assert PERMANENT_NOTE in (await _say(ID, "/archive")).text, "锁释放后照常执行"
+
+
+async def sc_c9b_busy_in_flight_turn_unaffected():
+    """有一轮在途时 /archive、/export 回忙提示（不走 /reset 的“先强杀在途任务”），在途那一轮照常完成。"""
+    async with _Svc() as v:
+        await _say(ID, "先聊一句")
+        s = _sid("owner")
+        task = asyncio.create_task(_say(ID, "SLOW 慢任务"))
+        await _wait_running("owner")
+        for cmd in ("/archive", "/export", f"/archive {s[:8]}"):
+            r = await _say(ID, cmd)
+            assert r.text.startswith(BUSY_PREFIX) and "（已运行 " in r.text and r.files == [], (cmd, r.text)
+        assert "owner" in cs._current_turns and not cs._current_turns["owner"].stop_requested, "在途任务没有被中止"
+        reply = await task
+        assert reply.text == "回复:SLOW 慢任务" and not reply.awaiting_approval, reply.text
+        assert not v.store.get_session(s).is_archived and len(await v.messages(s)) == 4
+        assert v.log == []
+        assert not any(e.type == "turn_failed" for e in v.store.get_events(s, limit=100))
+
+
+async def sc_c9c_busy_cloud_steering_does_not_queue():
+    """cloud + steering 开启时，普通消息会站在锁外排队，而 /archive、/export 是斜杠命令：回忙提示，不进 _queue_followup。"""
+    queued: list = []
+
+    async def fake_queue(text, image_url, identity, lock):
+        queued.append(text)
+        return cs.ChatReply("已入队", [])
+
+    async with _Svc(cloud=True, STEERING_ENABLED=True) as v:
+        v._patch(cs, "_queue_followup", fake_queue)
+        assert cs._steering_active()
+        await _say(ID, "先聊一句")
+        s = _sid("owner")
+        task = asyncio.create_task(_say(ID, "SLOW 慢任务"))
+        await _wait_running("owner")
+        control = await _say(ID, "补充一句")                           # 对照：普通消息确实会进队列（证明下面的断言有意义）
+        assert control.text == "已入队" and queued == ["补充一句"]
+        for cmd in ("/archive", "/export", "/archive 1"):
+            r = await _say(ID, cmd)
+            assert r.text.startswith(BUSY_PREFIX) and r.files == [], (cmd, r.text)
+        assert queued == ["补充一句"], "斜杠命令不走 _queue_followup"
+        assert cs._waiting_followups == {}
+        reply = await task
+        assert reply.text == "回复:SLOW 慢任务"
+        assert not v.store.get_session(s).is_archived and v.log == []
+
+
+async def sc_c10a_reply_wrappers_keep_files():
+    """ChatReply 经欢迎语前缀 / 文件门控说明前缀 / 文件错误前缀 / 忙时 /reset 前缀包装后，files 仍在（四处都用 dataclasses.replace）。"""
+    payload = cs.OutgoingFile("x.md", b"# x\n")
+    expected = [payload]
+
+    async with _Svc(MEMBER_WELCOME_TEXT="欢迎使用测试机器人") as v:
+        # 1) 欢迎语：新用户的第一条消息是 /export（会话与对话记录是直接写库预置的，没有走 touch_user）
+        info = v.store.create_session("预置", activate=True, user_id=MEMBER.user_id)
+        v.store.emit_event(info.id, "user_message", {"text": "预置问题", "processed_text": "预置问题", "has_image": False})
+        v.store.emit_event(info.id, "assistant_message", {"text": "预置回答", "image_count": 0})
+        r = await _say(MEMBER, "/export")
+        assert r.text.startswith("欢迎使用测试机器人\n\n已导出会话 ") and len(r.files) == 1, r.text
+        assert "预置回答" in r.files[0].data.decode("utf-8")
+
+        async def with_files(text, image_url, identity):
+            return cs.ChatReply("正文", [], files=list(expected))
+
+        real_unblocked = cs._process_unblocked
+        v._patch(cs, "_process_unblocked", with_files)
+        incoming =[IncomingFile(url="https://files.example.com/a?id=1", filename="a.pdf", size=0, content_type="file")]
+        # 2) 文件门控关闭：说明放在回答前面
+        v._patch(file_staging, "gate", lambda identity, *, member_code_enabled: (False, "文件功能已关闭"))
+        r = await _say(ID, "看看这个", files=incoming)
+        assert r.text == "文件功能已关闭\n\n正文" and r.files == expected, r
+        # 3) 文件落地有失败：错误逐条放在回答前面
+        async def stage(files, *, identity, session_id):
+            return types.SimpleNamespace(staged=(), errors=("文件甲处理失败", "文件乙处理失败"))
+
+        v._patch(file_staging, "gate", lambda identity, *, member_code_enabled: (True, ""))
+        v._patch(file_staging, "stage_incoming", stage)
+        r = await _say(ID, "看看这个", files=incoming)
+        assert r.text == "文件甲处理失败\n文件乙处理失败\n\n正文" and r.files == expected, r
+        # 4) 忙时 /reset：先中止在途任务，前缀“已先中止正在运行的任务。”
+        async def fake_command(cmd, arg, turn_start, identity):
+            return cs.ChatReply("已重置", [], files=list(expected))
+
+        cs._process_unblocked = real_unblocked                       # 前三处用的是桩；这一处要走真实的命令流程
+        v._patch(cs, "_handle_command", fake_command)
+        dummy =asyncio.create_task(asyncio.sleep(30))
+        sid = _sid(MEMBER.user_id)
+        cs._current_turns[MEMBER.user_id] = cs._TurnHandle(task=dummy, session_id=sid, user_id=MEMBER.user_id, started_at=time.monotonic())
+        try:
+            r = await _say(MEMBER, "/reset")
+        finally:
+            cs._current_turns.pop(MEMBER.user_id, None)
+            dummy.cancel()
+        assert r.text == "已先中止正在运行的任务。已重置" and r.files == expected, r
+        assert [e[:2] for e in v.calls("modal.interrupt")] == [("modal.interrupt", MEMBER.user_id)]
+
+
+async def sc_c10b_switch_output_unchanged():
+    """/switch 重构成共用解析函数后，它的所有输出与改动前逐字一致。"""
+    async with _Svc() as v:
+        await _say(ID, "话一")
+        s1 = _sid("owner")
+        await _say(ID, "/new 话二")
+        s2 = _sid("owner")
+        await _say(ID, "话二的内容")
+        v.set_updated(s1, 100.0)
+        v.set_updated(s2, 200.0)
+        assert (await _say(ID, "/switch")).text == "用法：/switch <序号或id前缀>（先用 /sessions 查看列表）。"
+        assert (await _say(ID, "/switch nosuch")).text == "没有找到会话「nosuch」，用 /sessions 查看列表。"
+        assert (await _say(ID, "/switch 99")).text == _not_found("99") or s1.startswith("99") or s2.startswith("99")     # 随机 uuid 偶尔以 99 开头
+        assert (await _say(ID, f"/switch {s2[:8]}")).text == f"已经在会话 {s2[:8]}「话二」里了。"
+        assert (await _say(ID, "/switch 2")).text == f"已切换到会话 {s1[:8]}「话一」（1轮）。"
+        assert _sid("owner") == s1
+        assert (await _say(ID, f"/switch {s2}")).text == f"已切换到会话 {s2[:8]}「话二」（1轮）。"
+        # 多义前缀：文案与改动前一致（前缀匹配到 N 个会话: id 前 12 位，最近更新的在前）
+        for sid, ts in (("ab01aaaa", 200.0), ("ab02bbbb", 300.0)):
+            v.store._conn.execute(
+                "INSERT INTO sessions(id, title, created_at, updated_at, processed_seq, user_id) VALUES (?,?,?,?,0,'owner')",
+                (sid, sid, ts, ts),
+            )
+        assert (await _say(ID, "/switch ab")).text == "前缀 ab 匹配到 2 个会话: ab02bbbb, ab01aaaa，请多写几位 id 前缀。"
+        assert (await _say(ID, "/archive ab")).text == "前缀 ab 匹配到 2 个会话: ab02bbbb, ab01aaaa，请多写几位 id 前缀。", "三个命令共用同一份解析文案"
+        assert (await _say(ID, "/export ab")).text == "前缀 ab 匹配到 2 个会话: ab02bbbb, ab01aaaa，请多写几位 id 前缀。"
+        # 序号路径：与 /sessions 同序
+        listing = (await _say(ID, "/sessions")).text.splitlines()
+        assert listing[0] == "最近的会话：" and listing[-1] == SWITCH_FOOTER, listing
+        assert (await _say(ID, "/switch 1")).text == "已切换到会话 ab02bbbb「ab02bbbb」（0轮）。"
+
+
+async def sc_c10c_users_listing():
+    """/users：没有已归档会话时输出与改动前逐字一致；有则按未归档计数并追加“（另有 N 个已归档）”（在 [已封禁] 之前）。"""
+    async with _Svc() as v:
+        await _say(ID, "owner话题")
+        await _say(MEMBER, "member话题")
+        r = await _say(ID, "/users")
+        lines = r.text.splitlines()
+        assert lines[0] == "用户列表：" and len(lines) == 4, r.text
+        assert re.fullmatch(r"1\. （无备注） \| owner \| 最后活跃 .+ \| 1 个会话", lines[1]), lines[1]
+        assert re.fullmatch(rf"2\. （无备注） \| {MEMBER.user_id[:8]} \| 最后活跃 .+ \| 1 个会话", lines[2]), lines[2]
+        assert "已归档" not in r.text
+        await _say(MEMBER, "/new 第二个")
+        await _say(MEMBER, "/archive")
+        await _say(ID, "/block 2")
+        lines = (await _say(ID, "/users")).text.splitlines()
+        assert re.fullmatch(rf"2\. （无备注） \| {MEMBER.user_id[:8]} \| 最后活跃 .+ \| 1 个会话（另有 1 个已归档） \[已封禁\]", lines[2]), lines[2]
+        assert "已归档" not in lines[1], "owner 没有归档过：这一行不变"
+
+
+def test_c11_session_tools_do_not_see_archived():
+    """会话回溯工具（get_session_events / search_session_history）对已归档会话视同不存在，包括显式给 session_id、不带关键词列概览。"""
+    with _Env() as env:
+        s = env.store
+        arch = s.create_session("被归档的会话", activate=False, user_id=MEMBER.user_id)
+        live = s.create_session("还在的会话", activate=True, user_id=MEMBER.user_id)
+        s.emit_event(arch.id, "user_message", {"text": "归档里的秘密 榴莲"})
+        s.emit_event(live.id, "user_message", {"text": "活着的会话 榴莲"})
+        cfg = lambda thread=None: {"configurable": {"user_id": MEMBER.user_id, **({"thread_id": thread} if thread else {})}}   # noqa: E731
+        g, f = session_tools.get_session_events, session_tools.search_session_history
+        assert "归档里的秘密" in g.invoke({"session_id": arch.id}, config=cfg()), "归档前可见（对照）"
+        assert "归档里的秘密" in f.invoke({"query": "榴莲"}, config=cfg())
+        assert s.archive_session(arch.id, user_id=MEMBER.user_id)
+        for ref in (arch.id, arch.id[:8]):
+            assert "找不到会话" in g.invoke({"session_id": ref}, config=cfg()) and "归档里的秘密" not in g.invoke({"session_id": ref}, config=cfg())
+            assert "找不到会话" in f.invoke({"query": "榴莲", "session_id": ref}, config=cfg())
+        out = g.invoke({}, config=cfg(arch.id))                                  # RunnableConfig.thread_id 指向它
+        assert out == "读取会话记录失败：LookupError: 找不到当前会话。", out
+        out = g.invoke({}, config=cfg())                                         # 不带任何会话：回落到活动会话（它还是 live）
+        assert "活着的会话" in out and "归档里的秘密" not in out
+        out = f.invoke({"query": "榴莲"}, config=cfg())
+        assert "活着的会话" in out and "归档里的秘密" not in out and arch.id[:8] not in out
+        out = f.invoke({"query": ""}, config=cfg())                              # 不带关键词：会话概览
+        assert "还在的会话" in out and "被归档的会话" not in out and arch.id[:8] not in out, out
+        assert "没有找到" in f.invoke({"query": "归档里的秘密"}, config=cfg())
+
+
 SCENARIOS = [
     ("A1 v1 库迁移到 v3（数据保留、幂等）", test_a1_migrate_v1_to_v3),
     ("A2 v2 库迁移到 v3（旧索引不动、与全新库同 schema）", test_a2_migrate_v2_to_v3),
@@ -656,6 +1361,24 @@ SCENARIOS = [
     ("B4 渲染：奇数围栏补齐", test_b4_unbalanced_code_fence_is_closed),
     ("B5 导出文件名", test_b5_export_filename),
     ("B6 跨页取全可导出事件", test_b6_collect_export_events_pages),
+    ("C1 /archive 活动会话：回落、不可见、checkpoint 被删、事件保留", _run(sc_c1_archive_active_with_fallback)),
+    ("C2 /archive 唯一会话：自动新建默认会话", _run(sc_c2_archive_only_session_creates_default)),
+    ("C3 /archive 非活动会话（序号 / 完整 id）与 member 措辞", _run(sc_c3_archive_inactive_member_wording)),
+    ("C4 多余参数回用法提示", _run(sc_c4_usage_for_extra_arguments)),
+    ("C5a 清理钩子：desktop owner 只清 inbox", _run(sc_c5a_cleanup_desktop_owner)),
+    ("C5b 清理钩子：member 只终止云端沙箱", _run(sc_c5b_cleanup_member)),
+    ("C5c 清理钩子：cloud 下的 owner 同 member", _run(sc_c5c_cleanup_cloud_owner)),
+    ("C5d 清理钩子：失败不改变归档结果", _run(sc_c5d_cleanup_failures_are_non_fatal)),
+    ("C6 待授权：被归档会话丢弃、回落会话附提示", _run(sc_c6_pending_approval)),
+    ("C7 /export：空会话 / 正常 / 超上限 / 纯读 / 不调模型", _run(sc_c7_export)),
+    ("C8 多用户隔离：越权与“不存在”逐字一致", _run(sc_c8_isolation_between_users)),
+    ("C9a 忙时：锁被占用回忙提示、无副作用", _run(sc_c9a_busy_lock_held)),
+    ("C9b 忙时：在途任务不受影响", _run(sc_c9b_busy_in_flight_turn_unaffected)),
+    ("C9c 忙时：cloud + steering 不走 _queue_followup", _run(sc_c9c_busy_cloud_steering_does_not_queue)),
+    ("C10a 回复包装后 files 仍在（欢迎语 / 门控 / 错误 / 忙时 /reset）", _run(sc_c10a_reply_wrappers_keep_files)),
+    ("C10b /switch 输出逐字不变", _run(sc_c10b_switch_output_unchanged)),
+    ("C10c /users 输出", _run(sc_c10c_users_listing)),
+    ("C11 会话回溯工具看不到已归档会话", test_c11_session_tools_do_not_see_archived),
 ]
 
 
