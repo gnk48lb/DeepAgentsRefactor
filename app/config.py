@@ -349,6 +349,8 @@ SESSION_TITLE_MAX_CHARS = 28                # 自动标题长度
 SESSION_EVENT_TEXT_MAX_CHARS = 20000        # 写入事件日志的单段文本上限
 SESSION_TOOL_OUTPUT_MAX_CHARS = 6000        # 回溯工具返回给模型的总字符上限
 SESSION_TOOL_EVENT_MAX_CHARS = 1500         # 回溯工具里单条事件的字符上限
+# /export 导出的 Markdown 文件大小上限（字节）。默认 2 MiB：QQ 真机只实测过 2 MB 的直传，更大的没验证过；写错的值回落默认，越界夹紧到 [64 KiB, 10 MiB]
+SESSION_EXPORT_MAX_BYTES = min(max(64 * 1024, _env_int("SESSION_EXPORT_MAX_BYTES", 2 * 1024 * 1024)), 10 * 1024 * 1024)
 # 每轮正常结束后清理子专家嵌套命名空间的 checkpoint（截图 base64 会让它们迅速膨胀；根命名空间永不清理）
 CHECKPOINT_PRUNE_NESTED = os.getenv("CHECKPOINT_PRUNE_NESTED", "true").lower() in ("1", "true", "yes")
 

@@ -3,17 +3,22 @@
 纯函数，便于离线测试：
 - mirror_messages：把图状态（checkpoint）里的消息按 event_key 幂等地镜像进事件日志
 - format_*：/sessions 等斜杠命令用的相对时间与会话行
+- collect_export_events / render_session_markdown / make_export_filename：/export 导出对话记录。纯代码从事件日志渲染成
+  精简 Markdown（只含用户与 bot 的对话主线），不调用任何 LLM，只读
 """
 
 import json
 import re
 import time
+from datetime import datetime
 from typing import Any, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app import config
-from app.utils.text import extract_text
+from app.utils import schedule_time
+from app.utils.files import format_file_size, sanitize_filename
+from app.utils.text import URL_REGEX, extract_text
 
 # 回溯工具自己的结果不镜像：否则“查到的历史”会被当成新事实再次入库，污染搜索
 _MIRROR_SKIP_TOOLS = {"get_session_events", "search_session_history", "write_todos"}
@@ -146,3 +151,107 @@ def format_session_line(
     title = info.title or "（无标题）"
     head = f"{index}. {marks} " if marks else f"{index}. "
     return f"{head}{info.id[:8]} {title} · {info.turns}轮 · {format_relative_time(info.updated_at, now)}"
+
+
+# ── /export：把事件日志渲染成精简 Markdown ─────────────────────
+
+# 导出只取“对话主线”：工具调用 / 专家汇报 / 授权问答都不导出。file_uploaded 只留文件名与大小（payload 里的 path 是宿主机或沙箱路径，绝不能出现在导出里）
+EXPORT_EVENT_TYPES = ("user_message", "assistant_message", "file_uploaded", "scheduled_push", "session_reset")
+_EXPORT_PAGE_SIZE = 500
+_CONTENT_TYPES = ("user_message", "assistant_message", "scheduled_push")      # 至少有一条才值得导出
+_FENCE = "```"
+_TITLE_IN_FILENAME_MAX = 16
+
+
+def collect_export_events(store, session_id: str) -> list:
+    """按 seq 升序取全该会话的可导出事件（分页，起点用上一页最后一条的 seq + 1）。同步函数：调用方放进 asyncio.to_thread。"""
+    events: list = []
+    start_seq = 1
+    while True:
+        page = store.get_events(session_id, start_seq=start_seq, limit=_EXPORT_PAGE_SIZE, types=EXPORT_EVENT_TYPES)
+        events.extend(page)
+        if len(page) < _EXPORT_PAGE_SIZE:
+            return events
+        start_seq = page[-1].seq + 1
+
+
+def has_exportable_content(events) -> bool:
+    """只有上传文件记录 / 上下文重置标记、没有任何一句对话的会话不值得导出。"""
+    return any(ev.type in _CONTENT_TYPES for ev in events)
+
+
+def _fmt_ts(ts: float, tz_name: Optional[str]) -> str:
+    """业务时区（config.DEFAULT_TIMEZONE）下的 YYYY-MM-DD HH:MM:SS，不是服务器本地时区。"""
+    return datetime.fromtimestamp(ts, schedule_time.get_tz(tz_name)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _md_body(value: Any) -> str:
+    """正文原样保留（含 URL），换行统一成 \\n；某段里 ``` 围栏出现奇数次就在段末补一个闭合围栏，免得后面的内容全被渲染成代码块。"""
+    text = str(value if value is not None else "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if text.count(_FENCE) % 2 == 1:
+        text += "\n" + _FENCE
+    return text
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value if value is not None else "").split())
+
+
+def render_session_markdown(info, events, *, exported_at: Optional[float] = None, tz_name: Optional[str] = None) -> str:
+    """把会话与它的可导出事件渲染成 Markdown 文本（纯函数）。events 应已按 seq 升序且只含 EXPORT_EVENT_TYPES。"""
+    tz_label = tz_name or config.DEFAULT_TIMEZONE
+    exported_at = time.time() if exported_at is None else exported_at
+    parts = [
+        f"# 会话记录：{_one_line(info.title) or '（无标题）'}",
+        "",
+        f"- 会话 ID：{info.id}（简写 {info.id[:8]}）",
+        f"- 创建时间：{_fmt_ts(info.created_at, tz_name)}（{tz_label}）",
+        f"- 最后活跃：{_fmt_ts(info.updated_at, tz_name)}（{tz_label}）",
+        f"- 导出时间：{_fmt_ts(exported_at, tz_name)}（{tz_label}）",
+        f"- 对话轮数：{info.turns}",
+        "",
+        "---",
+    ]
+    for ev in events:
+        p = ev.payload if isinstance(ev.payload, dict) else {}
+        when = _fmt_ts(ev.ts, tz_name)
+        if ev.type == "user_message":
+            body = _md_body(p.get("text", ""))
+            if p.get("has_image"):
+                body = (body + "\n" if body else "") + "[附图片]"
+            parts += ["", f"## 用户 · {when}", "", body]
+        elif ev.type == "assistant_message":
+            body = _md_body(p.get("text", ""))
+            try:
+                images = int(p.get("image_count") or 0)
+            except (TypeError, ValueError):
+                images = 0
+            if images > 0:
+                body = (body + "\n" if body else "") + f"[随回复发出图片 {images} 张]"
+            parts += ["", f"## 助手 · {when}", "", body]
+        elif ev.type == "scheduled_push":
+            title = _one_line(p.get("title", ""))
+            body = _md_body(p.get("text", ""))
+            if title:
+                body = f"**{title}**" + ("\n\n" + body if body else "")
+            parts += ["", f"## 定时推送 · {when}", "", body]
+        elif ev.type == "file_uploaded":
+            # 只输出 name 与 size：path 等其他字段一律不进导出
+            parts += ["", f"> [上传文件] {_one_line(p.get('name', ''))}（{format_file_size(p.get('size', 0))}）"]
+        elif ev.type == "session_reset":
+            parts += ["", f"> --- 上下文已重置（{when}） ---"]
+    return "\n".join(parts) + "\n"
+
+
+def make_export_filename(info) -> str:
+    """会话_<8位简写>[_<标题前16字>].md。
+
+    标题里的 URL 先去掉，再把 . 与空白（以及 sanitize_filename 认为非法的字符）换成 _，使整个文件名只有结尾一个 .：
+    文件名会随“已导出”之外的渠道出现在 QQ 里，.md 本身就是合法顶级域名，标题里再带 . 会拼出更像域名的片段。空标题省略标题段。
+    """
+    title = re.sub(r"[.\s]+", "_", URL_REGEX.sub("", _one_line(info.title)))
+    if title.strip("_"):
+        title = re.sub(r"_+", "_", sanitize_filename(title, max_stem=200))     # 非法字符也换成 _；此时已没有 . 可被当成后缀
+    title = title[:_TITLE_IN_FILENAME_MAX].strip("_")
+    stem = f"会话_{info.id[:8]}" + (f"_{title}" if title else "")
+    return sanitize_filename(stem + ".md")

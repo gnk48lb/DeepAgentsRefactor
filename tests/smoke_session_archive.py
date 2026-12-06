@@ -3,6 +3,7 @@ tests/smoke_session_archive.py
 
 会话归档 /archive 与对话记录导出 /export 的离线冒烟测试（不需要 API Key / Docker / MCP / 网络 / 真实 QQ / 真实 Modal）。
   A 存储层：schema v1/v2 -> v3 迁移（幂等 / 原子）、归档后聊天链路里全部不可见、archive_session 语义、运维接口
+  B 渲染层：session_log 的 /export 渲染（各事件类型 / 不泄露路径 / 业务时区 / 围栏补齐 / 文件名 / 跨页取全）
 自成一体：夹具照抄自 smoke_session.py / smoke_multiuser.py / smoke_cloud_service.py，不 import 其他 smoke 模块。
 """
 import json
@@ -18,8 +19,10 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
+from app import config  # noqa: E402
 from app.infra import session_store  # noqa: E402
-from app.infra.session_store import SessionStore  # noqa: E402
+from app.infra.session_store import SessionEvent, SessionInfo, SessionStore  # noqa: E402
+from app.services import session_log  # noqa: E402
 
 OWNER = "owner"
 A_USER = "memberaaa1"
@@ -460,6 +463,184 @@ def test_a8_ops_interfaces():
         assert s.delete_session(a2.id) is False
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# B 渲染层（纯函数，离线）
+# ══════════════════════════════════════════════════════════════════════════════
+
+TS0 = 1_700_000_000.0        # 2023-11-14 22:13:20 UTC = 2023-11-15 06:13:20 Asia/Shanghai（+8）
+
+
+class _TZ:
+    """临时切换业务时区 config.DEFAULT_TIMEZONE。"""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        self.old = config.DEFAULT_TIMEZONE
+        config.DEFAULT_TIMEZONE = self.name
+
+    def __exit__(self, *exc):
+        config.DEFAULT_TIMEZONE = self.old
+
+
+def _info(title="苹果的做法", turns=2, sid="a1b2c3d4e5f60718293a4b5c6d7e8f90", created=TS0, updated=TS0 + 90):
+    return SessionInfo(id=sid, title=title, created_at=created, updated_at=updated, processed_seq=0, user_id=A_USER, turns=turns)
+
+
+def _ev(seq, type_, ts=None, **payload):
+    return SessionEvent(id=seq, session_id="x", seq=seq, ts=TS0 + seq if ts is None else ts, type=type_, payload=payload)
+
+
+def test_b1_render_event_types():
+    """头部信息与五类事件的渲染；has_exportable_content 的判定。"""
+    events = [
+        _ev(1, "user_message", text="你好\r\n第二行", processed_text="翻译后的文本", has_image=False),
+        _ev(2, "user_message", text="看看这张图", processed_text="x", has_image=True),
+        _ev(3, "assistant_message", text="这是回答", image_count=2),
+        _ev(4, "scheduled_push", title="喝水提醒", text="该喝水了", mode="reminder", job_id="j1", run_id="r1"),
+        _ev(5, "file_uploaded", name="报告.pdf", size=1536, path="/secret/inbox/abc/报告_1234.pdf", role="member", gen=1),
+        _ev(6, "session_reset"),
+        _ev(7, "assistant_message", text="没有图片的回答", image_count=0),
+    ]
+    with _TZ("Asia/Shanghai"):
+        md = session_log.render_session_markdown(_info(), events, exported_at=TS0 + 3600)
+    lines = md.split("\n")
+    assert lines[0] == "# 会话记录：苹果的做法", lines[0]
+    assert "- 会话 ID：a1b2c3d4e5f60718293a4b5c6d7e8f90（简写 a1b2c3d4）" in md
+    assert "- 创建时间：2023-11-15 06:13:20（Asia/Shanghai）" in md
+    assert "- 最后活跃：2023-11-15 06:14:50（Asia/Shanghai）" in md
+    assert "- 导出时间：2023-11-15 07:13:20（Asia/Shanghai）" in md
+    assert "- 对话轮数：2" in md and "\n---\n" in md
+    assert "## 用户 · 2023-11-15 06:13:21\n\n你好\n第二行\n" in md, "原文 text（不是 processed_text），换行统一成 \\n"
+    assert "翻译后的文本" not in md and "\r" not in md
+    assert "## 用户 · 2023-11-15 06:13:22\n\n看看这张图\n[附图片]\n" in md
+    assert "## 助手 · 2023-11-15 06:13:23\n\n这是回答\n[随回复发出图片 2 张]\n" in md
+    assert "## 定时推送 · 2023-11-15 06:13:24\n\n**喝水提醒**\n\n该喝水了\n" in md
+    assert "\n> [上传文件] 报告.pdf（1.5 KB）\n" in md
+    assert "\n> --- 上下文已重置（2023-11-15 06:13:26） ---\n" in md
+    assert "没有图片的回答\n" in md and "[随回复发出图片 0 张]" not in md
+    assert md.endswith("\n") and not md.endswith("\n\n\n")
+    # 空标题
+    assert session_log.render_session_markdown(_info(title=""), [], exported_at=TS0).startswith("# 会话记录：（无标题）\n")
+    # 只有上传记录 / 重置标记（没有任何一句对话）不值得导出
+    assert session_log.has_exportable_content(events)
+    assert not session_log.has_exportable_content([])
+    assert not session_log.has_exportable_content([_ev(1, "file_uploaded", name="a", size=1), _ev(2, "session_reset")])
+    for t in ("user_message", "assistant_message", "scheduled_push"):
+        assert session_log.has_exportable_content([_ev(1, t, text="x")]), t
+
+
+def test_b2_no_path_leak_and_urls_kept():
+    """file_uploaded 的 path 等其他字段绝不进导出；正文里的 URL 原样保留。"""
+    url = "https://example.com/a/b?x=1&y=2 和 www.example.org/path"
+    events = [
+        _ev(1, "file_uploaded", name="a.txt", size=10, path=r"C:\Users\me\secret\a.txt", role="owner", gen=3, extra="机密附加字段"),
+        _ev(2, "file_uploaded", name="b\n换行.txt", size=2 * 1024 * 1024, path="/workspace/inbox/sid/b.txt"),
+        _ev(3, "user_message", text=f"看这个 {url}"),
+        _ev(4, "assistant_message", text=f"回复里也有 {url}"),
+        _ev(5, "scheduled_push", title="带链接 https://t.example.com/x", text=f"正文 {url}"),
+    ]
+    md = session_log.render_session_markdown(_info(), events, exported_at=TS0)
+    for leaked in ("secret", "inbox", "Users", "workspace", "机密附加字段"):
+        assert leaked not in md, f"导出泄露了 {leaked!r}"
+    assert "> [上传文件] a.txt（10 B）" in md
+    assert "> [上传文件] b 换行.txt（2.0 MB）" in md, "文件名里的换行被压成空格，不能打断引用块"
+    assert md.count(url) == 3, "URL 原样保留（不脱敏、不省略）"
+    assert "**带链接 https://t.example.com/x**" in md
+
+
+def test_b3_business_timezone():
+    """所有时间按业务时区 config.DEFAULT_TIMEZONE 渲染，不是服务器本地时区。"""
+    events = [_ev(1, "user_message", ts=TS0, text="hi")]
+    with _TZ("Asia/Shanghai"):
+        sh = session_log.render_session_markdown(_info(), events, exported_at=TS0)
+    with _TZ("UTC"):
+        utc = session_log.render_session_markdown(_info(), events, exported_at=TS0)
+    with _TZ("America/New_York"):
+        ny = session_log.render_session_markdown(_info(), events, exported_at=TS0)
+    assert "## 用户 · 2023-11-15 06:13:20" in sh and "- 创建时间：2023-11-15 06:13:20（Asia/Shanghai）" in sh
+    assert "## 用户 · 2023-11-14 22:13:20" in utc and "- 创建时间：2023-11-14 22:13:20（UTC）" in utc
+    assert "## 用户 · 2023-11-14 17:13:20" in ny and "（America/New_York）" in ny
+    assert sh != utc
+    # 显式给 tz_name 时以它为准，不看配置
+    with _TZ("UTC"):
+        explicit = session_log.render_session_markdown(_info(), events, exported_at=TS0, tz_name="Asia/Shanghai")
+    assert explicit == sh
+
+
+def test_b4_unbalanced_code_fence_is_closed():
+    """某段正文里 ``` 出现奇数次就在该段末尾补一个闭合围栏，后面的内容不会被渲染成代码块；偶数次不动。"""
+    odd = "先看代码：\n```python\nprint(1)\n（输出被截断，没有结束围栏）"
+    even = "完整代码：\n```\nx\n```\n结束"
+    events = [
+        _ev(1, "user_message", text=odd),
+        _ev(2, "assistant_message", text=even),
+        _ev(3, "assistant_message", text="最后一段普通文字", image_count=0),
+        _ev(4, "scheduled_push", title="t", text="```未闭合"),
+    ]
+    md = session_log.render_session_markdown(_info(), events, exported_at=TS0)
+    assert odd + "\n```\n" in md, "奇数围栏：段末补一个"
+    assert md.count("```") == 2 + 2 + 2, md.count("```")          # 奇数段补成 2、偶数段原本 2、推送段补成 2
+    seg = md.split("## 助手")[1]                                     # 第一个助手段（偶数围栏）
+    assert even in seg and seg.count("```") == 2, "偶数围栏的段不补"
+    # 每个二级标题段内围栏都是成对的：后面的段不会被前面的代码块吞掉
+    for chunk in md.split("\n## ")[1:]:
+        assert chunk.count("```") % 2 == 0, chunk
+
+
+def test_b5_export_filename():
+    """文件名：会话_<8位简写>[_<标题前16字>].md；只含结尾一个 .，不含 URL / 域名样片段；长标题截断；空标题省略。"""
+    def mk(title, sid="a1b2c3d4e5f6"):
+        return session_log.make_export_filename(_info(title=title, sid=sid))
+
+    assert mk("苹果的做法") == "会话_a1b2c3d4_苹果的做法.md"
+    assert mk("") == "会话_a1b2c3d4.md" and mk("   ") == "会话_a1b2c3d4.md"
+    for title in ("看看 https://evil.example.com/x?a=1 这个", "访问 www.example.com 的页面", "v1.2.3 发布说明 notes.md",
+                  'a/b\\c:d*e?f"g<h>i|j', "....", "名字.bak.exe", "CON", "带\n换行\t制表"):
+        name = mk(title)
+        assert name.endswith(".md") and name.count(".") == 1, (title, name)
+        assert "http" not in name and "www" not in name and "example" not in name and "evil" not in name, (title, name)
+        assert not any(ch in name for ch in '/\\:*?"<>|\n\t '), (title, name)
+        assert name.startswith("会话_a1b2c3d4"), (title, name)
+    assert mk("看看 https://evil.example.com/x?a=1 这个") == "会话_a1b2c3d4_看看_这个.md"
+    assert mk("v1.2.3 发布说明") == "会话_a1b2c3d4_v1_2_3_发布说明.md"
+    assert mk("....") == "会话_a1b2c3d4.md", "标题只剩分隔符时省略标题段"
+    assert mk("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸") == "会话_a1b2c3d4_一二三四五六七八九十甲乙丙丁戊己.md", "标题只取前 16 个字"
+    assert mk("a" * 100) == "会话_a1b2c3d4_" + "a" * 16 + ".md"
+    assert mk("x", sid="ABCDEF123456").startswith("会话_ABCDEF12_")
+
+
+def test_b6_collect_export_events_pages():
+    """collect_export_events 跨页取全（>500 条）、按 seq 严格递增、只含可导出类型。"""
+    with _Env() as env:
+        s = env.store
+        info = s.create_session("很长的会话", activate=False, user_id=A_USER)
+        kinds = ("user_message", "tool_call", "assistant_message", "tool_result", "file_uploaded", "expert_report",
+                 "scheduled_push", "approval", "session_reset", "turn_failed")
+        expected = []
+        for i in range(1300):
+            kind = kinds[i % len(kinds)]
+            seq = s.emit_event(info.id, kind, {"text": f"第{i}条", "name": f"f{i}", "size": i})
+            if kind in session_log.EXPORT_EVENT_TYPES:
+                expected.append(seq)
+        got = session_log.collect_export_events(s, info.id)
+        seqs = [e.seq for e in got]
+        assert len(expected) == 650 and seqs == expected, (len(seqs), len(expected))
+        assert seqs == sorted(set(seqs)), "按 seq 严格递增、没有重复"
+        assert {e.type for e in got} == set(session_log.EXPORT_EVENT_TYPES)
+        # 刚好整页（500 条可导出事件）也要正确结束，不死循环、不丢条
+        one = s.create_session("整页", activate=False, user_id=A_USER)
+        for i in range(500):
+            s.emit_event(one.id, "user_message", {"text": str(i)})
+        assert len(session_log.collect_export_events(s, one.id)) == 500
+        empty = s.create_session("空", activate=False, user_id=A_USER)
+        assert session_log.collect_export_events(s, empty.id) == []
+        # 渲染大会话：直接出文本，不依赖 LLM 与网络
+        md = session_log.render_session_markdown(s.get_session(info.id), got, exported_at=TS0)
+        assert md.count("## 用户 ·") == 130 and md.count("## 助手 ·") == 130 and md.count("## 定时推送 ·") == 130
+
+
 SCENARIOS = [
     ("A1 v1 库迁移到 v3（数据保留、幂等）", test_a1_migrate_v1_to_v3),
     ("A2 v2 库迁移到 v3（旧索引不动、与全新库同 schema）", test_a2_migrate_v2_to_v3),
@@ -469,6 +650,12 @@ SCENARIOS = [
     ("A6 前缀解析不产生假歧义", test_a6_prefix_has_no_false_ambiguity),
     ("A7 archive_session 语义", test_a7_archive_session_semantics),
     ("A8 运维接口 / peek / unarchive / delete", test_a8_ops_interfaces),
+    ("B1 渲染：头部与各事件类型", test_b1_render_event_types),
+    ("B2 渲染：不泄露路径、URL 原样保留", test_b2_no_path_leak_and_urls_kept),
+    ("B3 渲染：业务时区", test_b3_business_timezone),
+    ("B4 渲染：奇数围栏补齐", test_b4_unbalanced_code_fence_is_closed),
+    ("B5 导出文件名", test_b5_export_filename),
+    ("B6 跨页取全可导出事件", test_b6_collect_export_events_pages),
 ]
 
 
