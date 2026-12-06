@@ -93,7 +93,7 @@ L0 Config & Utils    (app/config.py, app/utils/*)
 - **审计与排查**：`storage/modal_audit.log`（5 MB × 3 轮转）记录创建 / 执行 / 终止 / 拒绝 / 熔断事件，用户与会话 ID 一律哈希，命令截断到 500 字符，不记录输出内容与任何凭证。每个沙箱打标签 `svc=gnk48`、`role=member-code`、`u=<用户哈希>`、`s=<会话哈希>`；没有启动时孤儿清理，手动用 `scripts/manage_modal_sandboxes.py list / kill`（见 5.5）。
 
 **数据隔离**
-- 会话库（`sessions.db`）里每个会话归属一个 `user_id`，所有会话相关接口都带必填的 `user_id`：会话列表、`/switch` 的序号与前缀、活动会话指针、全文搜索、会话回溯工具都只在用户自己的会话里查找；别人的会话（哪怕猜中完整 id）对你等同于不存在，回复与“不存在”无法区分。
+- 会话库（`sessions.db`）里每个会话归属一个 `user_id`，所有会话相关接口都带必填的 `user_id`：会话列表、`/switch` 的序号与前缀、活动会话指针、全文搜索、会话回溯工具都只在用户自己的会话里查找；别人的会话（哪怕猜中完整 id）对你等同于不存在，回复与“不存在”无法区分；自己 `/archive` 过的会话在聊天里同样等同于不存在。
 - 长期记忆（Milvus）每个用户一个独立 collection：owner 沿用 `user_memory_v2`（零迁移），其他用户是同前缀加 `_u_` 再加 `sha256(user_id)` 前 16 位；member 的集合在首次写入时惰性创建，读取不存在的集合返回空且不创建；别人的记忆 id 一律当作不存在。
 - checkpoint 的 `thread_id` 仍是会话 id（uuid），归属校验放在会话层。
 
@@ -107,6 +107,9 @@ L0 Config & Utils    (app/config.py, app/utils/*)
   - `/new [标题]`：新建并切换到新会话，旧会话原样保留（含挂起的授权）。
   - `/sessions [N]`：列出自己最近 N 个会话（默认 10，最多 30），标出 `[当前]` 与 `[待授权]`。
   - `/switch <序号|id前缀>`：序号按 `/sessions` 的顺序，只在自己的会话里解析；切到有待授权操作的会话时会附上授权内容。
+  - `/archive [序号|id前缀]`：归档（软删除）一个会话，不带参数就是当前会话，**不做二次确认**（序号会随最近活跃变化，所以 `/sessions` 的页脚引导用 id 前缀）。归档后它在聊天里完全不可见：`/sessions`、`/switch`、`/export`、`/archive`、活动会话回落、会话回溯工具与全文搜索都当它不存在，聊天里没有查看或恢复的入口。归档的是当前会话时自动切到最近的一个未归档会话（没有就新建一个空会话），那个会话有待授权操作时会附上授权内容（回复 Y / N 照常恢复）；被归档会话自己的待授权操作随归档丢弃，回复里会说明。归档会立刻释放它的 checkpoint 线程与云端沙箱 / 宿主机 inbox（尽力而为，失败只打印警告，不改变归档结果），**不会**重置本机 Docker 沙箱（它是进程级全局的，不属于任何会话）。事件日志原样保留：需要彻底删除请联系管理员，owner 在服务器上用 `scripts/manage_sessions.py` 查看、恢复或物理删除（见 2.11）。回复里写明“归档后在聊天里无法再查看或恢复”，对 member 再补一句“记录不会被彻底删除，需要彻底删除请联系管理员”。
+  - `/export [序号|id前缀]`：把会话导出成一个 Markdown 文件（只支持 `.md`，没有 `.txt`），不带参数就是当前会话。只含你与机器人的对话主线（用户消息、助手回复、定时推送、上传文件的名字与大小、上下文重置标记），不含工具调用、专家汇报与授权问答；纯代码从事件日志渲染，**不调用任何模型**，也不写事件、不改会话的最后活跃时间、不动活动会话。时间按业务时区 `DEFAULT_TIMEZONE` 显示。QQ 里作为文件发出（先上传、再发一条文字、再发文件），CLI 里写进 `OUTBOX_DEBUG_DIR` 并打印路径；内容超过 `SESSION_EXPORT_MAX_BYTES`（默认 2 MiB）时只回说明、不发文件；没有可导出的对话时回“暂无可导出的对话记录”。
+  - `/archive` 与 `/export` 都只在你自己的会话里解析：别人的会话（哪怕猜中完整 id）与不存在的会话，回复逐字一致；它们和 `/new`、`/switch` 一样在你的锁内执行，锁被占用时回忙提示，**不会**像 `/reset` 那样先中止在途任务。
   - `/reset`：只清空当前会话的对话上下文（含挂起的授权），**事件日志保留**；**只有 owner 的 `/reset` 才会重置本机 Docker 沙箱**（Docker 沙箱仍是进程级全局，`/new`、`/switch` 不会动它）；member 的 `/reset` 只终止自己当前会话的云端沙箱。任务正在运行时，`/reset` 会先中止你自己的当前任务（回复以“已先中止正在运行的任务。”开头），再执行清空。
   - `/stop`：中止**你自己**正在运行的任务（语义见 2.11「中止（/stop）语义」）。它不等用户锁，任务运行期间也能立即生效；CLI 里任务运行期间同样可以输入 `/stop`。没有任务在跑时只回复“当前没有正在运行的任务。”。宿主机命令与 Docker 沙箱的终止原语是进程级全局的，只有 owner 的 `/stop` 才会触发；member 的 `/stop` 只取消自己那一轮（并中断自己会话里的云端命令），不会波及任何人。
   - `/whoami`：纯文本显示平台 ID、内部 ID、身份（管理员 / 成员）与 CodeAgent 后端（owner 为本机 Docker，member 为云端沙箱（Modal）或未启用）。
@@ -227,7 +230,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 | Sandbox / Tools | 已满足，未改动；owner 的 Docker 沙箱仍是进程级全局，member 的云端沙箱按 (用户, 会话) 隔离 |
 
 **两个库文件（都在被 git 忽略的 `storage/`，路径可由 `SESSIONS_DB_PATH` / `CHECKPOINT_DB_PATH` 覆盖）**
-- `sessions.db`（标准库 `sqlite3`，WAL，schema v2）：`sessions`（含归属用户 `user_id` 与处理游标 `processed_seq`）、`events`（只追加的事件日志）、`turn_state`（授权挂起期间暂存的用户原话与已生成的图片）、`meta`（每个用户一个活动会话指针，键为 `active_session_id:<user_id>`）、`users`（用户、备注、封禁、首次 / 最后出现）。旧库首次打开时在一个 `BEGIN IMMEDIATE` 事务里自动迁移（幂等、非破坏性）：旧会话全部归 `owner`，旧指针键改名为 `active_session_id:owner`；**schema v2 是单向的**，旧版代码打不开 v2 库，回滚只能靠备份（升级前备份 `storage/sessions.db*`）。会话相关接口都带必填的 `user_id`；事件级接口（`emit_event`、`get_events`、`mark_processed`、`save_turn_state` ……）仍只认 `session_id`，调用方必须已经通过带 `user_id` 的接口拿到了会话。
+- `sessions.db`（标准库 `sqlite3`，WAL，schema v3）：`sessions`（含归属用户 `user_id`、处理游标 `processed_seq` 与归档时间 `archived_at`：空 = 正常，非空 = 用户已 `/archive`）、`events`（只追加的事件日志）、`turn_state`（授权挂起期间暂存的用户原话与已生成的图片）、`meta`（每个用户一个活动会话指针，键为 `active_session_id:<user_id>`）、`users`（用户、备注、封禁、首次 / 最后出现）。旧库首次打开时在一个 `BEGIN IMMEDIATE` 事务里自动迁移（幂等、非破坏性）：旧会话全部归 `owner`，旧指针键改名为 `active_session_id:owner`；v2 → v3 只补 `archived_at` 列与索引 `idx_sessions_user_active_updated`（`user_id, archived_at, updated_at`），不动任何数据；**schema v3 是单向的**，旧版代码打不开 v3 库，回滚只能靠备份（升级前备份 `storage/sessions.db*`）。会话相关接口都带必填的 `user_id`；事件级接口（`emit_event`、`get_events`、`mark_processed`、`save_turn_state` ……）仍只认 `session_id`，调用方必须已经通过带 `user_id` 的接口拿到了会话。
 - `checkpoints.db`（官方 `AsyncSqliteSaver`）：LangGraph checkpoint，负责“续跑”（模型上下文与 HITL 中断）。`thread_id == session_id`。
 - 两者分工：checkpoint 负责续跑，事件日志负责记录与回溯；不要试图从事件日志重建模型上下文。
 
@@ -252,9 +255,12 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - 关闭服务（`shutdown_service`）开头也会先做一次尽力的中止（所有用户还在跑的轮并发中止），避免关闭 MCP / 浏览器时还有一轮在操作桌面或跑宿主机命令。`/block` 也会顺手中止被封用户正在跑的轮。
 - member 排队等并发名额期间被 `/stop`：直接取消排队中的那一轮，名额不泄漏。
 
-**`/reset` 与脚本删除的区别**
+**会话归档（`/archive`）**：软删除，只在 `sessions` 行上写 `archived_at`，事件日志原样保留。聊天链路里默认一律过滤已归档会话（失败即关闭）：`get_session`（连不带 `user_id` 的内部查询也不返回，所以 `wake` 与启动恢复唤不醒它）、`list_sessions`、`resolve_session`（精确与前缀匹配都过滤，已归档会话不会让前缀产生“匹配到 N 个会话”的假歧义）、`get_active_session_id`（指针指向已归档会话时回落到最近的未归档会话，没有就新建默认会话）、`set_active_session`、`rename_session`、`search_events`、`sessions_with_pending`，会话回溯工具由此继承。`archive_session` 在一个事务里写 `archived_at`、清 `turn_state`、清掉指向它的活动指针，不改 `updated_at`。只有运维接口（`resolve_session_any`、`list_sessions_any(archived=…)`、`count_sessions(archived=…)`、`get_session(include_archived=True)`、`unarchive_session`、只读的 `peek_active_session_id`）看得到已归档会话。
+
+**`/reset`、`/archive` 与脚本删除的区别**
 - `/reset`：只清上下文（删 checkpoint 线程 + 挂起态；owner 会重置 Docker 沙箱，member 会终止当前会话的云端沙箱），事件日志保留并追加 `session_reset`。
-- `uv run python scripts/manage_sessions.py delete <id前缀> [--yes]`：彻底删除（事件日志 + 挂起态 + checkpoint 线程），不可恢复。另有 `list [--user owner|<user_id前缀>]`（默认列出所有用户的会话，显示所属用户）、`show <id前缀> [--from N --limit N --types a,b]`。运维脚本不限用户：`show` / `delete` 按 id 前缀跨用户解析会话（聊天链路里的解析永远限定在当前用户自己的会话内）。
+- `/archive`：用户在聊天里“删掉”一个会话，实际是软删除：事件日志不删，清 checkpoint 线程与挂起态，并释放该会话的云端沙箱 / inbox（不动 Docker 沙箱）；它从此在聊天链路里不可见，用户自己恢复不了；运维可 `unarchive` 恢复（恢复后模型上下文是空的，事件日志完整）或 `delete` 物理删除。
+- `uv run python scripts/manage_sessions.py delete <id前缀> [--yes]`：彻底删除（事件日志 + 挂起态 + checkpoint 线程），不可恢复，对已归档会话同样可用。另有 `list [--user owner|<user_id前缀>] [--archived]`（默认列出所有用户的会话，显示所属用户；已归档的标 `[已归档]` 与归档时间，总数行是“共 N 个（含 M 个已归档）”；`--archived` 只看已归档；“[活动]” 用只读的 `peek_active_session_id` 判断，不会为只剩归档会话的用户新建会话）、`show <id前缀> [--from N --limit N --types a,b]`（已归档会话照常可看，标题行标明已归档）、`unarchive <id前缀>`（恢复可见；它不会自动变成活动会话，用户需自己 `/switch`）。运维脚本不限用户：`show` / `unarchive` / `delete` 按 id 前缀跨用户解析会话，含已归档的（聊天链路里的解析永远限定在当前用户自己的未归档会话内）。
 
 **嵌套 checkpoint 清理**：DesktopAgent 截图的 base64 会让子专家的嵌套 checkpoint 迅速膨胀，而一轮正常结束后它们不会再被读取。每轮**正常结束**时清理 `checkpoint_ns != ''` 的行（`CHECKPOINT_PRUNE_NESTED`，默认开启）；失败 / 超时 / 挂起时不清理，根命名空间永不清理，也不调用 `aprune()`。
 
@@ -326,6 +332,7 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 | 文件接收落在哪里 | owner：`WORKSPACE_DIR/inbox/<会话 id>/`；member：直传 Modal 沙箱 `/work/uploads/` | 所有人（含 owner）直传 Modal 沙箱 `/work/uploads/`，宿主机不落盘；要求云端 CodeAgent 已启用；`QQ_FILE_MEMBER_ENABLED` 只管 member |
 | 回执与文件清单 | owner：已暂存 + 委派 FileAgent / `/workspace/inbox/` 路径；member：已放入云端工作区 | 所有人都是 member 版措辞与规则（委派 CodeAgent，路径是 `/work/uploads/...`） |
 | `/reset` | owner：重置本机 Docker 沙箱并删该会话的 inbox 目录；member：只终止当前会话的云端沙箱 | 所有人：只终止当前会话的云端沙箱 |
+| `/archive` | owner：只清被归档会话的 inbox 目录，**不**重置本机 Docker 沙箱；member：只终止被归档会话的云端沙箱；两者都会删它的 checkpoint 线程（`/export` 不清理任何东西） | 所有人：只终止被归档会话的云端沙箱（owner 的键是 `('owner', 会话)`），不碰 Docker 沙箱与宿主机 inbox |
 | `/stop` | owner：终止宿主机命令与 Docker 沙箱里的进程；member：只中断自己会话的云端命令 | 所有人：只中断自己会话的云端命令 |
 | 失败 / 超时的回合 | 只有 member 会中断自己会话的云端命令 | 所有人都会中断 |
 | 运行中插话（2.14） | 不生效：处理中再发一条仍回忙提示 | 生效（`STEERING_ENABLED` 默认打开）：普通消息并入在途的一轮，最终只回一条 |
@@ -409,7 +416,7 @@ DeepAgentsRefactor/
 │   │   ├── modal_sandbox.py  # Modal 云端沙箱：ModalSandbox / 池（上限、驱逐、熔断）/ 按请求上下文路由 / 审计日志 / member_code_status 编译期门控（member 的 CodeAgent，`modal` 惰性导入）
 │   │   ├── modal_image.py    # Modal 命名镜像的纯定义（apt / pip 列表、环境变量、字体自检、build_image）；由 scripts/build_modal_image.py 使用
 │   │   ├── host_shell.py     # 宿主机命令运行器 / 环境变量白名单 / 免授权判定（FileAgent run_host_command）
-│   │   ├── session_store.py  # 会话 / 事件日志 / 挂起态 / 每用户活动会话指针 / users 表（标准库 sqlite3，sessions.db，schema v2）
+│   │   ├── session_store.py  # 会话 / 事件日志 / 挂起态 / 每用户活动会话指针 / users 表 / 会话归档 archived_at（标准库 sqlite3，sessions.db，schema v3）
 │   │   ├── schedule_store.py # 定时任务存储：jobs / runs / meta（标准库 sqlite3，独立的 schedules.db，原子认领、错过窗口、重启恢复）
 │   │   ├── checkpointer.py   # LangGraph checkpoint 的 AsyncSqliteSaver 打开 / 关闭 / 嵌套命名空间清理（checkpoints.db）
 │   │   ├── browser_service.py# 浏览器自动化控制封装 (Playwright)
@@ -457,7 +464,7 @@ DeepAgentsRefactor/
 │       ├── chat_service.py   # 多用户多模态会话状态机：身份校验、每用户一把锁、member 并发上限、斜杠命令、per-user /stop 与 wake 调度
 │       ├── scheduler_service.py # 定时任务调度器：到点认领、reminder / agent 执行、推送失败策略、全局节流（不 import chat_service，run_turn 与 push 由调用方传入）
 │       ├── task_commands.py  # /tasks 斜杠命令（列出 / rm / pause / resume / all），只依赖存储与时间工具
-│       └── session_log.py    # 事件日志镜像（mirror_messages）与命令输出格式化
+│       └── session_log.py    # 事件日志镜像（mirror_messages）、命令输出格式化与 /export 的 Markdown 渲染（render_session_markdown）
 ├── deploy/                   # 部署配置
 │   ├── docker-compose.yml    # Neo4j 等后台服务容器编排
 │   ├── cloud/                # 云主机（DEPLOY_MODE=cloud）的部署资产与运行手册，见 2.13
@@ -481,7 +488,7 @@ DeepAgentsRefactor/
 ├── scripts/                  # 运维与工具脚本
 │   ├── login_setup.py        # 浏览器自动化持久化登录引导脚本
 │   ├── manage_memory.py      # Milvus 长期记忆管理工具 (list/delete/restore，--user 选择操作谁的记忆)
-│   ├── manage_sessions.py    # 会话管理工具 (list/show/delete，list 支持 --user；彻底删除会话与其 checkpoint)
+│   ├── manage_sessions.py    # 会话管理工具 (list/show/unarchive/delete，list 支持 --user 与 --archived；看到并恢复用户 /archive 的会话；彻底删除会话与其 checkpoint)
 │   ├── build_modal_image.py  # 构建并发布 Modal 云端沙箱镜像，并在临时沙箱里验收（手动运行；--check-only 只验收）
 │   ├── manage_modal_sandboxes.py # 手动管理 Modal 云端沙箱：list / kill --all / kill --user <哈希前缀>
 │   ├── rebuild_av_graph.py   # 按 work.jsonl 重建 Neo4j 图谱（只写 Neo4j：MERGE 与 SET，可重复运行；迁到 cloud 后用）
@@ -523,6 +530,7 @@ DeepAgentsRefactor/
 │   ├── smoke_scheduled_agent.py # 无人值守 agent 定时任务（run_scheduled_turn）离线冒烟测试：假 agent / 假 checkpointer
 │   ├── smoke_scheduler.py    # 定时任务离线冒烟测试：时间解析、存储、调度循环、失败策略、事件、工具、/tasks 与 CLI
 │   ├── smoke_session.py      # 会话存储 / 事件日志镜像 / 回溯工具离线冒烟测试
+│   ├── smoke_session_archive.py # 会话归档 /archive 与导出 /export 离线冒烟测试：schema v3 迁移、归档后全链路不可见、导出渲染、服务层命令与清理钩子、QQ 文件发送与适配器契约、CLI 落盘、运维脚本（自成一体，不 import 其他 smoke 模块）
 │   ├── smoke_skills.py       # Skills 规范与 Backend 路由冒烟测试
 │   └── smoke_units.py        # 纯函数单元冒烟测试
 ├── storage/                  # 运行时持久化目录（Milvus DB、sessions.db、checkpoints.db、浏览器配置等，已忽略）
@@ -553,6 +561,7 @@ uv sync
 - `HUGGINGFACEHUB_API_TOKEN`：Hugging Face 访问令牌。
 - `HOST_SHELL_*`（可选）：FileAgent 宿主机命令的超时、输出上限、命令长度上限与额外放行的环境变量名，见 2.10 与 `.env.example`。
 - `SESSIONS_DB_PATH` / `CHECKPOINT_DB_PATH` / `CHECKPOINT_PRUNE_NESTED`（可选）：会话库、checkpoint 库路径与嵌套 checkpoint 清理开关，默认 `storage/sessions.db`、`storage/checkpoints.db`、开启，见 2.11。
+- `SESSION_EXPORT_MAX_BYTES`（可选，默认 2097152，即 2 MiB）：`/export` 导出的 Markdown 文件大小上限（字节），非法值回落默认，越界夹紧到 64 KiB ~ 10 MiB。默认取 2 MiB 是因为 QQ 真机只实测过 2 MB 的直传，调大前先自己验证，见 2.4。
 - `OWNER_USER_IDS`（多用户）：逗号分隔的平台 openid，命中的 QQ 用户与本地 CLI 是 owner（管理员），其余是 member。先用主号私聊机器人发 `/whoami` 取得平台 ID，再写进来并重启；openid 与机器人 AppID 绑定，见 2.4。
 - `MAX_CONCURRENT_MEMBER_TURNS`（可选，默认 3）：member 同时处理的轮数上限，owner 不占用；`MEMBER_WELCOME_TEXT`（可选）：新 member 的第一条回复前附带一次的欢迎语。
 - `STEERING_ENABLED`（可选，默认 `true`，仅 cloud 生效）、`STEERING_MAX_FOLLOWUPS`（默认 3）、`STEERING_MAX_QUEUED`（默认 5）：cloud 下的运行中插话，见 2.14。
@@ -750,7 +759,7 @@ uv run python tests/live_modal.py --live
 uv run python tests/run_smoke.py
 ```
 
-测试包含以下 26 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
+测试包含以下 27 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
 3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
@@ -766,7 +775,7 @@ uv run python tests/run_smoke.py
 13. `tests/smoke_sandbox.py`：Docker 沙箱架构契约与防护离线冒烟测试（含配置参数校验、单例跨调用复用与 TTL 超时重建、执行超时防护、输出洪泛头尾截断、多模态产物解析与安全防御、Docker 未启动友好引导、只读挂载降级与软链接防御、BaseSandbox 与 CompositeBackend 抽象基类契约、资源释放幂等性、并发串行化、code_tools 工具层与 Outbox 旁路集成、P0 命令包装与输出上限、O 超时细分保留状态、P 客户端缓存与 clamp、Q 指纹去重、R 沙箱工作台装配、S 多模态中间件与 T `interrupt` 不抢沙箱锁（`/stop`）、U owner 的 `execute_python_code` 描述（字节级 sha256）与工具集在阶段 2 之后不变等 21 个场景）。
 14. `tests/smoke_models.py`：模型角色默认 provider、Gemini 回退、未知 provider、缺 key 作用域、惰性单例与 thinking 文本隔离测试（5 个场景，构造过程不访问网络）。
 15. `tests/smoke_host_shell.py`：宿主机命令运行器测试（环境变量白名单、编码回退、免授权精确匹配、基础运行、子进程环境与 stdin、超时杀进程树、脱离孙进程不挂住、截断与洪泛硬上限、审计日志，仅 Windows 的专项用例，以及 H11 `kill_all_running`（`/stop` 终止在跑命令、之后新命令不受影响），共 11 个场景）。
-16. `tests/smoke_multiuser.py`：多用户改造离线冒烟测试（25 个场景）：身份与请求上下文（平台 id 格式 / 末尾换行 / 冒充 `owner`、`cli-`，`require_*` 失败即关闭）、会话库 v1→v2 迁移（数据归 owner、指针迁移、幂等、中途失败整体回滚）与用户隔离、users 表、回溯工具只读自己的会话、请求上下文穿过 `task` 子专家 / 线程池 / `asyncio.to_thread` 且并发互不串、`run_host_command` / `convert_to_markdown` / `execute_complex_browser_action` / DesktopAgent 工具节点在 member 与无上下文时一律拒绝、LLM 指标记录带 `user` 字段、QQ 插件只放行好友私聊（群 @ / 频道 / 频道私信忽略且日志限频，openid 格式不合法忽略，owner 的 openid 归一为 owner）；定时任务新增 8.8 / 8.9：`_qq_push` 不带 `msg_id`、抹掉链接、错误码与异常分类、日志里 openid 只显示前 8 位，调度器在插件里于 `init_service` 之后启动、先于 `shutdown_service` 停止且开关关闭 / 初始化失败 / 启停抛异常时都不影响主流程。
+16. `tests/smoke_multiuser.py`：多用户改造离线冒烟测试（25 个场景）：身份与请求上下文（平台 id 格式 / 末尾换行 / 冒充 `owner`、`cli-`，`require_*` 失败即关闭）、会话库 v1 迁移到当前 schema（v3；数据归 owner、指针迁移、幂等、中途失败整体回滚）与用户隔离、users 表、回溯工具只读自己的会话、请求上下文穿过 `task` 子专家 / 线程池 / `asyncio.to_thread` 且并发互不串、`run_host_command` / `convert_to_markdown` / `execute_complex_browser_action` / DesktopAgent 工具节点在 member 与无上下文时一律拒绝、LLM 指标记录带 `user` 字段、QQ 插件只放行好友私聊（群 @ / 频道 / 频道私信忽略且日志限频，openid 格式不合法忽略，owner 的 openid 归一为 owner）；定时任务新增 8.8 / 8.9：`_qq_push` 不带 `msg_id`、抹掉链接、错误码与异常分类、日志里 openid 只显示前 8 位，调度器在插件里于 `init_service` 之后启动、先于 `shutdown_service` 停止且开关关闭 / 初始化失败 / 启停抛异常时都不影响主流程。
 
 17. `tests/smoke_modal.py`：Modal 云端沙箱离线冒烟测试（24 个场景）：S FakeModal 自检（`returncode` 在 `wait()` 之前访问抛错、兜底到点返回 -1 且静默、没有 `kill`、未知参数 `TypeError`、同名异常不继承内建……）、A 真实 SDK 表面（已安装 `modal` 时核对签名，没装就 SKIP；反方向检查 FakeModal 不接受真实 SDK 不认识的参数）、B 配置夹紧与 `member_code_status` 各分支与惰性导入、C 创建参数与环境白名单、D 池 / 租约 / 驱逐 / 上限、E 退出码与超时判定 / 不重试 / 重建、F 注入各类异常都不抛、G 路径规则、H 产物收集、I 软杀逻辑（伪造 `/proc`）与中止 / 关闭、J 熔断 / 创建超时 / 脱敏、K 路由与 `BaseSandbox` 契约（异步与线程池两条路径都拿得到上下文，没带上下文的线程 fail-closed）、L 审计日志、M 镜像定义与两个脚本、N 静态扫描（AST）、O member 的 `execute_python_code` 工具、P 提示词与描述的事实核对、K2 驱动真实编译的 member CodeAgent 做越权尝试、Q 真机验收脚本不带 `--live` 时完全离线。
 
@@ -787,6 +796,8 @@ uv run python tests/run_smoke.py
 25. `tests/smoke_lite_paths.py`：Milvus Lite 跨系统路径修复（`app/infra/lite_manifest.py`、`scripts/fix_lite_paths.py`、`get_client` 守卫）的离线冒烟测试（5 个场景，在临时目录里造贴近真实的 Lite 目录，不连任何服务）：L1 扫描与判断（全斜杠与不存在的目录判为空，带盘符或空格的反斜杠字符串归为「其它」，坏 JSON 记为问题而不抛异常，多分区各用自己的基准目录，原文里把反斜杠写成 `\u005c` 这类认不出来的写法时拒绝而不是漏改），L2 修复（预演不改任何文件，`--write` 缺 `--backup-dir` 退出码 2，写入后备份逐字节相同、CRLF 与缩进与权限位保持、`.prev` 与数据文件不动，再跑一次是「没有需要转换的」，一个集合有问题就整批不写也不建备份目录，备份目标已存在或备份目录在 Lite 里面就拒绝，中文文件名两种写法都转换正确），L3 守卫（非 Windows 上没修的 Lite 抛 `LiteManifestError`、不构造客户端、单例保持 `None`，修好后放行，Windows、远程地址、目录不存在都不扫描），L4 静态（两个新文件里没有破坏性关键字，`lite_manifest.py` 只 import 标准库，`--help` 正常且不 import 重依赖），L5 真 Lite 端到端（真 `MilvusClient` 建库插入，改成反斜杠写法，守卫拒绝、修复、再打开条数一致；只在 Linux / macOS 上跑，Windows 上 SKIP 并打印原因）。
 
 26. `tests/smoke_steering.py`：cloud 下运行中插话（steering）的离线冒烟测试（20 个场景，自成一体：夹具照抄自 `smoke_chat_service.py`，不 import 其他 smoke 模块；真实 `create_deep_agent` + 能控制时序的假模型 + `AsyncSqliteSaver` / `SessionStore`，用闸门让一次模型 / 工具调用停在中间，不靠 sleep 对时序）：T0 配置项的默认值与夹紧、T1 步骤边界并入（`ToolMessage` 之后依次是带 `<user_followup>` 外壳的 B、C，只回 1 条，记忆只提取一次且含三条原话）、T2 发前复查（撤掉草稿、回复是补跑的文字）、T3 补跑上限（总共 2 条回复、不丢不死循环）、T4 前一轮超时不吞补充、T5a–d `/stop` / 忙时 `/reset` / `/block` / wake 之前的 `/stop` 之后不会又开一轮（变异自检：把丢弃补充的调用挪到中止完成之后，四个场景都变红）、T6a–f 回归（desktop、开关关闭、定时任务占锁、忙时斜杠命令、没有句柄的锁、`STEERING_MAX_QUEUED` 时的忙提示逐字不变）、T7 并入的补充带 `<uploaded_files>`、T8 中间件与 `pull_pending` 的单元行为（没有 `SteerSession` 时不碰 store、游标只进不退、`enrich` 抛异常退回原消息、被取消时不吞补充）、T10 两个用户互不串、T11 时间不够不补跑、T12 补充在子专家执行期间到达（子专家自己的模型看不到它，主管在 `task` 返回后并入）。构建物（T9）在 `smoke_cloud_mode.py` 的 C10。
+
+27. `tests/smoke_session_archive.py`：会话归档 `/archive` 与导出 `/export` 的离线冒烟测试（40 个场景，自成一体：夹具照抄自 `smoke_session.py` / `smoke_multiuser.py` / `smoke_cloud_service.py`，不 import 其他 smoke 模块；不连真实 QQ / Modal / 网络，真实 `AsyncSqliteSaver` + `SessionStore` + 一张能挂起授权、能数“模型调用次数”的假主图）：A 存储层（v1 / v2 → v3 迁移的幂等与原子性，`_migrate_v2` 只写字面量 2，v4 库拒绝打开；归档后 `list_sessions` / `resolve_session`（含前缀不产生假歧义）/ `get_session` / 活动指针回落 / `set_active_session` / `rename_session` / 搜索 / `sessions_with_pending` 全部不可见；`archive_session` 对他人 / 不存在 / 已归档返回 False，成功则清 `turn_state` 与指针、不改 `updated_at` 与 events；运维接口与只读的 `peek_active_session_id`）；B 渲染层（各事件类型、`file_uploaded` 不泄露 path、URL 原样保留、业务时区、奇数围栏补齐、文件名只含一个 `.`、跨 500 条分页取全）；C 服务层（`/archive` 的回落 / 新建默认会话 / 非活动会话 / member 措辞、清理钩子在 desktop owner / member / cloud owner 下的差异与失败不致命、先归档再清理、待授权的丢弃与回落提示、`/export` 的空会话 / 超上限 / 纯读 / 不调模型、多用户隔离与“不存在”逐字一致、锁被占用与在途任务的忙提示（含 cloud + steering 不走 `_queue_followup`）、四处回复包装后 `files` 仍在、`/switch` 与 `/users` 输出回归、会话回溯工具看不到已归档会话）；D 插件（先上传、再发文字、再以 `msg_type=7` 发文件，`msg_seq` 依次为 1、2、3；上传失败只发一条失败提示；发送失败降级；日志里没有完整 openid / 令牌 / base64；无文件时行为不变；适配器契约：`Bot._request`、`get_authorization_header`、`Adapter.get_api_base`、`_reply_seq` 默认 0 且 `Bot.send` 对 C2C 先 +1 再用）；E CLI 落盘不逃出 `OUTBOX_DEBUG_DIR`、`manage_sessions.py` 的 list / show / unarchive / delete。变异自检（做过，都变红）：去掉 `get_active_session_id` 的归档过滤、把四处 `dataclasses.replace` 逐一改回位置参数重建、取反 `_cleanup_session_resources` 的分支条件、去掉 `_handle_command` 里 `/archive` 的分发分支（此时 `/archive` 会变成 `/reset`）、把 `manage_sessions list` 的 `peek_active_session_id` 换回 `get_active_session_id`。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 
@@ -811,7 +822,7 @@ uv run python tests/run_smoke.py
 13. **免批 git 命令在不可信仓库里可能执行代码**: `git status` / `git diff` 等免授权命令可能经仓库配置（如 `core.fsmonitor`、外部 diff 驱动）执行代码；不要让 workspace 指向不可信仓库，或把相关条目从 `HOST_SHELL_AUTO_APPROVE_COMMANDS` 中移除。
 14. **进程树清理有边界**: `taskkill /T` 杀不到父进程已退出的孙进程；超时后遗留的后台进程不会被清理。
 15. **授权提示可能发不出去**: QQ 若拒收含“像域名”的文本（如命令里的 `a.b`），授权提示可能发不出，此时用 `/reset` 兜底。
-16. **owner 的 Docker 沙箱是进程级全局，不按会话隔离**: `/new`、`/switch` 不动 Docker 沙箱，所以 owner 的不同会话共用同一个 `/work`；只有 owner 的 `/reset` 会重置它。Docker 沙箱只属于 owner；member 的云端沙箱按 (用户, 会话) 隔离，member 的 `/reset` 只重置当前会话的那一个（见 2.4）。
+16. **owner 的 Docker 沙箱是进程级全局，不按会话隔离**: `/new`、`/switch` 不动 Docker 沙箱，所以 owner 的不同会话共用同一个 `/work`；只有 owner 的 `/reset` 会重置它。Docker 沙箱只属于 owner；member 的云端沙箱按 (用户, 会话) 隔离，member 的 `/reset` 只重置当前会话的那一个（见 2.4）。`/archive` 同样不动 Docker 沙箱。
 17. **根命名空间 checkpoint 不清理**: 只清理子专家的嵌套命名空间（见 2.11）；`checkpoints.db` 会随对话轮数持续增长，需要时用 `scripts/manage_sessions.py delete` 删除整个会话。
 18. **刚挂起即崩溃会丢授权前已生成的图片**: 挂起态（用户原话与已生成图片）在授权提示发出的同一轮收尾时才落库；若进程恰好在 checkpoint 落盘之后、挂起态写入之前崩溃，授权仍可恢复，但授权前已生成的图片会丢失。
 19. **事件时间戳是写入时间**: 事件日志里的 `ts` 是事件写入日志的时间，不是原始发生时间（镜像发生在每轮收尾，启动恢复时补镜像）。
@@ -823,7 +834,7 @@ uv run python tests/run_smoke.py
 25. **member 排队没有超时与提示**: 超过 `MAX_CONCURRENT_MEMBER_TURNS` 的 member 会静默排队等名额（排队期间可 `/stop` 取消），最坏情况下等待时间约为“排在前面的轮数 × 单轮时长”。
 26. **管理命令与普通命令共用用户锁**: owner 自己有任务在跑时，`/users`、`/label`、`/block`、`/unblock`、`/whoami` 也会得到忙提示，先 `/stop` 再发。
 27. **MediaAgent 的 SQL 仍用 `.env` 里的 MySQL 账号**: 虽然只放行单条 SELECT 并拒绝系统库 / 延迟与锁函数 / 加锁读，账号本身仍是你配置的那个（默认 `root`，启动会警告）；建议改用只读专用账号。SQL 校验按文本匹配，字符串字面量里恰好出现被拒绝的词也会被拒（宁可误拒）。
-28. **schema v2 单向**: 会话库升级后旧版代码打不开；升级前备份 `storage/sessions.db*`。
+28. **schema v3 单向**: 会话库升级后旧版代码打不开；升级前备份 `storage/sessions.db*`。
 29. **云端沙箱的费用上限只能在 Modal 控制台设**: 应用层没有按用户的次数或额度限制，只有资源与并发护栏（每用户 2 个、全局 8 个、CPU / 内存上限、单次 exec 超时、熔断）；控制台里的预算上限与 $0 超额限制是代码之外的最后一道兜底。
 30. **进程被强杀时云端沙箱会残留**: 没走正常关闭流程（`kill -9`、断电）时，云端沙箱最多存活 `MODAL_MAX_LIFETIME_SECONDS`（默认 3600 秒），用 `scripts/manage_modal_sandboxes.py list / kill` 提前清理；没有启动时孤儿清理（会误杀同一台机器上另一个进程的沙箱）。
 31. **云端沙箱的 `/work` 会丢**: 闲置超过 `MODAL_IDLE_TIMEOUT_SECONDS` 被 Modal 回收、`/reset`、以及软杀失败回退为终止沙箱时，`/work` 里的文件都会丢失；下一次命令会惰性重建并提示。第一条代码请求有冷启动延迟。
@@ -847,3 +858,7 @@ uv run python tests/run_smoke.py
 49. **补跑本身失败则整轮失败，已并入的补充不重跑**: 补跑超时 / 出错时，这一轮按失败处理（用户收到失败文案，事件日志里是 `turn_failed`），其中已经并入的补充不会再被重跑，需要用户重新发送；没被并入的补充仍由它自己接管。
 50. **补充没有单独的确认回复**: 并入的补充不会收到“已收到”之类的回复，用户只会看到最终的那一条；被 `/stop` 丢弃的补充同样没有回复（`/stop` 自己的回复是确认）。
 51. **`ToolCallLimitMiddleware` 的运行计数每次补跑重新开始**: 发前复查的每次补跑都是一次新的 `ainvoke`，`task` 工具的 12 次上限按每次运行重新计数；整轮仍受 `AGENT_TURN_TIMEOUT_SECONDS` 与 `STEERING_MAX_FOLLOWUPS` 约束。
+52. **归档不等于删除**: `/archive` 是软删除，会话与事件日志仍在服务器上的 `sessions.db` 里（只清了 checkpoint 线程、挂起态与沙箱 / inbox），owner 可在服务器上用 `scripts/manage_sessions.py` 查看、`unarchive` 恢复（恢复后模型上下文是空的）或 `delete` 物理删除；长期记忆（Milvus）不受归档影响，里面已经提取出的事实不会随之消失。聊天里的用户（包括 member）自己既看不到也恢复不了已归档的会话，需要彻底删除只能联系管理员。
+53. **`/export` 只导出 Markdown，范围有限**: 只支持 `.md`（没有 `.txt`，也没有 `/history`），只含用户与 bot 的对话主线（用户消息、助手回复、定时推送、上传文件的名字与大小、上下文重置标记），不含工具调用、专家汇报与授权问答；并且有大小上限 `SESSION_EXPORT_MAX_BYTES`（默认 2 MiB，因为 QQ 真机只实测过 2 MB 的直传，更大的没验证过），超过只回说明、不发文件。
+54. **发文件依赖适配器的内部接口**: 适配器 `nonebot-adapter-qq` 的 `Bot.post_c2c_files` 没有 `file_name` 参数，所以 `plugins/chat.py` 经 `Bot._request` 自己发上传请求，并接着 `QQMessageEvent._reply_seq` 的计数发文件消息；这两个都是内部接口，升级 `nonebot-adapter-qq` 前先跑 `tests/smoke_session_archive.py`（它的适配器契约用例会第一个变红）。
+55. **`/archive` 与上传文件 / 定时推送几乎同时到达时，事件可能写进刚归档的会话**: 事件级接口只认 `session_id`，归档不是锁；上传文件的落地与定时推送的写日志发生在 `/archive` 之后时，对应事件仍会追加到那个已归档会话的日志里（只影响日志，用户看不到它，运维 `show` 能看到）。

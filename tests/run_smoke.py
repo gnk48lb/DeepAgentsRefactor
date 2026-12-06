@@ -17,6 +17,7 @@ SMOKES = [
     "tests/smoke_amap_http.py",
     "tests/smoke_chat_service.py",
     "tests/smoke_session.py",
+    "tests/smoke_session_archive.py",
     "tests/smoke_multiuser.py",
     "tests/smoke_qq_files.py",
     "tests/smoke_scheduler.py",
