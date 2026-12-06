@@ -7,6 +7,11 @@
 只在该用户自己的会话里查找 / 解析 / 搜索；别人的会话对它“不存在”。事件级接口（emit_event / get_events /
 get_pending_events / mark_processed / save_turn_state ...）仍然只认 session_id：调用方必须已经通过带 user_id 的
 接口拿到了会话，才能再去碰它的事件。
+
+会话归档（schema v3）：sessions.archived_at 非空表示该会话已被用户 /archive（软删除）。聊天链路里归档会话完全不可见：
+get_session / list_sessions / resolve_session / get_active_session_id / set_active_session / rename_session /
+search_events / sessions_with_pending 默认一律过滤它（失败即关闭：连不带 user_id 的 get_session 也不返回，所以 wake 唤不醒它）。
+events 表原样保留；只有运维脚本能经 *_any / include_archived / unarchive_session 看到或恢复它，物理删除仍是 delete_session。
 """
 
 import json
@@ -27,7 +32,7 @@ INBOUND_EVENT_TYPES = ("user_message", "approval")
 EVENT_FILE_UPLOADED = "file_uploaded"   # 用户上传文件的记录：不是入站事件（不触发 wake、不进 pending），只给回溯与"未消费文件"判断用
 EVENT_SCHEDULED_PUSH = "scheduled_push"  # 系统按定时任务主动推给用户的内容：同样不是入站事件，给回溯与“接着聊刚才那条提醒”用
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 # v1 的单一指针键；v2 起每个用户一个键：f"{_ACTIVE_KEY}:{user_id}"
 _ACTIVE_KEY = "active_session_id"
 _USER_LABEL_MAX_CHARS = 40
@@ -87,10 +92,15 @@ class SessionInfo:
     user_id: str
     turns: int = 0      # user_message 事件数（仅 list_sessions / get_session 填充）
     events: int = 0     # 事件总数
+    archived_at: Optional[float] = None    # 非空 = 已归档（软删除，聊天链路里不可见）
 
     @property
     def short_id(self) -> str:
         return self.id[:8]
+
+    @property
+    def is_archived(self) -> bool:
+        return self.archived_at is not None
 
 
 @dataclass(frozen=True)
@@ -177,8 +187,10 @@ class SessionStore:
                     f"sessions.db 的 schema 版本 {version} 高于当前代码支持的 {_SCHEMA_VERSION}，请升级代码后再打开"
                 )
             self._conn.executescript(_SCHEMA)
-            if version < _SCHEMA_VERSION:
+            if version < 2:
                 self._migrate_v2()
+            if version < 3:
+                self._migrate_v3()
 
     def _migrate_v2(self) -> None:
         """v1 -> v2：会话归属用户、users 表、活动指针按用户分键。
@@ -200,7 +212,22 @@ class SessionStore:
                 if self._get_meta_locked(new_key) is None:
                     self._set_meta_locked(c, new_key, old)
                 c.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_KEY,))
-            c.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+            c.execute("PRAGMA user_version=2")      # 字面量 2：不能写成 _SCHEMA_VERSION，否则 v1 库会在这里被直接标成最新版而跳过后面的迁移
+
+    def _migrate_v3(self) -> None:
+        """v2 -> v3：sessions 增加 archived_at（可空、无默认；非空 = 已归档）与按 (用户, 归档态, 最近更新) 的索引。
+
+        同样是一个 BEGIN IMMEDIATE 事务，失败整体回滚，幂等（先用 PRAGMA table_info 判断列是否已存在）。保留 v2 的旧索引，不动任何数据。
+        """
+        with self._tx() as c:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
+            if "archived_at" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN archived_at REAL")
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_user_active_updated"
+                " ON sessions(user_id, archived_at, updated_at DESC)"
+            )
+            c.execute("PRAGMA user_version=3")
 
     def close(self) -> None:
         with self._lock:
@@ -239,10 +266,11 @@ class SessionStore:
             user_id=row["user_id"],
             turns=row["turns"] if "turns" in keys else 0,
             events=row["events"] if "events" in keys else 0,
+            archived_at=row["archived_at"] if "archived_at" in keys else None,
         )
 
     _SESSION_SELECT = (
-        "SELECT s.id, s.title, s.created_at, s.updated_at, s.processed_seq, s.user_id,"
+        "SELECT s.id, s.title, s.created_at, s.updated_at, s.processed_seq, s.user_id, s.archived_at,"
         " (SELECT COUNT(*) FROM events e WHERE e.session_id = s.id AND e.type = 'user_message') AS turns,"
         " (SELECT COUNT(*) FROM events e WHERE e.session_id = s.id) AS events"
         " FROM sessions s"
@@ -263,13 +291,19 @@ class SessionStore:
                 self._set_meta_locked(c, _active_key(user_id), sid)
         return self.get_session(sid)  # type: ignore[return-value]
 
-    def get_session(self, session_id: str, *, user_id: Optional[str] = None) -> Optional[SessionInfo]:
-        """传了 user_id 而会话不属于该用户时返回 None。不传 user_id 只用于“先查归属再决定怎么做”的内部场景（如 wake）。"""
+    def get_session(
+        self, session_id: str, *, user_id: Optional[str] = None, include_archived: bool = False
+    ) -> Optional[SessionInfo]:
+        """传了 user_id 而会话不属于该用户时返回 None。不传 user_id 只用于“先查归属再决定怎么做”的内部场景（如 wake）。
+        已归档的会话默认一律不返回（无论传没传 user_id：wake / recover_orphans 的无 user_id 查询也唤不醒它）；
+        include_archived=True 只给运维脚本用。"""
         sql = self._SESSION_SELECT + " WHERE s.id = ?"
         args: list = [session_id]
         if user_id is not None:
             sql += " AND s.user_id = ?"
             args.append(validate_user_id(user_id))
+        if not include_archived:
+            sql += " AND s.archived_at IS NULL"
         with self._lock:
             row = self._conn.execute(sql, args).fetchone()
         return self._session_from_row(row) if row else None
@@ -278,35 +312,50 @@ class SessionStore:
         validate_user_id(user_id)
         with self._lock:
             rows = self._conn.execute(
-                self._SESSION_SELECT + " WHERE s.user_id = ? ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?",
+                self._SESSION_SELECT
+                + " WHERE s.user_id = ? AND s.archived_at IS NULL ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?",
                 (user_id, int(limit)),
             ).fetchall()
         return [self._session_from_row(r) for r in rows]
 
-    def list_sessions_any(self, limit: int = 50, *, user_id: Optional[str] = None) -> list[SessionInfo]:
-        """仅供运维脚本：跨用户列出会话（user_id 给了就只列该用户的）。聊天链路不要用。"""
-        sql = self._SESSION_SELECT
+    @staticmethod
+    def _archived_clause(archived: Optional[bool], col: str = "archived_at") -> str:
+        """运维接口的归档过滤：None 不过滤（全部），True 只要已归档，False 只要未归档。"""
+        if archived is None:
+            return ""
+        return f" AND {col} IS NOT NULL" if archived else f" AND {col} IS NULL"
+
+    def list_sessions_any(
+        self, limit: int = 50, *, user_id: Optional[str] = None, archived: Optional[bool] = None
+    ) -> list[SessionInfo]:
+        """仅供运维脚本：跨用户列出会话（user_id 给了就只列该用户的）。archived=None 含已归档（保持原有行为），True 只列已归档，False 只列未归档。
+        聊天链路不要用。"""
+        where = "1 = 1"
         args: list = []
         if user_id is not None:
-            sql += " WHERE s.user_id = ?"
+            where += " AND s.user_id = ?"
             args.append(validate_user_id(user_id))
-        sql += " ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?"
+        where += self._archived_clause(archived, "s.archived_at")
+        sql = self._SESSION_SELECT + f" WHERE {where} ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?"
         args.append(int(limit))
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [self._session_from_row(r) for r in rows]
 
-    def count_sessions(self, *, user_id: Optional[str] = None) -> int:
-        """user_id=None 表示全部用户，仅运维用。"""
+    def count_sessions(self, *, user_id: Optional[str] = None, archived: Optional[bool] = None) -> int:
+        """user_id=None 表示全部用户，仅运维用。archived=None 数全部（保持原有行为），True 只数已归档，False 只数未归档。"""
+        where = "1 = 1"
+        args: list = []
+        if user_id is not None:
+            where += " AND user_id = ?"
+            args.append(validate_user_id(user_id))
+        where += self._archived_clause(archived)
         with self._lock:
-            if user_id is None:
-                return self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-            return self._conn.execute(
-                "SELECT COUNT(*) FROM sessions WHERE user_id = ?", (validate_user_id(user_id),)
-            ).fetchone()[0]
+            return self._conn.execute(f"SELECT COUNT(*) FROM sessions WHERE {where}", args).fetchone()[0]
 
-    def _resolve(self, ref: str, user_id: Optional[str]) -> Optional[SessionInfo]:
-        """完整 id 或唯一前缀；user_id 不为 None 时，匹配与多义判断都只算该用户自己的会话。"""
+    def _resolve(self, ref: str, user_id: Optional[str], include_archived: bool = False) -> Optional[SessionInfo]:
+        """完整 id 或唯一前缀；user_id 不为 None 时，匹配与多义判断都只算该用户自己的会话。
+        默认不含已归档会话：精确匹配与前缀匹配两条 SQL 都过滤，否则归档会话会让前缀产生“匹配到 N 个会话”的假歧义。"""
         ref = (ref or "").strip().lower()
         if not ref:
             return None
@@ -315,10 +364,12 @@ class SessionStore:
         if user_id is not None:
             scope = " AND user_id = ?"
             scope_args = (validate_user_id(user_id),)
+        if not include_archived:
+            scope += " AND archived_at IS NULL"
         with self._lock:
             exact = self._conn.execute(f"SELECT id FROM sessions WHERE id = ?{scope}", (ref, *scope_args)).fetchone()
             if exact:
-                return self.get_session(exact["id"], user_id=user_id)
+                return self.get_session(exact["id"], user_id=user_id, include_archived=include_archived)
             rows = self._conn.execute(
                 f"SELECT id FROM sessions WHERE substr(id, 1, ?) = ?{scope} ORDER BY updated_at DESC, rowid DESC",
                 (len(ref), ref, *scope_args),
@@ -327,29 +378,31 @@ class SessionStore:
             return None
         if len(rows) > 1:
             raise ValueError(f"前缀 {ref} 匹配到 {len(rows)} 个会话: " + ", ".join(r["id"][:12] for r in rows))
-        return self.get_session(rows[0]["id"], user_id=user_id)
+        return self.get_session(rows[0]["id"], user_id=user_id, include_archived=include_archived)
 
     def resolve_session(self, ref: str, *, user_id: str) -> Optional[SessionInfo]:
-        """完整 id 或唯一前缀，只在该用户自己的会话里找。没有匹配返回 None，多义抛 ValueError。"""
+        """完整 id 或唯一前缀，只在该用户自己的未归档会话里找。没有匹配返回 None，多义抛 ValueError。"""
         validate_user_id(user_id)
         return self._resolve(ref, user_id)
 
     def resolve_session_any(self, ref: str) -> Optional[SessionInfo]:
-        """仅供运维脚本：跨用户解析会话 id / 前缀。聊天链路不要用。"""
-        return self._resolve(ref, None)
+        """仅供运维脚本：跨用户解析会话 id / 前缀，含已归档的会话。聊天链路不要用。"""
+        return self._resolve(ref, None, include_archived=True)
 
     def get_active_session_id(self, *, user_id: str) -> str:
-        """该用户当前活动会话 id。指针缺失或指向已删除 / 不属于该用户的会话时，回落到该用户最近更新的会话；
-        该用户一个会话都没有则为其新建默认会话。"""
+        """该用户当前活动会话 id。指针缺失或指向已删除 / 已归档 / 不属于该用户的会话时，回落到该用户最近更新的未归档会话；
+        该用户一个未归档会话都没有则为其新建默认会话。"""
         key = _active_key(user_id)
         with self._lock:
             value = self._get_meta_locked(key)
             if value and self._conn.execute(
-                "SELECT 1 FROM sessions WHERE id = ? AND user_id = ?", (value, user_id)
+                "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (value, user_id)
             ).fetchone():
                 return value
             row = self._conn.execute(
-                "SELECT id FROM sessions WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1", (user_id,)
+                "SELECT id FROM sessions WHERE user_id = ? AND archived_at IS NULL"
+                " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                (user_id,),
             ).fetchone()
             if row:
                 with self._tx() as c:
@@ -357,20 +410,65 @@ class SessionStore:
                 return row["id"]
             return self.create_session("", activate=True, user_id=user_id).id
 
+    def peek_active_session_id(self, *, user_id: str) -> Optional[str]:
+        """仅供运维脚本的只读版 get_active_session_id：指针有效（会话存在、归属该用户、未归档）就返回，否则 None。
+        不回落、不新建、不写库——list / delete 这类只读或只删的命令不能因为查一下“谁是活动会话”就给用户凭空建出一个会话。"""
+        try:
+            key = _active_key(user_id)
+        except ValueError:                      # 库里的脏 user_id：它不可能有合法的指针键
+            return None
+        with self._lock:
+            value = self._get_meta_locked(key)
+            if value and self._conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (value, user_id)
+            ).fetchone():
+                return value
+        return None
+
     def set_active_session(self, session_id: str, *, user_id: str) -> None:
         key = _active_key(user_id)
         with self._tx() as c:
-            if not c.execute("SELECT 1 FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id)).fetchone():
-                raise ValueError(f"会话不存在: {session_id}")     # 别人的会话与不存在的会话，报错完全一样
+            if not c.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (session_id, user_id)
+            ).fetchone():
+                raise ValueError(f"会话不存在: {session_id}")     # 别人的会话、已归档的会话与不存在的会话，报错完全一样
             self._set_meta_locked(c, key, session_id)
 
     def rename_session(self, session_id: str, title: str, *, user_id: str) -> None:
         validate_user_id(user_id)
         title = " ".join(str(title or "").split())[: config.SESSION_TITLE_MAX_CHARS]
         with self._tx() as c:
-            cur = c.execute("UPDATE sessions SET title = ? WHERE id = ? AND user_id = ?", (title, session_id, user_id))
+            cur = c.execute(
+                "UPDATE sessions SET title = ? WHERE id = ? AND user_id = ? AND archived_at IS NULL",
+                (title, session_id, user_id),
+            )
             if cur.rowcount == 0:
                 raise ValueError(f"会话不存在: {session_id}")
+
+    def archive_session(self, session_id: str, *, user_id: str) -> bool:
+        """软删除：置 archived_at。只归档该用户自己的、尚未归档的会话，否则返回 False 且不改任何东西。
+        同一个事务里清掉挂起态，并在它是该用户的活动会话时删掉指针键（下次取活动会话时自动回落）。
+        不改 updated_at、不动 events：事件日志原样保留，仅运维可经 unarchive_session / delete_session 处理。"""
+        key = _active_key(user_id)
+        with self._tx() as c:
+            cur = c.execute(
+                "UPDATE sessions SET archived_at = ? WHERE id = ? AND user_id = ? AND archived_at IS NULL",
+                (time.time(), session_id, user_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            c.execute("DELETE FROM turn_state WHERE session_id = ?", (session_id,))
+            if self._get_meta_locked(key) == session_id:
+                c.execute("DELETE FROM meta WHERE key = ?", (key,))
+        return True
+
+    def unarchive_session(self, session_id: str) -> bool:
+        """仅供运维脚本：恢复一个已归档的会话（不限用户）。它不会自动变成活动会话；checkpoint 与挂起态已在归档时清掉，不会回来。"""
+        with self._tx() as c:
+            cur = c.execute(
+                "UPDATE sessions SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL", (session_id,)
+            )
+            return cur.rowcount > 0
 
     def delete_session(self, session_id: str) -> bool:
         """硬删：事件 + 挂起态 + 会话行。仅运维脚本使用（不限用户）。活动会话被删时清掉它所属用户的指针。"""
@@ -599,7 +697,7 @@ class SessionStore:
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT DISTINCT s.id FROM sessions s JOIN events e ON e.session_id = s.id"
-                f" WHERE e.type IN ({marks}) AND e.seq > s.processed_seq",
+                f" WHERE s.archived_at IS NULL AND e.type IN ({marks}) AND e.seq > s.processed_seq",
                 list(INBOUND_EVENT_TYPES),
             ).fetchall()
         return [r["id"] for r in rows]
@@ -619,7 +717,7 @@ class SessionStore:
         tokens = [t for t in (query or "").split() if t]
         if not tokens:
             return []
-        where = ["s.user_id = ?"]
+        where = ["s.user_id = ?", "s.archived_at IS NULL"]       # 已归档会话的事件不进搜索（JOIN 条件）
         args: list = [user_id]
         if session_id:
             where.append("e.session_id = ?")

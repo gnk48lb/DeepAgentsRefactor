@@ -209,7 +209,7 @@ def test_g_reopen_integrity():
         assert [(e.seq, e.type, e.payload) for e in s2.get_events(sid, limit=100)] == before
         assert s2.get_active_session_id(user_id=U) == sid
         assert s2.emit_event(sid, "user_message", {"text": "继续"}) == len(before) + 1
-        assert s2._conn.execute("PRAGMA user_version").fetchone()[0] == 2       # schema v2（多用户）
+        assert s2._conn.execute("PRAGMA user_version").fetchone()[0] == 3       # schema v3（多用户 + 会话归档）
         assert s2._conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
 
 

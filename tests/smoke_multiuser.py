@@ -358,7 +358,7 @@ def test_9_migrate_v1_database():
 
         s = SessionStore(path)
         try:
-            assert _raw(path, "PRAGMA user_version")[0][0] == 2
+            assert _raw(path, "PRAGMA user_version")[0][0] == 3
             assert {r[0] for r in _raw(path, "SELECT user_id FROM sessions")} == {"owner"}, "旧会话全部归 owner"
             assert [i.id for i in s.list_sessions(10, user_id=U)] == ["s2", "s1"], "旧会话在 owner 名下可见，顺序不变"
             assert s.count_sessions(user_id=U) == 2 and s.count_sessions() == 2
@@ -387,7 +387,7 @@ def test_9_migrate_v1_database():
             assert _raw(path, "SELECT id, user_id, title, processed_seq FROM sessions ORDER BY id") == before
             assert dict(_raw(path, "SELECT key, value FROM meta")) == {"active_session_id:owner": "s2"}
             assert s2.get_active_session_id(user_id=U) == "s2"
-            assert _raw(path, "PRAGMA user_version")[0][0] == 2
+            assert _raw(path, "PRAGMA user_version")[0][0] == 3
         finally:
             s2.close()
 
@@ -435,7 +435,7 @@ def test_10_migrate_edge_cases():
         future = os.path.join(d.path, "future.db")
         _make_v1_db(future)
         conn = sqlite3.connect(future, isolation_level=None)
-        conn.execute("PRAGMA user_version=3")
+        conn.execute("PRAGMA user_version=4")
         conn.close()
         try:
             SessionStore(future)
@@ -469,7 +469,7 @@ def test_11_migration_is_atomic():
         assert not _raw(path, "SELECT name FROM sqlite_master WHERE name IN ('users','idx_sessions_user_updated')")
         s = SessionStore(path)
         try:
-            assert _raw(path, "PRAGMA user_version")[0][0] == 2 and s.get_active_session_id(user_id=U) == "s2"
+            assert _raw(path, "PRAGMA user_version")[0][0] == 3 and s.get_active_session_id(user_id=U) == "s2"
         finally:
             s.close()
 
