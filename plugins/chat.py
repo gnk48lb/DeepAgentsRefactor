@@ -1,11 +1,14 @@
 import base64
 import time
 import traceback
+from typing import Optional
 from nonebot import on_message, get_driver
 from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import exception as qq_exc
 from nonebot.adapters.qq.event import C2CMessageCreateEvent, MessageEvent
 from nonebot.adapters.qq.message import MessageSegment, Message
+from nonebot.adapters.qq.models import Media
+from nonebot.drivers import Request
 from nonebot.matcher import Matcher
 from nonebot.exception import FinishedException
 
@@ -111,6 +114,90 @@ async def _qq_push(openid: str, text: str) -> None:
         raise PushError("transient", None, type(e).__name__) from None
 
 
+# ── 发文件（/export 的 Markdown）──
+# 适配器 nonebot-adapter-qq 1.6.7 的 Bot.post_c2c_files 签名里没有 file_name，MessageSegment.file_file 发出去在 QQ 里会变成无后缀的“未命名”，
+# 所以上传要自己发请求。请求体的形状是 tests/live_qq_send_file.py 在 QQ 真机上实测通过的，字段不得改动：
+#   POST {api_base}/v2/users/{openid}/files  {"file_type": 4, "file_data": <base64>, "file_name": <含中文的 .md 名>, "srv_send_msg": false}
+# 响应里取 file_info，再用 bot.post_c2c_messages(msg_type=7, media=Media(file_info=...)) 发出去。
+# 这里依赖适配器的内部接口（Bot._request：加鉴权头、401 时刷新令牌重试一次、把错误映射成 ActionFailed 等；QQMessageEvent._reply_seq），
+# 升级适配器前先跑 tests/smoke_session_archive.py 的适配器契约用例。不读取 AppID / Secret / token。
+_FILE_UPLOAD_TIMEOUT_SECONDS = 60.0
+_EXPORT_FAILED_TEXT = "导出文件发送失败，请稍后重试。"      # 文字里不要出现文件名：.md 是合法顶级域名，可能被当成域名而整条被拒
+
+
+async def _upload_c2c_file(bot: QQBot, openid: str, file) -> str:
+    """把一个 chat_service.OutgoingFile 上传成 QQ 富媒体，返回 file_info；失败抛异常（适配器的 ActionFailed 等原样向上）。"""
+    request = Request(
+        "POST",
+        bot.adapter.get_api_base().joinpath("v2", "users", openid, "files"),
+        json={
+            "file_type": 4,
+            "file_data": base64.b64encode(file.data).decode("ascii"),
+            "file_name": file.filename,
+            "srv_send_msg": False,
+        },
+        timeout=_FILE_UPLOAD_TIMEOUT_SECONDS,
+    )
+    resp = await bot._request(request)
+    file_info = resp.get("file_info") if isinstance(resp, dict) else None
+    if not file_info:
+        raise RuntimeError("上传成功但响应里没有 file_info")
+    return str(file_info)
+
+
+def _next_reply_seq(event) -> int:
+    """被动回复的 msg_seq：与 Bot.send 对 C2C 事件的做法一致（每发一条先 +1 再用），所以 matcher.send / finish 每调用一次序号就走一步，
+    我们自己发的文件消息必须接着同一个计数往下走，否则会和文字消息撞上同一个 msg_seq。属性缺失按 0 起算。"""
+    seq = int(getattr(event, "_reply_seq", 0) or 0) + 1
+    event._reply_seq = seq
+    return seq
+
+
+def _log_file_error(openid: str, stage: str, exc: BaseException) -> None:
+    """日志里 openid 只显示前 8 位；绝不打印令牌、base64 或文件正文：非 ActionFailed 的异常只记类型名。"""
+    tag = openid[:8]
+    if isinstance(exc, qq_exc.ActionFailed):
+        message = " ".join(str(getattr(exc, "message", "") or "").replace(openid, tag).split())[:_PUSH_LOG_MESSAGE_CHARS]
+        print(f"[plugins.chat] 导出文件{stage}失败 openid={tag} status={exc.status_code} code={exc.code} message={message!r}")
+    else:
+        print(f"[plugins.chat] 导出文件{stage}失败 openid={tag} {type(exc).__name__}")
+
+
+async def _send_reply_with_files(matcher: Matcher, event: C2CMessageCreateEvent, bot: Optional[QQBot], files: list, out_msg: Message) -> None:
+    """回复里带文件时的发送流程；以 matcher.finish() 收尾（抛 FinishedException，调用方照常向外抛）。
+
+    先把所有文件上传拿到 file_info：任一失败只发一条失败提示，不发那条“已导出”的文字；全部成功才先发文字（占 msg_seq 1），
+    再逐个用 msg_type=7 发文件，某个文件发送异常则降级为一条失败提示。bot 取不到（None）视为全部上传失败。
+    """
+    openid = event.author.id
+    infos: list[str] = []
+    ok = bot is not None
+    if bot is None:
+        print(f"[plugins.chat] 导出文件无法发送：取不到 QQ bot openid={openid[:8]}")
+    else:
+        for file in files:
+            try:
+                infos.append(await _upload_c2c_file(bot, openid, file))
+            except Exception as e:
+                ok = False
+                _log_file_error(openid, "上传", e)
+                break
+    if not ok or bot is None:
+        await matcher.send(_EXPORT_FAILED_TEXT)
+        await matcher.finish()
+        return
+    await matcher.send(out_msg)
+    for info in infos:
+        try:
+            await bot.post_c2c_messages(
+                openid=openid, msg_type=7, media=Media(file_info=info), msg_id=event.id, msg_seq=_next_reply_seq(event)
+            )
+        except Exception as e:
+            _log_file_error(openid, "发送", e)
+            await matcher.send(_EXPORT_FAILED_TEXT)
+    await matcher.finish()
+
+
 @driver.on_startup
 async def init_system():
     """在 NoneBot 启动时初始化 chat_service 服务"""
@@ -146,7 +233,7 @@ async def shutdown_system():
 chat_matcher = on_message(priority=10, block=False)
 
 @chat_matcher.handle()
-async def handle_chat(matcher: Matcher, event: MessageEvent):
+async def handle_chat(matcher: Matcher, event: MessageEvent, bot: Optional[QQBot] = None):
     # 只处理好友私聊（C2C）：群 @、频道、频道私信等其他事件一律忽略，只打一行限频日志。
     # 这里用 isinstance 而不是靠类型标注过滤：标注不匹配时 NoneBot 会静默跳过，打不出日志。
     if not isinstance(event, C2CMessageCreateEvent):
@@ -201,6 +288,9 @@ async def handle_chat(matcher: Matcher, event: MessageEvent):
             if url:
                 out_msg += _make_image_segment(url)
 
+        if reply.files:
+            await _send_reply_with_files(matcher, event, bot, reply.files, out_msg)
+            return                                  # 真实的 matcher.finish 一定抛 FinishedException，走不到这里；防止重复发送
         await matcher.finish(out_msg)
 
     except FinishedException:

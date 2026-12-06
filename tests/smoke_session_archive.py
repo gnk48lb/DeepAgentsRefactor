@@ -1346,6 +1346,335 @@ def test_c11_session_tools_do_not_see_archived():
         assert "没有找到" in f.invoke({"query": "归档里的秘密"}, config=cfg())
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# D QQ 插件：导出文件的发送流程（假 bot / 假 matcher / 假 event，不连真实 QQ）
+# ══════════════════════════════════════════════════════════════════════════════
+
+ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
+OPENID = "OPENIDAAAA00001234"
+EXPORT_TEXT = "已导出会话 abcd1234「标题」（共 2 轮），正在发送文件。"
+EXPORT_FAILED = "导出文件发送失败，请稍后重试。"
+
+
+def _load_chat_plugin():
+    """不启动 NoneBot：把 on_message / get_driver 换成桩后，按文件路径加载 plugins/chat.py，拿到真实的 handle_chat（同 smoke_multiuser）。"""
+    import importlib.util
+    import nonebot
+
+    class _Driver:
+        def on_startup(self, func):
+            return func
+
+        def on_shutdown(self, func):
+            return func
+
+    class _MatcherFactory:
+        def handle(self):
+            return lambda func: func
+
+    orig = (nonebot.on_message, nonebot.get_driver)
+    nonebot.on_message = lambda *a, **k: _MatcherFactory()
+    nonebot.get_driver = lambda: _Driver()
+    try:
+        spec = importlib.util.spec_from_file_location("chat_plugin_archive_under_test", ROOT / "plugins" / "chat.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        nonebot.on_message, nonebot.get_driver = orig
+    return mod
+
+
+class _PluginEnv:
+    """装好插件模块、假 process_message，并提供假 bot / matcher / event 的工厂。log 是它们共用的调用记录（用来核对先后顺序）。"""
+
+    def __init__(self, files=(), text=EXPORT_TEXT):
+        from nonebot.adapters.qq import Bot as QQBot
+        from nonebot.adapters.qq import exception as qq_exc
+        from nonebot.adapters.qq.event import C2CMessageCreateEvent
+        from nonebot.adapters.qq.message import Message, MessageSegment
+        from nonebot.adapters.qq.models import FriendAuthor
+        from nonebot.drivers import URL, Response
+        from nonebot.exception import FinishedException
+
+        self.QQBot, self.qq_exc, self.Response, self.URL = QQBot, qq_exc, Response, URL
+        self.FinishedException, self.Message, self.MessageSegment = FinishedException, Message, MessageSegment
+        self.C2C, self.FriendAuthor = C2CMessageCreateEvent, FriendAuthor
+        self.mod = _load_chat_plugin()
+        self.log: list = []
+        self.reply = cs.ChatReply(text, [], files=list(files))
+
+    def event(self, openid=OPENID, text="/export"):
+        sub = type("C2CEvt", (self.C2C,), {"get_message": lambda s: self.Message([self.MessageSegment.text(text)])})
+        return sub.model_construct(id="evt-1", author=self.FriendAuthor.model_construct(id=openid, user_openid=openid))
+
+    def matcher(self, event):
+        env = self
+
+        class FakeMatcher:
+            async def send(self, message=None):
+                event._reply_seq += 1                      # 模拟适配器 Bot.send 对 C2C 事件的做法
+                env.log.append(("send", event._reply_seq, message.extract_plain_text() if hasattr(message, "extract_plain_text") else message))
+
+            async def finish(self, message=None):
+                if message is not None:
+                    event._reply_seq += 1
+                env.log.append(("finish", event._reply_seq, message.extract_plain_text() if hasattr(message, "extract_plain_text") else message))
+                raise env.FinishedException()
+
+        return FakeMatcher()
+
+    def bot(self, *, upload_fail_at=None, send_fail_at=None, upload_error=None):
+        env = self
+
+        class FakeBot(self.QQBot):
+            async def _request(self, request):
+                env.log.append(("upload", request))
+                n = sum(1 for e in env.log if e[0] == "upload")
+                if upload_fail_at == n:
+                    raise upload_error or env.qq_exc.ActionFailed(
+                        env.Response(400, content=json.dumps({"code": 40034105, "message": f"拒绝 {OPENID} 的上传"}).encode("utf-8"))
+                    )
+                return {"file_uuid": f"u{n}", "file_info": f"FILE-INFO-{n}", "ttl": 0}
+
+            async def post_c2c_messages(self, **kwargs):
+                env.log.append(("post_c2c", kwargs))
+                n = sum(1 for e in env.log if e[0] == "post_c2c")
+                if send_fail_at == n:
+                    raise env.qq_exc.ActionFailed(env.Response(500, content=json.dumps({"code": 1, "message": "发送失败"}).encode("utf-8")))
+                return {"id": f"m{n}"}
+
+        bot = FakeBot.__new__(FakeBot)
+        bot.adapter = types.SimpleNamespace(get_api_base=lambda: self.URL("https://api.sgroup.qq.com"))
+        bot.secret_token_for_test = "SECRET-TOKEN-XYZ"
+        return bot
+
+    async def run(self, bot=None, event=None, *, positional_bot=False):
+        """跑一次 handle_chat，返回 (event, 是否 finish, 标准输出)。"""
+        event = event or self.event()
+        matcher = self.matcher(event)
+        out = io.StringIO()
+
+        async def fake_process(text, image_url=None, *, identity):
+            return self.reply
+
+        orig = (self.mod.chat_service.process_message, self.mod.chat_service.is_initialized)
+        self.mod.chat_service.process_message = fake_process
+        self.mod.chat_service.is_initialized = lambda: True
+        finished = False
+        try:
+            with contextlib.redirect_stdout(out):
+                try:
+                    if positional_bot:
+                        await self.mod.handle_chat(matcher, event, bot)
+                    else:
+                        await self.mod.handle_chat(matcher, event, bot=bot)
+                except self.FinishedException:
+                    finished = True
+        finally:
+            self.mod.chat_service.process_message, self.mod.chat_service.is_initialized = orig
+        return event, finished, out.getvalue()
+
+
+def _export_files(n=1):
+    return [cs.OutgoingFile(f"会话_abcd1234_标题{i}.md", f"# 记录{i}\n用户：你好 https://example.com/{i}\n".encode("utf-8")) for i in range(1, n + 1)]
+
+
+def test_d1_files_uploaded_then_text_then_media():
+    """reply.files 非空：先上传，再 send 文字（msg_seq 1），再以 msg_type=7 发文件，msg_seq 依次接着往下走；上传请求的字段不变。"""
+    import base64
+    files = _export_files(2)
+    env = _PluginEnv(files)
+    bot = env.bot()
+    event, finished, out = asyncio.run(env.run(bot))
+    kinds = [e[0] for e in env.log]
+    assert finished and kinds == ["upload", "upload", "send", "post_c2c", "post_c2c", "finish"], kinds
+    # 上传请求：POST {api_base}/v2/users/{openid}/files，字段 file_type / file_data / file_name / srv_send_msg
+    for (_, request), f in zip([e for e in env.log if e[0] == "upload"], files):
+        assert request.method == "POST" and str(request.url) == f"https://api.sgroup.qq.com/v2/users/{OPENID}/files", request.url
+        assert request.json == {"file_type": 4, "file_data": base64.b64encode(f.data).decode("ascii"), "file_name": f.filename, "srv_send_msg": False}
+        assert request.timeout and request.timeout > 0
+    # 文字先发，占 msg_seq 1；文件接着发，msg_seq 2、3，都是 msg_type=7
+    assert env.log[2] == ("send", 1, EXPORT_TEXT)
+    posts = [e[1] for e in env.log if e[0] == "post_c2c"]
+    assert [p["msg_seq"] for p in posts] == [2, 3], posts
+    assert all(p["msg_type"] == 7 and p["openid"] == OPENID and p["msg_id"] == "evt-1" for p in posts)
+    assert [p["media"].file_info for p in posts] == ["FILE-INFO-1", "FILE-INFO-2"]
+    assert env.log[-1] == ("finish", 3, None), "收尾的 finish 不带消息（文字已经发过了）"
+    assert event._reply_seq == 3
+    # 日志卫生：完整 openid / 令牌 / base64 / 文件正文都不出现
+    assert OPENID not in out and "SECRET-TOKEN" not in out and base64.b64encode(files[0].data).decode() not in out and "记录1" not in out, out
+
+
+def test_d2_upload_failure_sends_only_failure_notice():
+    """任一上传失败：只发一条失败提示，不发“已导出”的文字，也不发任何文件；日志里 openid 只显示前 8 位。"""
+    files = _export_files(2)
+    for fail_at in (1, 2):
+        env = _PluginEnv(files)
+        bot = env.bot(upload_fail_at=fail_at)
+        event, finished, out = asyncio.run(env.run(bot))
+        sends = [e for e in env.log if e[0] == "send"]
+        assert finished and [(e[1], e[2]) for e in sends] == [(1, EXPORT_FAILED)], env.log
+        assert not any(e[0] == "post_c2c" for e in env.log), "一个都不发"
+        assert EXPORT_TEXT not in str(env.log) and env.log[-1] == ("finish", 1, None)
+        assert OPENID not in out and OPENID[:8] in out and "SECRET-TOKEN" not in out, out
+        assert "code=40034105" in out
+        assert sum(1 for e in env.log if e[0] == "upload") == fail_at, "失败后不再继续上传后面的文件"
+    # 非 ActionFailed 的异常（超时 / 断线）：同样只发失败提示，日志只记类型名
+    env = _PluginEnv(files)
+    bot = env.bot(upload_fail_at=1, upload_error=env.qq_exc.NetworkError("API request failed 带着 " + OPENID))
+    _, finished, out = asyncio.run(env.run(bot))
+    assert finished and [e[2] for e in env.log if e[0] == "send"] == [EXPORT_FAILED]
+    assert "NetworkError" in out and OPENID not in out, out
+    # 响应里没有 file_info：同样算失败
+    env = _PluginEnv(files)
+    bot = env.bot()
+
+    async def no_file_info(request):
+        env.log.append(("upload", request))
+        return {"file_uuid": "u1"}
+
+    bot._request = no_file_info
+    _, finished, out = asyncio.run(env.run(bot))
+    assert finished and [e[2] for e in env.log if e[0] == "send"] == [EXPORT_FAILED] and "RuntimeError" in out
+
+
+def test_d3_send_failure_degrades_per_file():
+    """上传都成功但某个文件发送异常：先已发出文字，再对失败的那个文件发一条失败提示，其余文件照发。"""
+    files = _export_files(2)
+    env = _PluginEnv(files)
+    bot = env.bot(send_fail_at=1)
+    _, finished, out = asyncio.run(env.run(bot))
+    kinds = [(e[0], e[1] if e[0] == "send" else None) for e in env.log]
+    assert finished and [e[0] for e in env.log] == ["upload", "upload", "send", "post_c2c", "send", "post_c2c", "finish"], kinds
+    sends = [(e[1], e[2]) for e in env.log if e[0] == "send"]
+    assert sends == [(1, EXPORT_TEXT), (3, EXPORT_FAILED)], sends       # 失败的那次发送也占了 msg_seq 2，提示文字接着是 3
+    assert [e[1]["msg_seq"] for e in env.log if e[0] == "post_c2c"] == [2, 4]
+    assert OPENID not in out and "发送失败" in out and "code=1" in out, out
+
+
+def test_d4_no_bot_counts_as_upload_failure():
+    """bot 取不到（None）视为全部上传失败：只发失败提示。"""
+    env = _PluginEnv(_export_files(1))
+    _, finished, out = asyncio.run(env.run(None))
+    assert finished and [(e[0], e[2] if e[0] == "send" else None) for e in env.log] == [("send", EXPORT_FAILED), ("finish", None)], env.log
+    assert OPENID not in out
+    env = _PluginEnv(_export_files(1))
+    _, finished, _ = asyncio.run(env.run(env.bot(), positional_bot=True))      # bot 也可以按位置传（NoneBot 依赖注入按参数名 / 类型识别）
+    assert finished and [e[0] for e in env.log][:2] == ["upload", "send"]
+
+
+def test_d5_no_files_path_unchanged():
+    """reply.files 为空：与改动前一致——一次 finish(out_msg)，不碰 bot，不调用任何上传 / 媒体接口。"""
+    env = _PluginEnv([], text="普通回复 https://example.com/x")
+    bot = env.bot()
+    event, finished, _ = asyncio.run(env.run(bot))
+    assert finished and len(env.log) == 1 and env.log[0][0] == "finish", env.log
+    assert env.log[0][2] == "普通回复 （链接已省略）", env.log[0]          # 文字照旧过 _strip_urls
+    assert env.log[0][1] == 1 and event._reply_seq == 1
+    # 不传 bot 也一样（两个旧测试里的 handle_chat(matcher, event) 直调不会坏）
+    env = _PluginEnv([], text="普通回复")
+    _, finished, _ = asyncio.run(env.run(None))
+    assert finished and [e[0] for e in env.log] == ["finish"]
+
+
+def test_d6_adapter_contract():
+    """适配器契约：发文件依赖的内部接口都在，行为没变。升级 nonebot-adapter-qq 时这条会第一个变红。"""
+    import inspect
+    from nonebot.adapters.qq import Adapter
+    from nonebot.adapters.qq import Bot as QQBot
+    from nonebot.adapters.qq.event import C2CMessageCreateEvent
+    from nonebot.adapters.qq.message import Message, MessageSegment
+    from nonebot.adapters.qq.models import FriendAuthor, Media
+    assert inspect.iscoroutinefunction(QQBot._request) and inspect.iscoroutinefunction(QQBot.get_authorization_header)
+    assert callable(Adapter.get_api_base)
+    assert Media(file_info="x").file_info == "x"
+    # post_c2c_messages 的签名里有我们用到的全部关键字参数
+    # （这两个方法被适配器的 API 描述符包着，类上取到的是 API 对象，真正的函数在 .func 里）
+    params = inspect.signature(QQBot.post_c2c_messages.func).parameters
+    assert {"openid", "msg_type", "media", "msg_id", "msg_seq"} <= set(params), params
+    # post_c2c_files 的签名里仍然没有 file_name（这就是我们自己发上传请求的原因）：它哪天有了，可以考虑改用官方接口
+    assert "file_name" not in inspect.signature(QQBot.post_c2c_files.func).parameters
+    # C2C 事件的 _reply_seq 默认 0
+    event = C2CMessageCreateEvent.model_construct(id="evt-1", author=FriendAuthor.model_construct(id=OPENID, user_openid=OPENID))
+    assert event._reply_seq == 0
+    # Bot.send 对 C2C 事件：每次先 +1 再把它作为 msg_seq（实测：打桩 send_to_c2c）
+    sent = []
+
+    class ProbeBot(QQBot):
+        async def send_to_c2c(self, openid, message, msg_id=None, msg_seq=None, event_id=None):
+            sent.append({"openid": openid, "msg_id": msg_id, "msg_seq": msg_seq})
+
+    bot = ProbeBot.__new__(ProbeBot)
+
+    async def go():
+        await bot.send(event, Message([MessageSegment.text("a")]))
+        await bot.send(event, Message([MessageSegment.text("b")]))
+
+    asyncio.run(go())
+    assert [s["msg_seq"] for s in sent] == [1, 2] and event._reply_seq == 2, sent
+    assert all(s["openid"] == OPENID and s["msg_id"] == "evt-1" for s in sent)
+    src = inspect.getsource(QQBot.send)
+    assert src.index("event._reply_seq += 1") < src.index("msg_seq=event._reply_seq"), "源码里仍是先 +1 再用"
+    # 插件自己的 _next_reply_seq 与它同一个计数：接着往下走，缺属性按 0 起算
+    mod = _load_chat_plugin()
+    assert mod._next_reply_seq(event) == 3 and event._reply_seq == 3
+    bare = types.SimpleNamespace()
+    assert mod._next_reply_seq(bare) == 1 and bare._reply_seq == 1
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# E CLI 落盘
+# ══════════════════════════════════════════════════════════════════════════════
+
+def test_e1_cli_save_files_stays_in_outbox():
+    """CLI 的 save_files 把文件写进 OUTBOX_DEBUG_DIR 并打印路径；文件名含 ../ 或盘符也只落在这个目录里。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cli_main_archive_under_test", ROOT / "main.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    tmp = tempfile.mkdtemp(prefix="arch_cli_")
+    old = config.OUTBOX_DEBUG_DIR
+    try:
+        outbox = os.path.join(tmp, "outbox")
+        config.OUTBOX_DEBUG_DIR = outbox
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod.save_files([])
+        assert not os.path.exists(outbox), "没有文件时不创建目录"
+        files = [
+            cs.OutgoingFile("会话_abcd1234_标题.md", "正常内容\n".encode("utf-8")),
+            cs.OutgoingFile("../../escape.md", b"x"),
+            cs.OutgoingFile("..\\..\\escape2.md", b"y"),
+            cs.OutgoingFile("C:\\Windows\\win.md", b"z"),
+            cs.OutgoingFile("..", b"dots"),
+            cs.OutgoingFile("", b"empty"),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod.save_files(files)
+        out = buf.getvalue()
+        assert sorted(os.listdir(tmp)) == ["outbox"], f"没有任何文件逃出 OUTBOX_DEBUG_DIR：{os.listdir(tmp)}"
+        written = sorted(os.listdir(outbox))
+        assert "会话_abcd1234_标题.md" in written and "escape.md" in written and "escape2.md" in written and "win.md" in written, written
+        assert "file" in written and len(written) == 5, written          # ".." 与空名都被清洗成 file（后写的覆盖先写的），其余各自一个文件
+        assert all(os.sep not in n and n not in ("", ".", "..") for n in written), written
+        with open(os.path.join(outbox, "会话_abcd1234_标题.md"), "rb") as fh:
+            assert fh.read() == "正常内容\n".encode("utf-8")
+        assert out.count("[文件已保存]") == 6 and "[文件保存失败]" not in out and outbox in out and "字节" in out, out
+        # _print_reply：有 files 时打印“收到 N 个文件”并落盘；没有时不打印
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod._print_reply(cs.ChatReply("已导出", [], files=[files[0]]))
+        assert "收到 1 个文件" in buf.getvalue() and "[文件已保存]" in buf.getvalue()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod._print_reply(cs.ChatReply("普通", []))
+        assert "收到" not in buf.getvalue() and "[文件已保存]" not in buf.getvalue()
+    finally:
+        config.OUTBOX_DEBUG_DIR = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 SCENARIOS = [
     ("A1 v1 库迁移到 v3（数据保留、幂等）", test_a1_migrate_v1_to_v3),
     ("A2 v2 库迁移到 v3（旧索引不动、与全新库同 schema）", test_a2_migrate_v2_to_v3),
@@ -1379,6 +1708,13 @@ SCENARIOS = [
     ("C10b /switch 输出逐字不变", _run(sc_c10b_switch_output_unchanged)),
     ("C10c /users 输出", _run(sc_c10c_users_listing)),
     ("C11 会话回溯工具看不到已归档会话", test_c11_session_tools_do_not_see_archived),
+    ("D1 插件：先上传、再发文字、再以 msg_type=7 发文件（msg_seq 依次）", test_d1_files_uploaded_then_text_then_media),
+    ("D2 插件：上传失败只发一条失败提示", test_d2_upload_failure_sends_only_failure_notice),
+    ("D3 插件：某个文件发送失败降级", test_d3_send_failure_degrades_per_file),
+    ("D4 插件：取不到 bot 视为上传失败", test_d4_no_bot_counts_as_upload_failure),
+    ("D5 插件：无文件时行为不变", test_d5_no_files_path_unchanged),
+    ("D6 适配器契约（_request / _reply_seq / get_api_base）", test_d6_adapter_contract),
+    ("E1 CLI save_files 只落在 OUTBOX_DEBUG_DIR", test_e1_cli_save_files_stays_in_outbox),
 ]
 
 

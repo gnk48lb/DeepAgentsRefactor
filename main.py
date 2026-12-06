@@ -18,7 +18,25 @@ logging.basicConfig(level=logging.WARNING, format="%(asctime)s - %(levelname)s -
 from app.services import chat_service, scheduler_service
 from app import config
 from app.utils.identity import Identity, cli_member_identity, owner_identity
+from app.utils.files import sanitize_filename
 from app.utils.images import guess_mime_type
+
+
+def save_files(files: list):
+    """把回复里的文件（/export 的 Markdown）落到 OUTBOX_DEBUG_DIR 并打印路径；文件名只取最后一段并清洗，../ 之类逃不出这个目录。"""
+    if not files:
+        return
+    debug_dir = config.OUTBOX_DEBUG_DIR
+    os.makedirs(debug_dir, exist_ok=True)
+    for f in files:
+        try:
+            name = sanitize_filename(os.path.basename(str(f.filename).replace("\\", "/")))
+            save_path = os.path.join(debug_dir, name)
+            with open(save_path, "wb") as fh:
+                fh.write(f.data)
+            print(f"  [文件已保存] {save_path} (大小: {len(f.data)} 字节)")
+        except Exception as e:
+            print(f"  [文件保存失败] {e}")
 
 
 def save_images(images: list):
@@ -96,6 +114,10 @@ def _print_reply(reply) -> None:
     if reply.images:
         print(f"📦 [收到 {len(reply.images)} 张图片]:")
         save_images(reply.images)
+
+    if getattr(reply, "files", None):
+        print(f"📎 [收到 {len(reply.files)} 个文件]:")
+        save_files(reply.files)
 
 
 def _is_stop_like(text: str) -> bool:
