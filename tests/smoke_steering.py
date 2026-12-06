@@ -193,6 +193,7 @@ class _Env:
 _env: Optional[_Env] = None
 _saved_cfg: dict = {}
 _saved_attrs: list = []
+_starts: list = []                 # 每次 cli_logger.log_turn_start 的文本：拿到锁、真正开始处理的消息（静默退出的补充不在里面）
 
 
 def _cfg(**kv):
@@ -220,7 +221,7 @@ def _restore():
     _saved_attrs.clear()
 
 
-async def _install(steps=None, *, handler=None, tools=()) -> SteerModel:
+async def _install(steps=None, *, handler=None, tools=(), subagents=()) -> SteerModel:
     """装配：真实 create_deep_agent（中间件与生产 cloud 主图一致：ToolCallLimit 在前、steering 在后）+ 真实 AsyncSqliteSaver / SessionStore。
     steering 中间件始终挂上：没有 SteerSession 时它必须是空操作（desktop / 开关关闭的场景靠这个证明）。"""
     global _env
@@ -232,6 +233,7 @@ async def _install(steps=None, *, handler=None, tools=()) -> SteerModel:
     agent = create_deep_agent(
         model=model,
         tools=list(tools),
+        subagents=list(subagents),
         middleware=[
             ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"),
             steering.build_steering_middleware(),
@@ -241,6 +243,14 @@ async def _install(steps=None, *, handler=None, tools=()) -> SteerModel:
     cs._agents = {"owner": agent, "member": agent}
     cs._initialized, cs._checkpointer = True, _env.saver
     mem_calls.clear()
+    _starts.clear()
+    real_start = cs.cli_logger.log_turn_start
+
+    def record_start(text, image_url=None):
+        _starts.append(text)
+        return real_start(text, image_url)
+
+    _patch(cs.cli_logger, "log_turn_start", record_start)
     # Modal 钩子换成空操作（cloud 下 /stop、/reset、失败的轮、/block 都会碰到它们）
     _patch(modal_sandbox, "interrupt_session_nowait", lambda *a, **k: None)
     _patch(modal_sandbox, "reset_session", lambda *a, **k: None)
@@ -495,6 +505,7 @@ async def test_t5a_stop_race():
     assert "已中止" in stop.text, stop.text
     assert ra is None and rb is None, (ra, rb)
     assert model.idx == 1, f"/stop 之后不应再有新一轮: {model.idx}"
+    assert _starts == ["问题A", "/stop"], f"B 拿到锁时必须已经看到丢弃标记并静默退出，而不是接管: {_starts}"
     assert _abandoned(sid) == [("user_stop", b_seq)], _abandoned(sid)
     assert [e.payload["reason"] for e in _events(sid, "turn_failed")] == ["user_stop"]
     assert not _events(sid, "assistant_message")
@@ -519,6 +530,7 @@ async def test_t5b_reset_while_busy():
     assert "已先中止" in reset.text and "已清空" in reset.text, reset.text
     assert ra is None and rb is None, (ra, rb)
     assert model.idx == 1, model.idx
+    assert _starts == ["问题A", "/reset"], f"B 必须静默退出而不是接管: {_starts}"
     assert ("user_stop", b_seq) in _abandoned(sid), _abandoned(sid)
     st = await cs._agents["owner"].aget_state({"configurable": {"thread_id": sid}})
     assert not st.values.get("messages"), st.values
@@ -546,6 +558,7 @@ async def test_t5c_block_while_busy():
     assert "已封禁" in blocked.text and "中止" in blocked.text, blocked.text
     assert ra is None and rb is None, (ra, rb)
     assert model.idx == 1, model.idx
+    assert _starts == ["问题A", f"/block {U1.user_id}"], f"B 必须静默退出，而不是走到封禁回复: {_starts}"
     assert ("user_stop", b_seq) in _abandoned(sid), _abandoned(sid)
     _assert_clean(sid, U1.user_id)
     r = await _wait(cs.process_message("我还能说话吗", identity=U1), 15)
@@ -572,6 +585,7 @@ async def test_t5d_stop_before_wake():
 
     assert "已中止" in stop.text and ra is None and rb is None, (stop.text, ra, rb)
     assert model.idx == 0, f"主模型一次都不应被调用: {model.idx}"
+    assert _starts == ["看这个", "/stop"], f"B 必须静默退出而不是接管: {_starts}"
     assert ("user_stop", b_seq) in _abandoned(sid), _abandoned(sid)
     _assert_clean(sid)
 
@@ -879,6 +893,35 @@ async def test_t11_no_budget_no_rerun():
     _assert_clean(sid)
 
 
+async def test_t12_subagent_boundary():
+    """T12 补充在子专家（task）执行期间到达：子专家自己的模型看不到它（中间件只挂在主管上），主管在 task 返回后的下一次调模型前并入。"""
+    _cloud()
+    gate = Gate()
+    sub = SteerModel(steps=[_call("slow_tool"), "子专家完成"])
+    spec = {"name": "Helper", "description": "帮手", "system_prompt": "你是 Helper", "model": sub, "tools": [_slow_tool(gate)]}
+    task_call = AIMessage(content="", tool_calls=[
+        {"name": "task", "args": {"subagent_type": "Helper", "description": "去办事"}, "id": "t1"}])
+    model = await _install([task_call, "最终回复"], subagents=[spec])
+    sid = _sid()
+    ta = _start("问题A")
+    await _wait(gate.started.wait(), 10)
+    tb = _start("补充B")
+    await _until(lambda: len(_user_events(sid)) == 2, what="B 入队")
+    gate.release.set()
+    ra, rb = await _wait(asyncio.gather(ta, tb))
+
+    assert ra is not None and ra.text == "最终回复" and rb is None, (ra, rb)
+    assert sub.idx == 2, sub.idx
+    assert not any("<user_followup>" in t or "补充B" in t for c in sub.calls for t in _texts(c)), "子专家的输入里不得出现补充"
+    assert model.idx == 2, model.idx
+    second = model.calls[1]
+    last_tool = max(i for i, m in enumerate(second) if isinstance(m, ToolMessage))
+    after = second[last_tool + 1:]
+    assert len(after) == 1 and isinstance(after[0], HumanMessage) and "<user_followup>" in after[0].content, _texts(after)
+    assert after[0].content.rstrip().endswith("补充B")
+    _assert_clean(sid)
+
+
 SCENARIOS = [
     ("T0 配置项", test_t0_config),
     ("T1 步骤边界并入", test_t1_step_boundary),
@@ -899,6 +942,7 @@ SCENARIOS = [
     ("T8 中间件与 pull_pending", test_t8_unit),
     ("T10 两个用户互不串", test_t10_two_users),
     ("T11 时间不够不补跑", test_t11_no_budget_no_rerun),
+    ("T12 子专家执行期间到达的补充", test_t12_subagent_boundary),
 ]
 
 

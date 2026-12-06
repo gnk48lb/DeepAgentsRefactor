@@ -98,7 +98,7 @@ L0 Config & Utils    (app/config.py, app/utils/*)
 - checkpoint 的 `thread_id` 仍是会话 id（uuid），归属校验放在会话层。
 
 **并发**
-- 每个用户一把锁：同一用户的消息串行（处理中再发会收到“上一条消息还在处理中”的忙提示），不同用户互不阻塞。
+- 每个用户一把锁：同一用户的消息串行（处理中再发会收到“上一条消息还在处理中”的忙提示），不同用户互不阻塞。cloud 形态下（且 `STEERING_ENABLED` 打开）普通消息不再一律收到忙提示，而是并入正在跑的那一轮，最终只回一条（见 2.14）；斜杠命令（除 `/stop`）与定时任务占锁时仍是忙提示。
 - member 有全局并发上限 `MAX_CONCURRENT_MEMBER_TURNS`（默认 3，至少为 1）：超过的 member 排队等名额；owner 不占用名额。
 - 没有每用户次数或额度限制，只保留资源护栏：按用户串行、member 并发上限、既有的超时（`AGENT_TURN_TIMEOUT_SECONDS`）与步骤预算。
 
@@ -246,6 +246,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - 不回滚：已经点过的击、已写入的文件、已跑完的命令都不回滚，`/stop` 的回复里会明说。
 - 被中止的那条请求返回 `None`：`plugins/chat.py` 对 `None` 直接 return，所以原消息不会再多发一条回复，`/stop` 自己的回复才是确认；CLI 也不会打印“(空)”。
 - 日志与游标：事件日志追加 `turn_failed{reason:"user_stop"}`，其余未处理事件写 `turn_abandoned`，处理游标照常推进，锁释放，下一条消息正常处理。悬空的 `task` 调用由 deepagents 默认的 `PatchToolCallsMiddleware` 在下一轮开头补一条 “…was cancelled…” 的 ToolMessage（由 O2 钉死）。
+- 等待中的补充（cloud 且开了运行中插话，见 2.14）：`/stop`、忙时 `/reset`、`/block` 与关闭服务都经 `_stop_current_turn`，它会在 cancel 之前先丢弃这一轮还没并入、正站在锁外等的补充：每条写一个 `turn_abandoned{reason:"user_stop", event_seq}` 并推进游标，它们拿到锁后静默退出，不会在中止之后又开一轮。
 - 不清理：`/stop` 不清 checkpoint（嵌套 checkpoint 留给下一次正常结束时的清理，与超时路径一致），不写 `assistant_message`，不触发记忆提取，不调用 `adelete_thread`。
 - 等待时限：`AGENT_STOP_WAIT_SECONDS`（默认 15 秒）内被取消的那一轮没有收尾，回复“任务还在收尾”，可再发一次 `/stop`。
 - 关闭服务（`shutdown_service`）开头也会先做一次尽力的中止（所有用户还在跑的轮并发中止），避免关闭 MCP / 浏览器时还有一轮在操作桌面或跑宿主机命令。`/block` 也会顺手中止被封用户正在跑的轮。
@@ -327,6 +328,7 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 | `/reset` | owner：重置本机 Docker 沙箱并删该会话的 inbox 目录；member：只终止当前会话的云端沙箱 | 所有人：只终止当前会话的云端沙箱 |
 | `/stop` | owner：终止宿主机命令与 Docker 沙箱里的进程；member：只中断自己会话的云端命令 | 所有人：只中断自己会话的云端命令 |
 | 失败 / 超时的回合 | 只有 member 会中断自己会话的云端命令 | 所有人都会中断 |
+| 运行中插话（2.14） | 不生效：处理中再发一条仍回忙提示 | 生效（`STEERING_ENABLED` 默认打开）：普通消息并入在途的一轮，最终只回一条 |
 | `/whoami` 的 CodeAgent 后端 | owner：本机 Docker；member：云端沙箱（Modal）或未启用 | 所有人：云端沙箱（Modal）或未启用；多一行“部署形态：cloud” |
 | MCP 与浏览器 | 启动时初始化 `desktop`、`markitdown` 两个 MCP；owner 的 BrowserAgent 用本机浏览器 | 不初始化任何 MCP，不启动浏览器 |
 | 启动日志 | “owner 图专家”与“member 图专家”两行；“member 云端 CodeAgent：…” | “部署形态: cloud”一行，加一行“cloud 主图专家（owner 与 member 共用）”；“云端 CodeAgent（owner 与 member 共用）：…” |
@@ -339,6 +341,41 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 **从 desktop 迁到 cloud 要知道的**：`sessions.db` 里 Windows 时代留下的文件事件路径是 `/workspace/inbox/...`，cloud 下会被判为失效（清单块会请用户重新发送），这是预期行为；Modal 令牌没配齐时，cloud 里没有 CodeAgent，所有人的文件附件都会收到“当前未启用云端代码环境……”。对应的离线测试是 `tests/smoke_cloud_mode.py`（配置、编排、提示词、Modal 门控）与 `tests/smoke_cloud_service.py`（服务层），见第 8 节。
 
 **迁到 cloud 时的数据步骤**：把 Windows 上的 Milvus Lite 目录整个复制到云主机后，`av_works` 已经有数据，启动时的 `init_av_graph_rag` 只在 `av_works` 为空时才建图（非空只补约束），所以云主机上的 Neo4j 是空的，MediaAgent 的图谱查询会全空却不报错。用 `uv run python scripts/rebuild_av_graph.py [--file PATH] [--batch-size N]` 按 `data/graphrag/work.jsonl` 重建：只写 Neo4j（约束、`MERGE`、权重的 `SET`），不碰 Milvus、不调嵌入模型、不读写 BM25 文件；没有清库选项，重复运行结果不变。迁完用 `uv run python scripts/verify_cloud_data.py` 一次校验：文件齐不齐、Milvus Lite / Neo4j / MySQL 的数量（与 `deploy/cloud/expected_counts.json` 里 2026-11-26 Windows 本机快照比较，`--no-compare` 可以不比）、MySQL 账号是不是只读、知识库元数据里的 Windows 反斜杠路径在 Linux 上能不能解析到真实文件；对三个库都只读，有 FAIL 时退出码为 1，`--skip-milvus`、`--skip-neo4j`、`--skip-mysql` 可以跳过某一项。Milvus Lite 目录同一时刻只允许一个进程打开，校验前先 `sudo systemctl stop gnk48-bot` 并确认没有在跑 `main.py`。对应的离线测试是 `tests/smoke_cloud_data.py`，见第 8 节。完整的云主机部署资产（只有 Neo4j 与 MySQL 的 compose、systemd 单元、更新 / 回退 / 备份脚本）与逐步操作见 [deploy/cloud/README.md](deploy/cloud/README.md)；在云主机上的操作以这份运行手册为准。Windows 生成的 Milvus Lite，每个集合的 `manifest.json` 里数据文件清单用的是反斜杠路径，复制到 Linux 后必须先运行 `uv run python scripts/fix_lite_paths.py` 修复（先不带参数预演，确认无误后加 `--backup-dir` 与 `--write`；修好之前不能有任何进程打开这个 Lite，没修就打开会读出 0 条，还会把分区目录下的数据文件当成孤儿文件清走）。`get_client` 在非 Windows 上遇到还没修的 manifest 会直接拒绝并给出提示，`verify_cloud_data.py` 也会先检查、不去打开它。
+
+### 2.14 运行中插话（steering）
+原来的行为（desktop，以及 `STEERING_ENABLED=false`）：同一用户的锁被一轮普通对话占着时，新消息立刻收到“上一条消息还在处理中……”。cloud 下用户常常在机器人还没回复时又补一句（“再加一个条件”“算了，改成明天的”），所以 cloud 默认让补充**并入正在跑的那一轮**，最终只回 **1 条**，内容基于原请求加补充；尽量不出现“先回 A（无视 B），再单独回 B”。补充到得太晚、来不及并入时，退化为排队：A 回完后，补充自己再跑一轮。
+
+**语义**：等同 Claude Code 默认的“排队”：在当前步骤边界并入，轮次结束前才到的按顺序继续处理。不做会打断在途工作的 send now；硬打断仍然只靠 `/stop`。
+
+| Claude Code | 本项目 |
+| --- | --- |
+| 排队的消息在当前步骤边界并入 | `SteeringMiddleware`：工具 / 子专家执行期间到达的补充，在主管下一次调模型前并入，不打断在跑的工具 |
+| 轮次结束前才到的消息按顺序继续处理 | 发前复查（撤掉草稿、带补充补跑）；补跑吃不下的、或前一轮失败 / 到得太晚的，补充自己拿锁接管，开新一轮 |
+| send now（打断在途工作） | 不做 |
+| 硬打断（Esc） | `/stop`：同时丢弃还在等待的补充 |
+
+**范围**：仅当 `config.STEERING_ENABLED` 且 `config.is_cloud_mode()` 时生效，两者都在每次调用时现读，不缓存。desktop 的行为、构建物与既有测试不变。不改 `sessions.db` schema，不新增事件类型（沿用 `events` 表与 `mark_processed(up_to_seq=…)`）。定时任务（`run_scheduled_turn`）不碰：定时任务占锁时仍回“正在执行你的定时任务……”；斜杠命令（除 `/stop`）忙时仍回原忙提示，忙时 `/reset` 的原流程保留。
+
+**三个机制**
+1. **步骤边界并入**：cloud 主图的 middleware 末尾多一个 `SteeringMiddleware`（`app/runtime/steering.py`，L1；`ToolCallLimitMiddleware` 仍是第一项），只实现异步的 `abefore_model`。并入的消息一律是 `HumanMessage(name="user")`，外面包一层 `<user_followup>`，说明“这是用户在你处理上一条消息的过程中又发来的补充，此前还没有任何回复发给用户……最终只给出一条完整的回复”；绝不用 `SystemMessage`（历史里出现 `SystemMessage` 会让 Gemini 的前缀缓存失效）。会话存储与“文件清单注入”由 `chat_service` 在 `wake` 开始时通过 `steering.begin(...)` 注入（runtime 与 infra 同层，不能互相 import）。
+2. **发前复查**：`agent.ainvoke` 返回后、生成最终回复前再查一次（覆盖纯聊天，以及补充恰好到在“正在写最终回复”的那次模型调用期间）。有补充就用 `RemoveMessage` 撤掉没发出去的草稿，带补充在同一 thread 上补跑，最多 `STEERING_MAX_FOLLOWUPS` 次。补跑与首跑共用 `AGENT_TURN_TIMEOUT_SECONDS`：剩余不足 10 秒就不补跑，没吃到的补充留给它自己接管。
+3. **等锁静默退出**：补充的 handler 把消息写进事件日志后站在用户锁外等（不占 member 并发信号量）。拿到锁后：`processed_seq` 已经 ≥ 自己的 seq，说明被前一轮并入（或被 `/stop`、`/reset`、`/block` 丢弃），返回 `None`（`plugins/chat.py` 对 `None` 直接 return，不多发一条）；否则自己接管，开新一轮并用自己的被动回复。**全程不用 QQ 主动推送。**
+
+**游标与不丢消息**：steering 开启时，`wake` 只把游标推进到“已送入模型的最大 seq”（`mark_processed(up_to_seq=…)`），而不是推进到最大 seq，否则会把到得太晚、还没并入的补充一并标成已处理而吞掉；拉取补充时先做完所有 `await` 再推进游标，所以补充在被取消 / 超时时仍是未消费状态。A 失败 / 超时 / 被取消时，没被并入的补充留在待处理状态，由它拿锁后接管；已并入的补充不会被重跑。连发 B、C、D：A 全吃掉 → 三条拿锁后依次静默退出；A 撞补跑上限只吃到 B → C 拿锁接管，C 的第一次模型调用前把 D 一并并入，D 拿锁后静默退出。
+
+**与 `/stop` 的配合**：`_stop_current_turn`（`/stop`、忙时 `/reset`、`/block`、关闭服务共用）在 `handle.task.cancel()` 之前、同步地（中间没有 `await`）丢弃这一轮还没并入的补充，给每条写 `turn_abandoned{reason:"user_stop", event_seq}` 并推进游标。必须在 cancel 之前：被取消的那一轮释放锁时，等锁的补充会比 `/stop` 之后的代码先醒，标记若放在中止完成之后，补充拿到锁时看不到它，会在 `/stop` 之后又开一轮（`tests/smoke_steering.py` 的 T5 钉死了这一点，并做过把调用挪到中止完成之后就变红的变异自检）。`wake` 还没开始（例如这一轮还在做图片翻译）时，句柄上还没有 steering 状态，这时 pending 里的事件都是排队的补充，同样会被丢弃（T5d）。
+
+**其它**：每用户在等的补充条数上限 `STEERING_MAX_QUEUED`，超过回原忙提示（含“已运行 n 秒”）。并入的每条补充各自带上它前面上传、尚未注入的 `<uploaded_files>` 清单块。一轮里并入的补充原话（不含带图的）与首条原话一起交给记忆提取，只提取一次。
+
+**配置**（`.env.example` 里默认注释掉；写错的数值回落到默认值或夹紧）
+
+| 配置项 | 默认 | 含义 |
+| --- | --- | --- |
+| `STEERING_ENABLED` | `true` | 总开关；只有 `DEPLOY_MODE=cloud` 时才生效 |
+| `STEERING_MAX_FOLLOWUPS` | 3（0–10） | 发前复查最多补跑几次；0 = 只做步骤边界并入 |
+| `STEERING_MAX_QUEUED` | 5（1–50） | 同一用户同时在等的补充条数上限，超过回原忙提示 |
+
+对应的离线测试是 `tests/smoke_steering.py`（T0–T8、T10–T12）与 `tests/smoke_cloud_mode.py` 的 C10（构建物），见第 8 节。
 
 ---
 
@@ -362,6 +399,7 @@ DeepAgentsRefactor/
 │   ├── runtime/              # L1: 运行时公共辅助
 │   │   ├── outbox.py         # 多模态消息发件箱旁路
 │   │   ├── hitl.py           # 人工授权 (HITL) 辅助与中断恢复
+│   │   ├── steering.py       # 运行中插话（cloud）：SteerSession、pull_pending、SteeringMiddleware（步骤边界并入补充）
 │   │   └── cli_logger.py     # 终端 ANSI 彩色日志与角色识别审计
 │   ├── infra/                # L1: 基础设施与外设服务
 │   │   ├── models.py         # LLM / VLM / 向量模型 / 重排器惰性单例
@@ -470,6 +508,7 @@ DeepAgentsRefactor/
 │   ├── smoke_chat_service.py # chat_service 服务层离线冒烟测试
 │   ├── smoke_cloud_mode.py   # DEPLOY_MODE=cloud 离线冒烟测试：配置解析、desktop 回归、云端 KnowledgeAgent 与读网页工具、知识库路径归一、云端提示词、云端构建与启动期断言、Modal 门控、browser_use 惰性导入
 │   ├── smoke_cloud_service.py# DEPLOY_MODE=cloud 服务层离线冒烟测试：文件落地与回执、/reset /whoami /stop、失败回合、启动与关闭，以及 desktop 回归（自成一体，不 import 其他 smoke 模块）
+│   ├── smoke_steering.py     # cloud 下运行中插话（steering）离线冒烟测试：步骤边界并入、发前复查、补跑上限、失败不吞补充、/stop 竞态、忙提示回归、文件清单、多用户（自成一体，不 import 其他 smoke 模块）
 │   ├── smoke_cloud_assets.py # 云主机部署资产离线冒烟测试：compose、环境模板、systemd 单元、脚本静态检查与行为（假 sudo / systemctl）、运行手册、泄密扫描（自成一体）
 │   ├── smoke_cloud_data.py   # 云端数据工具离线冒烟测试：图谱重建只写 Neo4j、数据校验脚本的流程与只读保证（假 driver / 假连接 / 假 Milvus 客户端，自成一体）
 │   ├── smoke_file_agent.py   # FileAgent 离线冒烟测试
@@ -516,6 +555,7 @@ uv sync
 - `SESSIONS_DB_PATH` / `CHECKPOINT_DB_PATH` / `CHECKPOINT_PRUNE_NESTED`（可选）：会话库、checkpoint 库路径与嵌套 checkpoint 清理开关，默认 `storage/sessions.db`、`storage/checkpoints.db`、开启，见 2.11。
 - `OWNER_USER_IDS`（多用户）：逗号分隔的平台 openid，命中的 QQ 用户与本地 CLI 是 owner（管理员），其余是 member。先用主号私聊机器人发 `/whoami` 取得平台 ID，再写进来并重启；openid 与机器人 AppID 绑定，见 2.4。
 - `MAX_CONCURRENT_MEMBER_TURNS`（可选，默认 3）：member 同时处理的轮数上限，owner 不占用；`MEMBER_WELCOME_TEXT`（可选）：新 member 的第一条回复前附带一次的欢迎语。
+- `STEERING_ENABLED`（可选，默认 `true`，仅 cloud 生效）、`STEERING_MAX_FOLLOWUPS`（默认 3）、`STEERING_MAX_QUEUED`（默认 5）：cloud 下的运行中插话，见 2.14。
 - `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Taipei`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
 - `QQ_FILE_*` / `QQ_INBOX_TTL_DAYS`（可选）：QQ 文件接收的总开关、member 开关、单文件大小、下载期限、数量与并发限制、inbox 保留天数、清单长度与文件名显示方式，全部有默认值，见 2.4「QQ 文件接收」与 `.env.example`。
 - `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`（可选）：Modal 云端沙箱令牌（member 的 CodeAgent 用）。**不配置则 member 没有代码能力，行为与阶段 1 一致**；令牌只放在 `.env` 里，绝不会传进沙箱。另有一组 `MODAL_*` 旁路可调项（总开关 `MODAL_DISABLED`、镜像名、CPU / 内存、空闲超时、每用户 / 全局沙箱上限、是否断网、中止方式 `MODAL_INTERRUPT_MODE`、审计日志路径……），默认值与说明见 `.env.example` 与 2.4；费用上限要在 Modal 控制台设。
@@ -710,7 +750,7 @@ uv run python tests/live_modal.py --live
 uv run python tests/run_smoke.py
 ```
 
-测试包含以下 25 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
+测试包含以下 26 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
 3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
@@ -736,7 +776,7 @@ uv run python tests/run_smoke.py
 
 20. `tests/smoke_scheduled_agent.py`：无人值守 agent 定时任务（`chat_service.run_scheduled_turn`）离线冒烟测试（7 个场景，假 agent / 假 checkpointer）：成功路径（输入块、config、请求上下文 `is_scheduled` 且 `require_owner` 拒绝、临时线程用完即删）、失败分类（unavailable / empty / hitl / timeout / error / busy / stopped）、不访问 `SessionStore` 且不查记忆 / 镜像日志 / `_finalize_round` / 提取记忆 / 清理嵌套 checkpoint、`_agent_for` 永远不返回 scheduled 图、`/stop` 短路（不碰任何终止原语）与忙提示、member 信号量（先锁后信号量）与取消。
 
-21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（9 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入。
+21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（10 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入、C10 运行中插话的中间件装配（cloud 主图的 middleware 恰为 `[ToolCallLimitMiddleware, SteeringMiddleware]`；cloud 下 `STEERING_ENABLED=False`、desktop 的 owner / member 图、两种形态的 scheduled 图都不含 `SteeringMiddleware`）。
 
 22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（没有模块级 `is_cloud_mode()` 调用或缓存，cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器）。
 
@@ -745,6 +785,8 @@ uv run python tests/run_smoke.py
 24. `tests/smoke_cloud_assets.py`：云主机部署资产（`deploy/cloud/` 与 `.gitattributes`）的离线冒烟测试（8 个场景，不需要 Docker，也不连任何服务器）：A1 compose（只有 neo4j 与 mysql、端口只绑 `127.0.0.1`、没有特权与 `docker.sock`、必填项用 `${VAR:?}`、数据卷都在 `GNK48_DATA_DIR` 下），A2 `.env.example` 的键集合，A3 systemd 单元的逐条指令，A4 五个 shell 脚本的静态检查（首行、`set -euo pipefail`、LF、`bash -n`、禁用命令、`sudo` 与 `rm` 的写法），A5 git 属性（三条 `eol=lf` 规则、`.env` 被忽略、脚本在 git 里是 `100755`），A6 脚本行为（假的 `sudo` / `systemctl` / `uv` / `journalctl` 加临时的 origin 与部署克隆，真的跑 `update.sh`、`rollback.sh`、`backup.sh`、`wait_for_db.sh`；仅 Linux 与 macOS，Windows 上 SKIP 并打印原因，GitHub Actions 的 Ubuntu 上会真的执行），A7 运行手册（0 到 12 节、必须提到的内容、引用的路径真实存在），A8 泄密与文件集（没有密钥形态的内容与公网 IP，`deploy/cloud/` 下的文件集合恰好是约定的）。
 
 25. `tests/smoke_lite_paths.py`：Milvus Lite 跨系统路径修复（`app/infra/lite_manifest.py`、`scripts/fix_lite_paths.py`、`get_client` 守卫）的离线冒烟测试（5 个场景，在临时目录里造贴近真实的 Lite 目录，不连任何服务）：L1 扫描与判断（全斜杠与不存在的目录判为空，带盘符或空格的反斜杠字符串归为「其它」，坏 JSON 记为问题而不抛异常，多分区各用自己的基准目录，原文里把反斜杠写成 `\u005c` 这类认不出来的写法时拒绝而不是漏改），L2 修复（预演不改任何文件，`--write` 缺 `--backup-dir` 退出码 2，写入后备份逐字节相同、CRLF 与缩进与权限位保持、`.prev` 与数据文件不动，再跑一次是「没有需要转换的」，一个集合有问题就整批不写也不建备份目录，备份目标已存在或备份目录在 Lite 里面就拒绝，中文文件名两种写法都转换正确），L3 守卫（非 Windows 上没修的 Lite 抛 `LiteManifestError`、不构造客户端、单例保持 `None`，修好后放行，Windows、远程地址、目录不存在都不扫描），L4 静态（两个新文件里没有破坏性关键字，`lite_manifest.py` 只 import 标准库，`--help` 正常且不 import 重依赖），L5 真 Lite 端到端（真 `MilvusClient` 建库插入，改成反斜杠写法，守卫拒绝、修复、再打开条数一致；只在 Linux / macOS 上跑，Windows 上 SKIP 并打印原因）。
+
+26. `tests/smoke_steering.py`：cloud 下运行中插话（steering）的离线冒烟测试（20 个场景，自成一体：夹具照抄自 `smoke_chat_service.py`，不 import 其他 smoke 模块；真实 `create_deep_agent` + 能控制时序的假模型 + `AsyncSqliteSaver` / `SessionStore`，用闸门让一次模型 / 工具调用停在中间，不靠 sleep 对时序）：T0 配置项的默认值与夹紧、T1 步骤边界并入（`ToolMessage` 之后依次是带 `<user_followup>` 外壳的 B、C，只回 1 条，记忆只提取一次且含三条原话）、T2 发前复查（撤掉草稿、回复是补跑的文字）、T3 补跑上限（总共 2 条回复、不丢不死循环）、T4 前一轮超时不吞补充、T5a–d `/stop` / 忙时 `/reset` / `/block` / wake 之前的 `/stop` 之后不会又开一轮（变异自检：把丢弃补充的调用挪到中止完成之后，四个场景都变红）、T6a–f 回归（desktop、开关关闭、定时任务占锁、忙时斜杠命令、没有句柄的锁、`STEERING_MAX_QUEUED` 时的忙提示逐字不变）、T7 并入的补充带 `<uploaded_files>`、T8 中间件与 `pull_pending` 的单元行为（没有 `SteerSession` 时不碰 store、游标只进不退、`enrich` 抛异常退回原消息、被取消时不吞补充）、T10 两个用户互不串、T11 时间不够不补跑、T12 补充在子专家执行期间到达（子专家自己的模型看不到它，主管在 `task` 返回后并入）。构建物（T9）在 `smoke_cloud_mode.py` 的 C10。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 
@@ -800,3 +842,8 @@ uv run python tests/run_smoke.py
 44. **一次性任务错过 / 被中断只通知一次，重复任务静默跳过**: 机器人离线超过错过窗口（默认 15 分钟）后，一次性任务不补跑；重复任务只记一条 `missed` 的 run，用户不会收到通知。
 45. **系统时区要与 `DEFAULT_TIMEZONE` 对齐**: 调度计算只用 epoch 加任务自己的时区名，但 `get_current_time` 之外的一些展示（会话回溯工具的事件时间、文件清单的上传时间）用系统本地时区；VPS 上用 `timedatectl set-timezone` 或 `TZ` 环境变量对齐，否则这些时间会和用户理解的“本地时间”差几个小时。
 46. **定时任务的范围**: 只做 QQ 私聊的纯文本主动推送；不做群聊 / 频道、图片 / 文件推送、稍后提醒 / 贪睡、Web 管理界面、多机部署；“明天下午三点”之类的自然语言时间由主管模型换算成三选一的时间参数，代码里不解析。agent 模式在无人值守时只有资料库 / 媒体 / 地图三类能力，遇到需要授权的操作一律放弃。
+47. **运行中插话只在步骤边界生效**: 补充在主管下一次调模型前并入；子专家（`task`）跑到一半、或某个工具还没返回时，补充要等它返回才会被看到，不会打断在跑的工作。要打断用 `/stop`（它同时丢弃还在等待的补充）。
+48. **补充到得太晚会变成第二条回复**: 补充恰好在最终回复已经生成之后、或补跑次数 / 剩余时间用完之后才到，来不及并入，用户会先收到 A 的回复，再收到补充自己那一轮的回复。
+49. **补跑本身失败则整轮失败，已并入的补充不重跑**: 补跑超时 / 出错时，这一轮按失败处理（用户收到失败文案，事件日志里是 `turn_failed`），其中已经并入的补充不会再被重跑，需要用户重新发送；没被并入的补充仍由它自己接管。
+50. **补充没有单独的确认回复**: 并入的补充不会收到“已收到”之类的回复，用户只会看到最终的那一条；被 `/stop` 丢弃的补充同样没有回复（`/stop` 自己的回复是确认）。
+51. **`ToolCallLimitMiddleware` 的运行计数每次补跑重新开始**: 发前复查的每次补跑都是一次新的 `ainvoke`，`task` 工具的 12 次上限按每次运行重新计数；整轮仍受 `AGENT_TURN_TIMEOUT_SECONDS` 与 `STEERING_MAX_FOLLOWUPS` 约束。

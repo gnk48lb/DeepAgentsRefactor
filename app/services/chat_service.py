@@ -13,6 +13,10 @@ process_message 只负责“写入入站事件 + wake(session_id)”，wake 不�
 - member 的云端 CodeAgent（Modal 沙箱，按 (用户, 会话) 一个）的生命周期钩子都经 modal_sandbox 的模块属性调用：
   /reset 终止当前会话的沙箱，/stop 与失败的回合只中断它自己会话里的命令，/block 回收该用户的全部沙箱，关闭服务时全部终止。
   这些钩子都是尽力而为（失败只打印一行警告，不改变命令或回合的结果），desktop 下 owner 路径上没有任何 Modal 调用。
+- 运行中插话（steering，仅 cloud 且 config.STEERING_ENABLED，两个条件每次调用时现读）：同一用户的锁被一轮普通对话占着时，
+  普通消息不回忙提示，而是写进事件日志后站在锁外等（_queue_followup）；在途那一轮在步骤边界（app/runtime/steering.py 的中间件）
+  或发前复查（_recheck_followups）把它并入后，它拿到锁时发现 processed_seq 已经覆盖自己，返回 None；没被并入的自己接管。
+  wake 在这种模式下只把游标推进到“已送入模型的最大 seq”；_stop_current_turn 在 cancel 之前丢弃还没并入的补充。详见 README 2.14。
 - cloud 形态（DEPLOY_MODE=cloud，config.is_cloud_mode() 在每次调用时现读，不缓存）：owner 与 member 走同一条云端沙箱路径，
   上面“owner 路径上没有任何 Modal 调用”只对 desktop 成立。cloud 下 owner 的 /reset、/stop、失败回合与文件接收都和 member 一样走 Modal
   （沙箱键是 ('owner', session_id)），不碰本机 Docker 沙箱、宿主机命令与浏览器，也没有宿主机 inbox。
