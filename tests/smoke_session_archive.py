@@ -1675,6 +1675,110 @@ def test_e1_cli_save_files_stays_in_outbox():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _load_manage_sessions():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("manage_sessions_archive_under_test", ROOT / "scripts" / "manage_sessions.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _capture(fn, *args, **kwargs):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fn(*args, **kwargs)
+    return rc, buf.getvalue()
+
+
+def test_e2_manage_sessions_script():
+    """运维脚本：list 不会为“只有归档会话”的用户新建会话；[已归档] 标记 / 总数行 / --archived；show；unarchive；delete 对已归档会话同样可用。"""
+    mod = _load_manage_sessions()
+    with _Env() as env:
+        s = env.store
+        old_ckpt = config.CHECKPOINT_DB_PATH
+        config.CHECKPOINT_DB_PATH = os.path.join(env.dir, "ckpt.db")           # delete 会去这里删 checkpoint 线程：不能碰真实的 storage/
+        try:
+            for uid in (OWNER, A_USER, B_USER):
+                s.touch_user(uid)                                                   # --user 靠 users 表解析
+            o_live = _mk(s, OWNER, "owner活着", "o话题", ts=300.0)
+            o_arch = _mk(s, OWNER, "owner归档", "o旧话题", ts=100.0)
+            a_arch = _mk(s, A_USER, "A只剩归档", "a话题", ts=200.0)
+            b_live = _mk(s, B_USER, "B活着", "b话题", ts=250.0)
+            b_arch = _mk(s, B_USER, "B归档", "b旧话题", ts=150.0)
+            s.set_active_session(o_live.id, user_id=OWNER)
+            s.set_active_session(b_live.id, user_id=B_USER)
+            s.set_active_session(a_arch.id, user_id=A_USER)
+            for info in (o_arch, a_arch, b_arch):
+                assert s.archive_session(info.id, user_id=info.user_id)
+            n_sessions = s.count_sessions()
+            meta_before = sorted(tuple(r) for r in s._conn.execute("SELECT key, value FROM meta").fetchall())
+            assert n_sessions == 5 and s.count_sessions(user_id=A_USER) == 1
+
+            # list（默认含已归档）：[已归档] 标记 + 归档时间；“共 N 个（含 M 个已归档）”；[活动] 只标未归档的有效指针
+            rc, out = _capture(mod.list_sessions, s, 50)
+            assert rc == 0 and "共 5 个（含 3 个已归档）" in out, out
+            lines = out.splitlines()
+            head = {sid: ln for ln in lines for sid in (o_live.id, o_arch.id, a_arch.id, b_live.id, b_arch.id) if ln.startswith(sid)}
+            assert set(head) == {o_live.id, o_arch.id, a_arch.id, b_live.id, b_arch.id}, out
+            for info in (o_arch, a_arch, b_arch):
+                assert "[已归档]" in head[info.id] and "[活动]" not in head[info.id], head[info.id]
+            for info in (o_live, b_live):
+                assert "[活动]" in head[info.id] and "[已归档]" not in head[info.id], head[info.id]
+            assert out.count("归档于:") == 3, out
+            # 只读：没有为只剩归档会话的用户新建会话，指针 / 会话数都没变
+            assert s.count_sessions() == n_sessions and s.count_sessions(user_id=A_USER) == 1
+            assert sorted(tuple(r) for r in s._conn.execute("SELECT key, value FROM meta").fetchall()) == meta_before
+
+            # --user 过滤、--archived
+            rc, out = _capture(mod.list_sessions, s, 50, A_USER)
+            assert rc == 0 and a_arch.id in out and o_live.id not in out and "共 1 个（含 1 个已归档）" in out, out
+            assert s.count_sessions(user_id=A_USER) == 1
+            rc, out = _capture(mod.list_sessions, s, 50, "", True)
+            assert rc == 0 and "已归档会话列表" in out and "共 3 个已归档" in out, out
+            assert all(i.id in out for i in (o_arch, a_arch, b_arch)) and o_live.id not in out and b_live.id not in out, out
+
+            # show：已归档会话照常可看，标题行标明已归档
+            rc, out = _capture(mod.show_session, s, o_arch.id[:8], 1, 50, "")
+            assert rc == 0 and "[已归档 " in out.splitlines()[0] and "o旧话题" in out, out
+
+            # unarchive：恢复可见，提示 checkpoint 已清除；不会自动变成活动会话；未归档 / 不存在 → 非 0
+            rc, out = _capture(mod.unarchive_session, s, o_arch.id[:8])
+            assert rc == 0 and "已恢复会话" in out and "checkpoint 已清除" in out and "/switch" in out and "上下文是空的" in out, out
+            assert s.get_session(o_arch.id, user_id=OWNER) is not None and s.get_active_session_id(user_id=OWNER) == o_live.id
+            assert o_arch.id in [i.id for i in s.list_sessions(10, user_id=OWNER)]
+            rc, out = _capture(mod.unarchive_session, s, o_arch.id[:8])
+            assert rc == 1 and "没有被归档" in out, out
+            rc, out = _capture(mod.unarchive_session, s, "不存在的前缀")
+            assert rc == 1 and "没有找到会话" in out, out
+
+            # delete：对已归档会话同样可用，且不会为这个用户新建会话（只用只读的 peek 判断“是不是活动会话”）
+            rc, out = _capture(mod.delete_session, s, a_arch.id[:8], True)
+            assert rc == 0 and "已删除会话" in out and "它是活动会话" not in out and "（已归档）" in out, out
+            assert s.get_session(a_arch.id, include_archived=True) is None and s.get_events(a_arch.id) == []
+            assert s.count_sessions(user_id=A_USER) == 0, "删除不能顺手给 A 新建一个会话"
+            rc, out = _capture(mod.delete_session, s, o_live.id[:8], True)               # 删活动会话：照旧提示，也不新建
+            assert rc == 0 and "它是活动会话" in out and s.count_sessions(user_id=OWNER) == 1, out
+
+            # main() 的子命令接线：list --archived / unarchive
+            for argv, expect in (
+                (["manage_sessions.py", "list", "--archived"], "已归档会话列表"),
+                (["manage_sessions.py", "unarchive", b_arch.id[:8]], "已恢复会话"),
+            ):
+                session_store.set_store(s)
+                old_argv, sys.argv = sys.argv, argv
+                try:
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = mod.main()
+                finally:
+                    sys.argv = old_argv
+                assert rc == 0 and expect in buf.getvalue(), (argv, buf.getvalue())
+                s = SessionStore(env.store.path)             # main() 的 finally 关掉了全局 store（即 env.store）：重开一个继续用
+                env.store = s
+        finally:
+            config.CHECKPOINT_DB_PATH = old_ckpt
+
+
 SCENARIOS = [
     ("A1 v1 库迁移到 v3（数据保留、幂等）", test_a1_migrate_v1_to_v3),
     ("A2 v2 库迁移到 v3（旧索引不动、与全新库同 schema）", test_a2_migrate_v2_to_v3),
@@ -1715,6 +1819,7 @@ SCENARIOS = [
     ("D5 插件：无文件时行为不变", test_d5_no_files_path_unchanged),
     ("D6 适配器契约（_request / _reply_seq / get_api_base）", test_d6_adapter_contract),
     ("E1 CLI save_files 只落在 OUTBOX_DEBUG_DIR", test_e1_cli_save_files_stays_in_outbox),
+    ("E2 manage_sessions：list / show / unarchive / delete", test_e2_manage_sessions_script),
 ]
 
 
