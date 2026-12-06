@@ -305,6 +305,13 @@ def _parse_id_set(raw: str) -> frozenset:
 OWNER_USER_IDS = _parse_id_set(os.getenv("OWNER_USER_IDS", ""))
 # member 同时在跑的轮数上限（owner 不占用）。至少为 1：0 会让信号量永远阻塞
 MAX_CONCURRENT_MEMBER_TURNS = max(1, int(os.getenv("MAX_CONCURRENT_MEMBER_TURNS", "3")))
+# 运行中插话（steering，见 app/runtime/steering.py）：仅 cloud 形态生效，两个条件都在每次调用时现读，不要缓存。
+# 用户在上一条还没收到回复时又发来补充，补充并入正在跑的这一轮，最终只回一条；写错的数字回落到默认值或夹紧
+STEERING_ENABLED = os.getenv("STEERING_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+# 发前复查最多补跑几次；0 = 只做步骤边界并入
+STEERING_MAX_FOLLOWUPS = min(max(0, _env_int("STEERING_MAX_FOLLOWUPS", 3)), 10)
+# 同一用户同时在等的补充条数上限，超过回原忙提示
+STEERING_MAX_QUEUED = min(max(1, _env_int("STEERING_MAX_QUEUED", 5)), 50)
 # 新 member 的第一条回复前附带一次
 MEMBER_WELCOME_TEXT = os.getenv("MEMBER_WELCOME_TEXT") or (
     "你好，这是个人机器人。你的对话内容与长期记忆保存在运营者的电脑上；"

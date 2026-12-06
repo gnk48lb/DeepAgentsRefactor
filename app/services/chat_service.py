@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Optional, Sequence, Set, Any
 import httpx
 
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, RemoveMessage
 from langgraph.types import Command
 from langgraph.errors import GraphRecursionError
 
@@ -36,7 +36,7 @@ from app import config
 from app.agents import orchestrator
 from app.memory import injector, extractor
 from app.services import startup, session_log, file_staging, scheduler_service, task_commands
-from app.runtime import outbox, hitl, cli_logger
+from app.runtime import outbox, hitl, cli_logger, steering
 from app.infra import models, session_store, checkpointer, modal_sandbox, schedule_store
 from app.utils.text import extract_text
 from app.utils.files import IncomingFile
@@ -89,14 +89,22 @@ class _TurnHandle:
     stop_requested: bool = False
     cancel_sent_at: float = 0.0
     source: str = "chat"         # chat：用户的一轮对话；scheduled：无人值守的定时任务（没有宿主机命令 / 沙箱要终止）
+    steer: Any = None            # wake 里开启运行中插话时的 steering.SteerSession；/stop 靠它判断哪些补充还没被并入
 
 
 # 每个用户当前正在运行的一轮（仅普通消息 / Y-N 审批；斜杠命令在锁内同步执行，不可被 /stop 取消）
 _current_turns: dict[str, _TurnHandle] = {}
+# 每个用户当前站在锁外等着的补充条数（运行中插话，见 _queue_followup）；超过 config.STEERING_MAX_QUEUED 回忙提示
+_waiting_followups: dict[str, int] = {}
 
 
 def _role_of(user_id: str) -> str:
     return "owner" if user_id == OWNER_USER_ID else "member"
+
+
+def _steering_active() -> bool:
+    """运行中插话是否生效：只在 cloud 形态且开关打开时。两个条件每次调用都现读，不缓存。"""
+    return bool(config.STEERING_ENABLED and config.is_cloud_mode())
 
 
 def _agent_for(user_id: str):
@@ -127,6 +135,7 @@ def _reset_runtime_state() -> None:
     global _member_sem, _member_code_enabled
     _user_locks.clear()
     _current_turns.clear()
+    _waiting_followups.clear()
     _member_sem = None
     _member_code_enabled = False
     file_staging.reset_runtime_state()
@@ -810,6 +819,30 @@ def _kill_side_effects() -> int:
     return killed
 
 
+def _abandon_queued_followups(handle: _TurnHandle) -> None:
+    """/stop、忙时 /reset、/block、关服都会走到这里：把这一轮还没并入的补充丢掉（写 turn_abandoned 并推进游标），
+    站在锁外等的补充拿到锁后看到 processed_seq >= 自己的 seq，就会静默退出，不会在中止之后又开一轮。同步函数，中间不得有 await。
+
+    consumed_seq 之内的事件（本轮自己和已并入的）不算被放弃，它们由 wake 的失败分支记 turn_failed。
+    handle.steer 还是 None 有两种情况：desktop / 没开 steering 的轮（什么都不做）；或者 steering 生效但 wake 还没开始
+    （正在做图片翻译等）。后一种里此刻 pending 的事件都是排队的补充（本轮自己的事件还没写），同样要丢掉。
+    """
+    steer = handle.steer
+    if steer is None and not (handle.source == "chat" and _steering_active()):
+        return
+    floor = steer.consumed_seq if steer is not None else 0
+    try:
+        store = session_store.get_store()
+        queued = [ev for ev in store.get_pending_events(handle.session_id) if ev.seq > floor]
+        if not queued:
+            return
+        for ev in queued:
+            store.emit_event(handle.session_id, "turn_abandoned", {"reason": "user_stop", "event_seq": ev.seq})
+        store.mark_processed(handle.session_id)
+    except Exception as e:                       # 写库失败不能挡住后面的 cancel：/stop 必须照常中止这一轮
+        print(f"⚠️ [/stop] 丢弃排队补充失败 (非致命): {type(e).__name__}")
+
+
 async def _stop_current_turn(user_id: str) -> tuple[str, int]:
     """中止该用户当前正在运行的一轮（/stop、/reset、/block、关闭服务共用）。返回 (状态, 被终止的宿主机命令数)。
 
@@ -824,6 +857,9 @@ async def _stop_current_turn(user_id: str) -> tuple[str, int]:
     if not handle.stop_requested or now - handle.cancel_sent_at > config.AGENT_STOP_WAIT_SECONDS:
         handle.stop_requested = True
         handle.cancel_sent_at = now
+        # 必须在 cancel 之前，且中间不得有 await：被取消的那一轮释放锁时，站在锁外等的补充会比 /stop 之后的代码先醒，
+        # 标记放在中止完成之后的话，补充拿到锁时看不到它，会在 /stop 之后又开一轮
+        _abandon_queued_followups(handle)
         handle.task.cancel()
     killed = 0
     if handle.source == "scheduled":
@@ -994,6 +1030,121 @@ async def _process_with_files(
     return reply
 
 
+def _busy_reply(turn: Optional[_TurnHandle]) -> ChatReply:
+    """用户锁被占用时的忙提示（文案逐字不变）。turn 是正在跑的那一轮的句柄，没有就不带“已运行 n 秒”。"""
+    busy = "上一条消息还在处理中，请稍候再发。"
+    if turn is not None:
+        busy += f"（已运行 {int(time.monotonic() - turn.started_at)} 秒）"
+    return ChatReply(busy + "如需中止请发送 /stop", [])
+
+
+def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
+    """一轮对话失败时给用户的友好文案（打印 + log_turn_end + 构造 ChatReply）。必须在 except 块里调用：traceback.print_exc 依赖当前异常。"""
+    if isinstance(exc, GraphRecursionError):
+        print(f"[WARN] 任务步骤超限 (GraphRecursionError): {exc}")
+        msg = "这个任务步骤太多，我先停下了，可以拆成几步再试。"
+        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
+        return ChatReply(
+            text=msg,
+            images=[],
+            awaiting_approval=False,
+        )
+    if isinstance(exc, asyncio.TimeoutError):
+        timeout_minutes = max(1, config.AGENT_TURN_TIMEOUT_SECONDS // 60)
+        print(f"[WARN] 任务运行超时 (超过 {config.AGENT_TURN_TIMEOUT_SECONDS} 秒)")
+        msg = f"这次处理超过 {timeout_minutes} 分钟还没完成，我先停下了，可以换个说法或拆成几步再试。"
+        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
+        return ChatReply(
+            text=msg,
+            images=[],
+            awaiting_approval=False,
+        )
+    traceback.print_exc()
+    cli_logger.log_turn_end("处理时出了点问题，请稍后再试", 0, False, time.perf_counter() - turn_start)
+    return ChatReply("处理时出了点问题，请稍后再试", [])
+
+
+async def _queue_followup(
+    text: str, image_url: Optional[str], identity: Identity, lock: asyncio.Lock
+) -> Optional[ChatReply]:
+    """运行中插话（仅 cloud 且 STEERING_ENABLED）：该用户的锁被一轮普通对话占着时，补充不回忙提示，而是把消息写进事件日志后站在锁外等。
+
+    有三种结局，全程不用 QQ 主动推送，回复一律走本条消息自己的被动 matcher：
+    - 在途那一轮把它并入了（步骤边界的中间件，或发前复查）：拿到锁时 processed_seq >= 自己的 seq，返回 None（plugins/chat.py 对 None 直接 return）；
+    - 被 /stop、/reset、/block 丢弃（_abandon_queued_followups 已标记）：同样返回 None；
+    - 在途那一轮没吃到它（补跑上限、前一轮失败、到得太晚）：自己接管，开新一轮并回复。
+    """
+    uid = identity.user_id
+    if _waiting_followups.get(uid, 0) >= config.STEERING_MAX_QUEUED:
+        return _busy_reply(_current_turns.get(uid))
+
+    _waiting_followups[uid] = _waiting_followups.get(uid, 0) + 1
+    counted = True
+
+    def _uncount() -> None:
+        """恰好 -1 一次：拿到锁时或任何提前退出时；归零删键。"""
+        nonlocal counted
+        if not counted:
+            return
+        counted = False
+        left = _waiting_followups.get(uid, 0) - 1
+        if left > 0:
+            _waiting_followups[uid] = left
+        else:
+            _waiting_followups.pop(uid, None)
+
+    try:
+        t0 = time.perf_counter()
+        store = session_store.get_store()
+        sid = store.get_active_session_id(user_id=uid)
+        processed_text, early = await _prepare_user_input(text, image_url, t0)      # 锁外做图片 VLM 翻译
+        if early is not None or not processed_text:
+            return early
+        my_seq = store.emit_event(
+            sid, "user_message", {"text": text, "processed_text": processed_text, "has_image": bool(image_url)}
+        )
+        if my_seq is None:                       # 没有 event_key，正常不会发生
+            return None
+        print(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
+        async with lock:                         # 站在锁外等，handler 保持存活
+            _uncount()
+            info = store.get_session(sid, user_id=uid)
+            if info is None or info.processed_seq >= my_seq:
+                print(f"💬 [steering] 补充 seq {my_seq} 已被前一轮并入或丢弃，静默退出")
+                return None
+            user = store.get_user(uid)
+            if user is not None and user.blocked and not identity.is_owner:
+                return ChatReply(_BLOCKED_TEXT, [])
+            # 前一轮没吃到我（撞补跑上限 / 前一轮失败 / 到得太晚）：自己接管
+            print(f"💬 [steering] 补充 seq {my_seq} 没有被前一轮并入，接管并开新一轮")
+            turn_start = time.perf_counter()
+            cli_logger.log_turn_start(text, image_url)
+            try:
+                return await _run_cancellable(
+                    _run_taken_over(uid, sid, my_seq, turn_start, identity.raw_id), uid, sid, turn_start
+                )
+            except Exception as e:               # CancelledError 是 BaseException，不吞：调用方自己被取消照常传播
+                return _failure_reply(e, turn_start)
+    finally:
+        _uncount()
+
+
+async def _run_taken_over(uid: str, sid: str, my_seq: int, turn_start: float, raw_id: str) -> Optional[ChatReply]:
+    """补充自己接管一轮：它的事件已经在 _queue_followup 里写好，跳过了 _run_turn，所以这里补上 _run_turn 的 HITL 防御。
+    cloud 图里没有 HITL 工具，正常走不到，仅防御。"""
+    store = session_store.get_store()
+    state = await _agent_for(uid).aget_state(_state_config(sid))
+    if hitl.has_pending_interrupts(state):
+        store.mark_processed(sid, up_to_seq=my_seq)
+        store.emit_event(sid, "turn_abandoned", {"reason": "approval_pending", "event_seq": my_seq})
+        cli_logger.log_hitl_status("REMIND", "")
+        warn = hitl.format_hitl_warning(state)
+        msg = f"⚠️ 当前正在等待授权确认，请回复 Y 允许或 N 拒绝。\n\n{warn}"
+        cli_logger.log_turn_end(msg, 0, True, time.perf_counter() - turn_start)
+        return ChatReply(msg, [], awaiting_approval=True)
+    return await wake(sid, turn_start=turn_start, raw_id=raw_id)
+
+
 async def _process_unblocked(text: str, image_url: Optional[str], identity: Identity) -> Optional[ChatReply]:
     uid = identity.user_id
     parsed = _parse_command(text)
@@ -1016,15 +1167,16 @@ async def _process_unblocked(text: str, image_url: Optional[str], identity: Iden
             await asyncio.sleep(0.05)
         reset_prefix = "已先中止正在运行的任务。"
 
-    # 该用户的锁已被占用：直接返回占用提示，不排队；不同用户互不影响
+    # 该用户的锁已被占用：直接返回占用提示；不同用户互不影响。
+    # 例外：cloud 下开了 steering 时，普通消息（不是斜杠命令）站在锁外等，并入正在跑的那一轮（见 _queue_followup）
     if lock.locked():
         turn = _current_turns.get(uid)
         if turn is not None and turn.source == "scheduled":
             return ChatReply("正在执行你的定时任务，请稍候再发；需要中止请发送 /stop", [])
-        busy = "上一条消息还在处理中，请稍候再发。"
-        if turn is not None:
-            busy += f"（已运行 {int(time.monotonic() - turn.started_at)} 秒）"
-        return ChatReply(busy + "如需中止请发送 /stop", [])
+        if parsed is None and turn is not None and _steering_active():
+            # turn 为 None 说明锁被斜杠命令或别处占着，没有在跑的轮可并入，照旧回忙提示
+            return await _queue_followup(text, image_url, identity, lock)
+        return _busy_reply(turn)
 
     async with lock:
         turn_start = time.perf_counter()
@@ -1043,29 +1195,8 @@ async def _process_unblocked(text: str, image_url: Optional[str], identity: Iden
                 _run_turn(uid, sid, text, image_url, turn_start, raw_id=identity.raw_id), uid, sid, turn_start
             )
 
-        except GraphRecursionError as e:
-            print(f"[WARN] 任务步骤超限 (GraphRecursionError): {e}")
-            msg = "这个任务步骤太多，我先停下了，可以拆成几步再试。"
-            cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
-            return ChatReply(
-                text=msg,
-                images=[],
-                awaiting_approval=False,
-            )
-        except asyncio.TimeoutError:
-            timeout_minutes = max(1, config.AGENT_TURN_TIMEOUT_SECONDS // 60)
-            print(f"[WARN] 任务运行超时 (超过 {config.AGENT_TURN_TIMEOUT_SECONDS} 秒)")
-            msg = f"这次处理超过 {timeout_minutes} 分钟还没完成，我先停下了，可以换个说法或拆成几步再试。"
-            cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
-            return ChatReply(
-                text=msg,
-                images=[],
-                awaiting_approval=False,
-            )
-        except Exception:
-            traceback.print_exc()
-            cli_logger.log_turn_end("处理时出了点问题，请稍后再试", 0, False, time.perf_counter() - turn_start)
-            return ChatReply("处理时出了点问题，请稍后再试", [])
+        except Exception as e:                   # GraphRecursionError / asyncio.TimeoutError 也是 Exception 的子类，由 _failure_reply 分流
+            return _failure_reply(e, turn_start)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1110,14 +1241,27 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
     token = set_request_context(RequestContext(user_id=user_id, session_id=session_id, is_owner=is_owner, raw_id=raw_id))
     sem = None if is_owner else _member_semaphore()
     reply: Optional[ChatReply] = None
+    steer = steer_token = None
     try:
+        if _steering_active():
+            # 运行中插话：中间件与发前复查靠它拉取这一轮运行期间到达的补充；游标由它精确推进（见最外层 finally）
+            steer, steer_token = steering.begin(
+                session_id, store, initial_seq=0, enrich=_steer_enrich(session_id, user_id)
+            )
+            h = _current_turns.get(user_id)
+            if h is not None and h.session_id == session_id:
+                h.steer = steer
         failed_at = 0
         try:
             if sem is not None:
                 await sem.acquire()                # 排队期间可被 /stop 取消
             try:
                 for i, ev in enumerate(pending):
+                    if steer is not None and ev.seq <= steer.consumed_seq:
+                        continue                   # 已被在途的那一轮并入
                     failed_at = i
+                    if steer is not None:
+                        steer.consumed_seq = max(steer.consumed_seq, ev.seq)
                     if ev.type == "user_message":
                         reply = await _run_user_message(session_id, user_id, ev, agent, cfg, started)
                     elif ev.type == "approval":
@@ -1138,6 +1282,8 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
             try:
                 store.emit_event(session_id, "turn_failed", {"reason": reason, "detail": detail})
                 for rest in pending[failed_at + 1:]:
+                    if steer is not None and rest.seq > steer.consumed_seq:
+                        continue                   # 没被并入的补充没有被放弃：它们的 handler 拿到锁后自己接管（或已由 /stop 记过）
                     store.emit_event(
                         session_id, "turn_abandoned", {"reason": "earlier_event_failed", "event_seq": rest.seq}
                     )
@@ -1146,11 +1292,27 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
             raise
     finally:
         try:
-            store.mark_processed(session_id)
+            if steer is not None:
+                # 精确推进到“已送入模型”的位置：绝不能用无参版本，否则会把到得太晚、还没并入的补充一并标成已处理而吞掉
+                store.mark_processed(session_id, up_to_seq=steer.consumed_seq)
+            else:
+                store.mark_processed(session_id)
         except Exception as e:
             print(f"⚠️ [推进会话游标失败]: {e}")
+        if steer is not None:
+            h = _current_turns.get(user_id)
+            if h is not None and h.steer is steer:
+                h.steer = None
+            steering.end(steer_token)
         reset_request_context(token)
     return reply
+
+
+def _steer_enrich(session_id: str, user_id: str):
+    """给 steering.begin 用：被并入的每条消息各自带上它前面上传、尚未注入的文件清单。永不抛异常。"""
+    async def enrich(messages: list, ev: Any) -> list:
+        return await _attach_uploaded_files(messages, session_id, user_id, ev)
+    return enrich
 
 
 async def _run_user_message(session_id: str, user_id: str, ev: Any, agent: Any, cfg: dict, turn_start: float) -> ChatReply:
@@ -1174,13 +1336,44 @@ async def _run_user_message(session_id: str, user_id: str, ev: Any, agent: Any, 
 
     messages = await _attach_uploaded_files(messages, session_id, user_id, ev)
     messages = await _attach_scheduled_context(messages, session_id, user_id, ev)
+    steer = steering.current()
+    n0 = len(steer.injected_texts) if steer is not None else 0          # 必须在第一次 ainvoke 之前取
+    t0 = time.perf_counter()
     await asyncio.wait_for(
         agent.ainvoke({"messages": messages}, cfg),
         timeout=config.AGENT_TURN_TIMEOUT_SECONDS,
     )
-    # 有图片的轮不提取记忆（用户原话不含图片内容）
+    if steer is not None:
+        await _recheck_followups(agent, cfg, steer, t0)
+    # 有图片的轮不提取记忆（用户原话不含图片内容）；并入的补充（不含带图的）原话一并交给记忆提取
     memory_text = None if has_image else (text.strip() or None)
+    if steer is not None and not has_image:
+        parts = [text.strip(), *steer.injected_texts[n0:]]
+        memory_text = "\n".join(p for p in parts if p) or None
     return await _finalize_round(session_id, user_id, agent, cfg, turn_start, memory_text)
+
+
+async def _recheck_followups(agent: Any, cfg: dict, steer: Any, t0: float) -> None:
+    """发前复查：agent.ainvoke 返回后、生成最终回复前再查一次有没有新到的补充（覆盖纯聊天，以及补充恰好到在“正在写最终回复”的那次模型调用期间）。
+    有就撤掉没发出去的草稿，带补充在同一 thread 上补跑，最多 config.STEERING_MAX_FOLLOWUPS 次。
+    补跑与首跑共用 AGENT_TURN_TIMEOUT_SECONDS：剩余不足 steering.MIN_FOLLOWUP_BUDGET_SECONDS 就不补了，没吃到的补充留给它自己接管。"""
+    followups = 0
+    while followups < config.STEERING_MAX_FOLLOWUPS:
+        remaining = config.AGENT_TURN_TIMEOUT_SECONDS - (time.perf_counter() - t0)
+        if remaining < steering.MIN_FOLLOWUP_BUDGET_SECONDS:
+            break
+        state = await agent.aget_state(cfg)
+        if hitl.has_pending_interrupts(state):
+            break
+        extra = await steering.pull_pending(steer)
+        if not extra:
+            break
+        followups += 1
+        inp = list(extra)
+        last = (state.values.get("messages") or [None])[-1]
+        if isinstance(last, AIMessage) and not last.tool_calls and getattr(last, "id", None):
+            inp = [RemoveMessage(id=last.id), *extra]        # 撤掉没发出去的草稿，模型看到的就是 […, A, B]
+        await asyncio.wait_for(agent.ainvoke({"messages": inp}, cfg), timeout=remaining)
 
 
 async def _attach_uploaded_files(messages: list, session_id: str, user_id: str, ev: Any) -> list:

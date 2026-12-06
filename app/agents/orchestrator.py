@@ -33,6 +33,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app import config
 from app.infra import models, mcp_service, modal_sandbox
+from app.runtime import steering
 from app.tools import amap, knowledge_tools, markitdown_tool, schedule_tools, session_tools
 from app.agents.prompts import (
     CLOUD_MAIN_AGENT_PROMPT,
@@ -349,12 +350,16 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
     if cloud:
         _assert_cloud_graph_safe(supervisor_tools, subagents, vetted_code=code)
 
+    middleware = [ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue")]
+    if cloud and config.STEERING_ENABLED:       # 运行中插话：只挂在 cloud 的主图上，追加在末尾（ToolCallLimitMiddleware 仍是第一项）
+        middleware.append(steering.build_steering_middleware())
+
     agent = create_deep_agent(
         model=models.orchestrator_llm,
         tools=supervisor_tools,
         system_prompt=system_prompt,
         subagents=subagents,
-        middleware=[ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue")],
+        middleware=middleware,
         backend=build_member_skills_backend(),
         permissions=_SUPERVISOR_PERMISSIONS,
         checkpointer=checkpointer,
