@@ -362,8 +362,8 @@ CHECKPOINT_PRUNE_NESTED = os.getenv("CHECKPOINT_PRUNE_NESTED", "true").lower() i
 SUBAGENT_TOOL_LIMIT_DEFAULT = 8
 SUBAGENT_TOOL_LIMITS = {
     "KnowledgeAgent": 5,
-    "MediaAgent": 10,
-    "MapAgent": 12,
+    "MediaAgent": 7,
+    "MapAgent": 7,
     "CodeAgent": 15,
     "BrowserAgent": 6,
     "FileAgent": 20,

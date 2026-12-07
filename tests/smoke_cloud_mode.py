@@ -83,10 +83,11 @@ SCHEDULE_TOOLS = ["create_scheduled_task", "list_scheduled_tasks", "cancel_sched
 CLOUD_KNOWLEDGE_TOOLS = ["rag", "web_search", "read_webpage_content"]
 UID = "member001"                      # 合法的 openid 形状
 
-# 改动前（提交 321c1d7）算出的基线：web_read=False 时 build_member_main_prompt 必须与它们逐字节相同
-_PRE_MEMBER_SHA256 = "010c5412d3c0c186c29f4d8621a7215ff5af3a8ba844b8918207fed7ddc516ac"
-_PRE_MEMBER_CODE_NET_SHA256 = "d63801daeb15bb1da58d84a2e0f8ed59d462402f6feceb6f7fd9b5eab45d3334"       # MODAL_BLOCK_NETWORK=False
-_PRE_MEMBER_CODE_BLOCKED_SHA256 = "75610196d34b2a6bcd30abc6800c23bb88f960fb6c217ad9cfea6ca118db9646"   # MODAL_BLOCK_NETWORK=True
+# 主管提示词加入【两类知识】分流段落、并改写【何时委派 vs 直接回答】首句之后重算的基线：
+# web_read=False 时 build_member_main_prompt 必须与它们逐字节相同
+_PRE_MEMBER_SHA256 = "fec2d47d9c241fb314136b7faad323f9527056c0e842b62d89b895f44d800373"
+_PRE_MEMBER_CODE_NET_SHA256 = "c0f050dd361f4f43d95276a89a4745911e90c006a8de351a3aecfe61e6f9dacd"       # MODAL_BLOCK_NETWORK=False
+_PRE_MEMBER_CODE_BLOCKED_SHA256 = "82b99c32a07957a697f85da8c1f96b4994524f34009188af938c72b8097d88dd"   # MODAL_BLOCK_NETWORK=True
 _PRE_SCHEDULED_SHA256 = "7c6a304ebd8696917b41bdc5d9af83a84ca6d885b8936399e81ed522fc4005af"
 _PRE_SCHED_SECTION_SHA256 = "7a17abdff9664e5f5dc8524196493d67d936203417a407f41c8eefc37c286d27"  # 调度说明里的天气示例由北京改成台北
 
@@ -541,6 +542,9 @@ def test_c6_cloud_build():
     for sub in subs:
         mw = sub["middleware"]
         assert mw[0].run_limit == config.SUBAGENT_TOOL_LIMITS[_name(sub)], _name(sub)
+        if _name(sub) == "KnowledgeAgent":
+            # cloud 形态的 KnowledgeAgent 同样带 rag 单工具限次（cloud 与 desktop 共用同一个 spec 字段）
+            assert [(m.tool_name, m.run_limit) for m in mw[2:]] == [("rag", 1)], mw
         if _name(sub) != "KnowledgeAgent":
             assert "read_webpage_content" not in _tool_names(sub["tools"]), _name(sub)
     assert "read_webpage_content" not in _tool_names(g["tools"])

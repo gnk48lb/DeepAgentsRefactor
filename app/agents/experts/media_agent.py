@@ -48,10 +48,16 @@ PROMPT = (
 
 MEDIA_AGENT_PROMPT = PROMPT
 
+# av_graph_rag 单次委派最多 4 次：与 PROMPT 里“每个工具通常只需调用 1～2 次，拿到足够信息就立刻汇报，
+# 不要在两个工具之间来回试探”对应，用中间件给图谱检索封顶，避免它在标签上反复换说法空转。
+# 超限的那次调用不会执行，模型仍可改用 execute_sql 或直接收尾汇报。
+AV_GRAPH_TOOL_LIMITS = (("av_graph_rag", 4),)
+
 SPEC = ExpertSpec(
     name="MediaAgent",
     description=DESCRIPTION,
     system_prompt=PROMPT,
     tools_factory=lambda: [*media_tools.TOOLS, *sql_tools.TOOLS],
     model_key="worker_llm",
+    tool_limits=AV_GRAPH_TOOL_LIMITS,
 )

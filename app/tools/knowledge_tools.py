@@ -99,7 +99,7 @@ def is_below_threshold(best_hits: list, min_score: float) -> bool:
 
 @tool
 def rag(query: str):
-    """从 Milvus 本地知识库中检索相关信息（包含游戏攻略、菜谱等项目内部文档）。"""
+    """检索本地知识库（Milvus）。库内只有三类资料：①《英魂之刃》——火神战姬、范海辛两个英雄的属性成长与技能介绍，以及 2月6日（15.3）、3月20日（15.9）、4月3日（15.11）、4月17日（V16.0）四份平衡调整公告；② 五道家常菜谱——煎饺、茶叶蛋、腊肉蛋炒饭、炸薯条、西红柿炒鸡蛋；③ 少量聊天图片的文字描述。历史、科学、地理、其他游戏、其他菜系都不在库内，问这些不要调用本工具。公告只有日期和版本号、没有年份。每次委派最多只能调用本工具 1 次：把要问的多个方面合并进一个 query（如"火神战姬 Q技能 W技能 力量智力敏捷成长"），不要拆成多次查询。"""
     print(f"\n[Tool Call: rag] Original Query: {query}")
     
     try:
@@ -210,7 +210,7 @@ def get_current_time(placeholder: str = "default") -> str:
 
 @tool
 def web_search(query: str) -> str:
-    """【优先级最低：兜底工具】只有当 rag 工具未能从本地知识库返回任何有效信息时，才允许调用此工具搜索全网实时信息或百科。"""
+    """搜索全网实时信息或百科。两种情况用它：①问题落在本地知识库收录范围之外（公开事实、百科知识、历史、科学、地理、其他游戏、其他菜系等），直接调用，不必先查 rag；②问题在收录范围内但 rag 明确没查到时，用它兜底。确实搜不到就如实说未查到，不要编造。"""
     print(f"\n[Tool Call: web_search] Query: {query}")
     api_key = (getattr(config, "TAVILY_API_KEY", None) or "").strip()
     if not api_key:

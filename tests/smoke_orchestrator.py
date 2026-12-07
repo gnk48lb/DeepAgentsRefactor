@@ -168,15 +168,18 @@ def test_d_time_tool_and_budgets():
         "get_current_time", "get_session_events", "search_session_history"
     ], _captured.get("tools")
 
-    # 配置表覆盖全部专家；声明式专家各挂 [软停止, 硬停止]
+    # 配置表覆盖全部专家；声明式专家各挂 [软停止, 硬停止]，再按 spec.tool_limits 追加单工具限次
     by_name = {_name(s): s for s in _captured["subagents"]}
     expert_names = set(EXPECTED_ORDER)
     assert set(config.SUBAGENT_TOOL_LIMITS) == expert_names, set(config.SUBAGENT_TOOL_LIMITS) ^ expert_names
+    _TOOL_LIMITS = {"KnowledgeAgent": [("rag", 1, "continue")], "MediaAgent": [("av_graph_rag", 4, "continue")]}
     for name in ("KnowledgeAgent", "MediaAgent", "MapAgent", "BrowserAgent"):
         mws = by_name[name]["middleware"]
-        assert [type(m) for m in mws] == [ToolCallLimitMiddleware, ModelCallLimitMiddleware], name
         limit = config.SUBAGENT_TOOL_LIMITS[name]
-        assert mws[0].run_limit == limit and mws[1].run_limit == limit + 2, name
+        assert [type(m) for m in mws[:2]] == [ToolCallLimitMiddleware, ModelCallLimitMiddleware], name
+        assert mws[0].run_limit == limit and mws[0].tool_name is None and mws[1].run_limit == limit + 2, name
+        extra = [(m.tool_name, m.run_limit, m.exit_behavior) for m in mws[2:]]
+        assert extra == _TOOL_LIMITS.get(name, []), name
 
 
 def _dummy_tool(name):
@@ -215,10 +218,12 @@ def test_e_owner_and_member_graphs():
     assert [t.name for t in _captured_member["tools"]] == [
         "get_current_time", "get_session_events", "search_session_history"
     ], _captured_member.get("tools")
+    _TOOL_LIMITS = {"KnowledgeAgent": [("rag", 1)], "MediaAgent": [("av_graph_rag", 4)]}
     for name in MEMBER_ORDER:
         mws = by_name[name]["middleware"]
-        assert [type(m) for m in mws] == [ToolCallLimitMiddleware, ModelCallLimitMiddleware], name
-        assert mws[0].run_limit == config.SUBAGENT_TOOL_LIMITS[name], name
+        assert [type(m) for m in mws[:2]] == [ToolCallLimitMiddleware, ModelCallLimitMiddleware], name
+        assert mws[0].run_limit == config.SUBAGENT_TOOL_LIMITS[name] and mws[0].tool_name is None, name
+        assert [(m.tool_name, m.run_limit) for m in mws[2:]] == _TOOL_LIMITS.get(name, []), name
 
     # 两张不同的图，共用同一个 checkpointer；主管仍有“不写文件”的第二道保险
     assert _agents.owner is not _agents.member
@@ -318,10 +323,11 @@ def test_h_member_prompt():
 # 阶段 2：member 图带云端 CodeAgent（Modal 用 FakeModal 注入；A–H 针对 MODAL_DISABLED=true 的状态）
 # ══════════════════════════════════════════════════════════════════════════════
 
-# 阶段 1 的基线哈希（M0 在改动前算出）：MAIN_AGENT_PROMPT 一个字节都不能变；
-# 阶段 1 的 MEMBER_MAIN_AGENT_PROMPT 把占位句换回台北例句之后必须与它逐字相同（证明只改了那一句）
-_MAIN_PROMPT_SHA256 = "f9882a12a8c96ea5e98bef04a9cb678ac26664d3f7150aef4c2f013930f42816"
-_STAGE1_MEMBER_PROMPT_SHA256 = "153f528c668e82c74f5c4fbdde905b3ba571a7f9ebf60b73fde5b0fde514076a"
+# 主管提示词的基线哈希：MAIN_AGENT_PROMPT 与 MEMBER_MAIN_AGENT_PROMPT 在加入【两类知识】分流段落、
+# 并把【何时委派 vs 直接回答】首句改成“① 已有完整信息 / ② 确有把握的稳定原理”之后重算；
+# member 变体把占位句换回台北例句之后仍与同一个哈希相同（证明这些改动之外一个字节都没动）
+_MAIN_PROMPT_SHA256 = "056c2cdc765e6cca9ae723b876b3b9d9df93882b651d3d26fb540cf20881c7b9"
+_STAGE1_MEMBER_PROMPT_SHA256 = "4c8469f9df0f842151f3c3ef2b1ba406ec3d36f279f77d205a84ea818f442580"
 _NEUTRAL_ADDRESS = "用户当前位置在（此处写用户给出的具体地址），请搜索附近的菜市场"
 _TAIPEI_ADDRESS = "用户当前位置在台北市信义区市府路1号，请搜索附近的菜市场"
 _CODE_TOOL_NAMES = {"execute_python_code", "ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute"}
@@ -396,9 +402,9 @@ def test_h3_prompt_baselines_are_pinned():
     """H3 MAIN_AGENT_PROMPT 的 sha256 不变；member 变体把占位句换回台北例句之后与阶段 1 逐字相同。"""
     import hashlib
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
-    assert sha(MAIN_AGENT_PROMPT) == _MAIN_PROMPT_SHA256, "MAIN_AGENT_PROMPT 一个字节都不能变"
+    assert sha(MAIN_AGENT_PROMPT) == _MAIN_PROMPT_SHA256, "MAIN_AGENT_PROMPT 与基线不一致"
     assert sha(MEMBER_MAIN_AGENT_PROMPT.replace(_NEUTRAL_ADDRESS, _TAIPEI_ADDRESS)) == _STAGE1_MEMBER_PROMPT_SHA256, \
-        "禁用 CodeAgent 的 member 提示词应与阶段 1 逐字相同（只有委派例句里的地址换成了中性占位）"
+        "禁用 CodeAgent 的 member 提示词应与基线逐字相同（只有委派例句里的地址换成了中性占位）"
     assert orchestrator.MEMBER_MAIN_AGENT_PROMPT is MEMBER_MAIN_AGENT_PROMPT
 
 

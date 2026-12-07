@@ -7,7 +7,7 @@ tests/smoke_budget.py
     A2 config 预算表完整性与 DesktopAgent 递归上限约束
     A3 ExpertSpec.to_subagent 挂载预算中间件
   B 声明式子 Agent（KnowledgeAgent / MediaAgent / MapAgent / CodeAgent / BrowserAgent 的装配方式）
-    B1 软停止  B2 硬停止  B3 计数器隔离  B4 生产递归上限下失控
+    B1 软停止  B2 硬停止  B3 计数器隔离  B4 生产递归上限下失控  B5 单工具限次（rag 限 1 次）  B6 单工具限次（av_graph_rag 限 4 次）
   C FileAgent（create_agent 预编译 + HITL）
     C1 软停止  C2 硬停止  C3 超预算写入不弹授权  C4 预算内写入仍要授权  C5 生产嵌套结构下失控  C6 超预算宿主机命令不弹授权
   D DesktopAgent（手写 StateGraph）
@@ -189,7 +189,8 @@ def test_a2_config_table():
 
 
 def test_a3_expert_spec_wires_budget():
-    """A3 ExpertSpec.to_subagent 产出的字典带 "middleware"：登记过的名字用表值，未登记的用默认值。"""
+    """A3 ExpertSpec.to_subagent 产出的字典带 "middleware"：登记过的名字用表值，未登记的用默认值；
+    tool_limits 里的单工具限次追加在通用预算之后，通用预算的 tool_name 仍是 None（两者各数各的）。"""
     fake_models = SimpleNamespace(worker_llm=object())
     spec = ExpertSpec(name="MapAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm")
     mws = spec.to_subagent(fake_models)["middleware"]
@@ -200,6 +201,13 @@ def test_a3_expert_spec_wires_budget():
     mws2 = other.to_subagent(fake_models)["middleware"]
     assert mws2[0].run_limit == config.SUBAGENT_TOOL_LIMIT_DEFAULT
     assert mws2[1].run_limit == config.SUBAGENT_TOOL_LIMIT_DEFAULT + 2
+    limited = ExpertSpec(name="MapAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm",
+                         tool_limits=(("rag", 1), ("web_search", 2)))
+    mws3 = limited.to_subagent(fake_models)["middleware"]
+    assert len(mws3) == 4, mws3
+    assert mws3[0].tool_name is None and mws3[0].run_limit == config.SUBAGENT_TOOL_LIMITS["MapAgent"]
+    assert [(m.tool_name, m.run_limit, m.exit_behavior) for m in mws3[2:]] == [("rag", 1, "continue"), ("web_search", 2, "continue")]
+    assert mws3[2] is not mws3[3], "每次调用都返回新实例"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -267,6 +275,87 @@ def test_b4_declarative_runaway_under_production_recursion_limit():
     assert len(hits) == n, len(hits)
     tr = task_results(res)
     assert len(tr) == 1 and MODEL_LIMIT_ERR in str(tr[0].content), tr
+
+
+def test_b5_single_tool_limit_blocks_second_rag():
+    """B5 KnowledgeAgent 的真实规格：rag 限 1 次。第 2 次 rag 不执行（只执行 1 次），web_search 不受影响，模型仍能收尾汇报。"""
+    from app.agents.experts import knowledge_agent
+
+    rag_hits, web_hits = [], []
+
+    @tool
+    def rag(query: str) -> str:
+        """rag 探针"""
+        rag_hits.append(query)
+        return f"rag:{query}"
+
+    @tool
+    def web_search(query: str) -> str:
+        """web_search 探针"""
+        web_hits.append(query)
+        return f"web:{query}"
+
+    sub_m = ScriptedModel(script=[
+        call("rag", {"query": "a"}, "r1"),
+        call("rag", {"query": "b"}, "r2"),
+        call("web_search", {"query": "c"}, "w1"),
+        AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果"),
+    ])
+    spec_mws = knowledge_agent.SPEC.to_subagent(SimpleNamespace(knowledge_llm=object()))["middleware"]
+    sub = {
+        "name": "Probe",
+        "description": "测试专家",
+        "system_prompt": "你是 Probe，用于测试。",
+        "tools": [rag, web_search],
+        "model": sub_m,
+        "middleware": spec_mws,          # 用生产规格产出的中间件列表，不手写
+    }
+    main_m, res = run_parent([task_call("Probe", "t1"), AIMessage(content="主任务完成")], [sub], "b5")
+    assert rag_hits == ["a"], f"rag 只应执行 1 次，实际 {rag_hits}"
+    assert web_hits == ["c"], f"web_search 不该被 rag 的限次连累，实际 {web_hits}"
+    assert sub_m.idx == 4, f"子模型调用数应为 4，实际 {sub_m.idx}"
+    assert len(task_results(res)) == 1 and "【内部专家汇报 - 来源：Probe】" in str(task_results(res)[0].content)
+    assert main_m.idx == 2, main_m.idx
+
+
+def test_b6_media_agent_graph_limit():
+    """B6 MediaAgent 的真实规格：av_graph_rag 限 4 次。第 5 次不执行（只执行 4 次），execute_sql 不受影响，模型仍能收尾汇报。"""
+    from app.agents.experts import media_agent
+
+    graph_hits, sql_hits = [], []
+
+    @tool
+    def av_graph_rag(query: str) -> str:
+        """av_graph_rag 探针"""
+        graph_hits.append(query)
+        return f"graph:{query}"
+
+    @tool
+    def execute_sql(query: str) -> str:
+        """execute_sql 探针"""
+        sql_hits.append(query)
+        return f"sql:{query}"
+
+    sub_m = ScriptedModel(script=[
+        *[call("av_graph_rag", {"query": f"g{i}"}, f"g{i}") for i in range(5)],
+        call("execute_sql", {"query": "s0"}, "s0"),
+        AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果"),
+    ])
+    spec_mws = media_agent.SPEC.to_subagent(SimpleNamespace(worker_llm=object()))["middleware"]
+    sub = {
+        "name": "Probe",
+        "description": "测试专家",
+        "system_prompt": "你是 Probe，用于测试。",
+        "tools": [av_graph_rag, execute_sql],
+        "model": sub_m,
+        "middleware": spec_mws,          # 用生产规格产出的中间件列表，不手写
+    }
+    main_m, res = run_parent([task_call("Probe", "t1"), AIMessage(content="主任务完成")], [sub], "b6")
+    assert graph_hits == ["g0", "g1", "g2", "g3"], f"av_graph_rag 只应执行 4 次，实际 {graph_hits}"
+    assert sql_hits == ["s0"], f"execute_sql 不该被图谱的限次连累，实际 {sql_hits}"
+    assert sub_m.idx == 7, f"子模型调用数应为 7，实际 {sub_m.idx}"
+    assert len(task_results(res)) == 1 and "【内部专家汇报 - 来源：Probe】" in str(task_results(res)[0].content)
+    assert main_m.idx == 2, main_m.idx
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -502,6 +591,8 @@ def main():
         ("B2 声明式·硬停止", test_b2_declarative_hard_stop),
         ("B3 计数器隔离", test_b3_counter_isolation),
         ("B4 声明式·生产递归上限下失控", test_b4_declarative_runaway_under_production_recursion_limit),
+        ("B5 KnowledgeAgent·rag 限 1 次", test_b5_single_tool_limit_blocks_second_rag),
+        ("B6 MediaAgent·av_graph_rag 限 4 次", test_b6_media_agent_graph_limit),
         ("C1 FileAgent·软停止", test_c1_file_agent_soft_stop),
         ("C2 FileAgent·硬停止", test_c2_file_agent_hard_stop),
         ("C3 FileAgent·超预算写入不弹授权", test_c3_over_budget_write_does_not_prompt),
