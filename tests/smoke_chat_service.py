@@ -17,6 +17,7 @@ chat_service 服务层离线冒烟测试：用脚本化假模型驱动真实的 
 不需要任何 API Key / Docker / MCP / 网络：orchestrator / injector / extractor / startup 在 import 前被桩掉。
 """
 import asyncio
+import base64
 import contextlib
 import io
 import json
@@ -41,6 +42,7 @@ if hasattr(sys.stderr, "reconfigure"):
 # 本机 .env 里可能是 DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以这一行能压过它（本测试针对 desktop 形态）。
 os.environ["DEPLOY_MODE"] = "desktop"
 
+from PIL import Image
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -80,11 +82,17 @@ async def _fake_extract_memory(user_text, *, user_id):
 
 
 _stub(app.agents, "orchestrator", build_main_agents=None)
-_stub(
-    app.memory,
-    "injector",
-    build_initial_messages=lambda user_query, history_messages=None, *, user_id: [HumanMessage(content=user_query, name="user")],
-)
+def _fake_build_initial_messages(user_query, history_messages=None, *, user_id, image_refs=()):
+    """与真实 injector 一致：带图时内容是 占位 + 原话，引用 id 放在 additional_kwargs；没有图时与原来逐字相同。"""
+    if not image_refs:
+        return [HumanMessage(content=user_query, name="user")]
+    return [HumanMessage(
+        content=image_stash.placeholder_text(len(image_refs), user_query), name="user",
+        additional_kwargs={"image_refs": list(image_refs)},
+    )]
+
+
+_stub(app.memory, "injector", build_initial_messages=_fake_build_initial_messages)
 _extractor_stub = _stub(
     app.memory,
     "extractor",
@@ -99,7 +107,7 @@ from app.services import session_log
 from app.agents.experts import file_agent
 from app.infra import checkpointer, modal_sandbox, sandbox, schedule_store, session_store
 from app.infra.session_store import SessionStore
-from app.runtime import hitl, outbox
+from app.runtime import hitl, image_stash, outbox
 from app.utils.context import get_request_context
 from app.utils.identity import owner_identity, resolve_platform_user
 
@@ -395,19 +403,26 @@ async def test_f_reset_command():
     assert r.text == "新会话回复" and _files(root) == [] and fam.idx == 1, (r.text, _files(root), fam.idx)
 
 
+def _tiny_png_data_uri() -> str:
+    """真实的微型 PNG：图片入站管线会解码并缩放重编码，不能再用解不出来的假 data URI。"""
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 6), (200, 30, 30)).save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
 async def test_g_image_turn_no_memory():
-    """G 图片轮不触发记忆提取。"""
-    from app.infra import models
-    models._cache["vlm"] = ScriptedModel(script=[AIMessage(content="分析图里的苹果")])
+    """G 图片轮：图片由主管直接看（不再经 VLM 翻译），事件只记原话 / 是否带图 / 张数，不触发记忆提取。"""
     root, fam, mm = await _install([AIMessage(content="看图回复")], [FA_DONE])
     mem_calls.clear()
-    r = await cs.process_message("看这个图", image_url="data:image/png;base64,AAAA", identity=ID)
+    r = await cs.process_message("看这个图", image_url=_tiny_png_data_uri(), identity=ID)
     await asyncio.sleep(0.05)
     assert r.text == "看图回复"
     assert len(mem_calls) == 0, f"图片轮不应触发记忆提取，实际: {mem_calls}"
     evs = _env.store.get_events(_sid(), types=["user_message"])
-    assert evs[0].payload["has_image"] is True and evs[0].payload["processed_text"] == "分析图里的苹果"
+    assert evs[0].payload == {"text": "看这个图", "has_image": True, "image_count": 1}, evs[0].payload
     assert "base64" not in json.dumps(evs[0].payload), "图片字节不得进事件日志"
+    assert mm.seen[0].endswith("[附 1 张图片]\n看这个图"), "主管看到的是 占位 + 原话（本夹具没挂水合中间件，不会展开图片）"
+    assert image_stash.stats()["items"] == 1, "图片只在进程内存里"
 
 
 async def test_h_restart_recovery():

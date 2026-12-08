@@ -617,50 +617,52 @@ def _capture_create(build):
 
 
 def test_c10_steering_middleware():
-    """C10 运行中插话的中间件装配：只有 cloud 主图（且 STEERING_ENABLED）带 SteeringMiddleware，追加在末尾，ToolCallLimitMiddleware 仍是第一项；
-    cloud 下开关关闭、desktop 的 owner / member 图、两种形态的 scheduled 图都不带它。"""
+    """C10 主管图的中间件装配：交互主图（desktop 的 owner / member、cloud 的共用图）都是 [ToolCallLimitMiddleware, VisionHydrationMiddleware]，
+    只有 cloud 主图（且 STEERING_ENABLED）再在末尾追加 SteeringMiddleware，ToolCallLimitMiddleware 仍是第一项；
+    cloud 下开关关闭、desktop 的各张图都不带 steering；两种形态的 scheduled 图不挂任何识图或插话中间件（无人值守，没有用户图片）。"""
     from langchain.agents.middleware import ToolCallLimitMiddleware
-    from app.runtime import steering
+    from app.runtime import image_stash, steering
 
     kinds = lambda g: [type(m) for m in g["middleware"]]
+    vision = image_stash.VisionHydrationMiddleware
     quiet = io.StringIO()
 
-    # ① cloud 主图（owner 与 member 共用）：[ToolCallLimitMiddleware, SteeringMiddleware]
+    # ① cloud 主图（owner 与 member 共用）：[ToolCallLimitMiddleware, VisionHydrationMiddleware, SteeringMiddleware]
     with contextlib.redirect_stdout(quiet):
         _built, graphs, _builds, calls = _run_cloud_build()
     assert calls == [] and len(graphs) == 1
-    assert kinds(graphs[0]) == [ToolCallLimitMiddleware, steering.SteeringMiddleware], kinds(graphs[0])
+    assert kinds(graphs[0]) == [ToolCallLimitMiddleware, vision, steering.SteeringMiddleware], kinds(graphs[0])
     mws = graphs[0]["middleware"]
     assert isinstance(mws[0], ToolCallLimitMiddleware) and mws[0].tool_name == "task" and mws[0].run_limit == 12
     assert mws[0].exit_behavior == "continue"
     # 带 Modal 的变体（多一个云端 CodeAgent）也一样
     with contextlib.redirect_stdout(quiet), _code_enabled():
         _built, graphs, _builds, calls = _run_cloud_build()
-    assert kinds(graphs[0]) == [ToolCallLimitMiddleware, steering.SteeringMiddleware], kinds(graphs[0])
+    assert kinds(graphs[0]) == [ToolCallLimitMiddleware, vision, steering.SteeringMiddleware], kinds(graphs[0])
 
-    # ② cloud 下 STEERING_ENABLED=False：只有 ToolCallLimitMiddleware（开关在构建时现读）
+    # ② cloud 下 STEERING_ENABLED=False：没有 SteeringMiddleware（开关在构建时现读），识图中间件仍在
     with _patched(config, STEERING_ENABLED=False), contextlib.redirect_stdout(quiet):
         _built, graphs, _builds, calls = _run_cloud_build()
-    assert calls == [] and kinds(graphs[0]) == [ToolCallLimitMiddleware], kinds(graphs[0])
+    assert calls == [] and kinds(graphs[0]) == [ToolCallLimitMiddleware, vision], kinds(graphs[0])
 
-    # ③ cloud 的 scheduled 图恰好 1 项（定时任务不碰 steering），主图仍带它
+    # ③ cloud 的 scheduled 图恰好 1 项（定时任务不碰 steering，也不碰识图），主图不变
     with contextlib.redirect_stdout(quiet), _scheduler_enabled():
         _built, graphs, _builds, calls = _run_cloud_build()
     member_g, sched_g = graphs
-    assert kinds(member_g) == [ToolCallLimitMiddleware, steering.SteeringMiddleware], kinds(member_g)
+    assert kinds(member_g) == [ToolCallLimitMiddleware, vision, steering.SteeringMiddleware], kinds(member_g)
     assert kinds(sched_g) == [ToolCallLimitMiddleware] and sched_g["middleware"][0].run_limit == 6, kinds(sched_g)
 
-    # ④ desktop（STEERING_ENABLED 默认为真也一样）：member / owner / scheduled 图都不含 SteeringMiddleware
+    # ④ desktop（STEERING_ENABLED 默认为真也一样）：member / owner 图是 [ToolCallLimit, VisionHydration]，scheduled 图只有 ToolCallLimit
     assert config.STEERING_ENABLED is True and config.is_cloud_mode() is False
     _agent, _experts, cap = _build_desktop_member_graph()
-    assert kinds(cap) == [ToolCallLimitMiddleware] and cap["middleware"][0].run_limit == 12, kinds(cap)
+    assert kinds(cap) == [ToolCallLimitMiddleware, vision] and cap["middleware"][0].run_limit == 12, kinds(cap)
 
     async def fake_init():
         return None
 
     with _patched(mcp_service, initialize_mcp=fake_init, get_tools_by_server=lambda name: []):
         cap = _capture_create(lambda: asyncio.run(orchestrator._build_owner_agent(MemorySaver())))
-        assert kinds(cap) == [ToolCallLimitMiddleware] and cap["middleware"][0].run_limit == 12, kinds(cap)
+        assert kinds(cap) == [ToolCallLimitMiddleware, vision] and cap["middleware"][0].run_limit == 12, kinds(cap)
         with _scheduler_enabled():
             cap = _capture_create(lambda: orchestrator._build_scheduled_agent(MemorySaver()))
         assert kinds(cap) == [ToolCallLimitMiddleware] and cap["middleware"][0].run_limit == 6, kinds(cap)

@@ -33,7 +33,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app import config
 from app.infra import models, mcp_service, modal_sandbox
-from app.runtime import steering
+from app.runtime import image_stash, steering
 from app.tools import amap, knowledge_tools, markitdown_tool, schedule_tools, session_tools
 from app.agents.prompts import (
     CLOUD_MAIN_AGENT_PROMPT,
@@ -350,7 +350,10 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
     if cloud:
         _assert_cloud_graph_safe(supervisor_tools, subagents, vetted_code=code)
 
-    middleware = [ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue")]
+    middleware = [
+        ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"),
+        image_stash.build_vision_hydration_middleware(),     # 用户图片只在发给主管模型的瞬间还原；scheduled 图没有用户图片，不挂
+    ]
     if cloud and config.STEERING_ENABLED:       # 运行中插话：只挂在 cloud 的主图上，追加在末尾（ToolCallLimitMiddleware 仍是第一项）
         middleware.append(steering.build_steering_middleware())
 
@@ -374,7 +377,7 @@ async def _build_owner_agent(checkpointer: BaseCheckpointSaver):
     - 子专家: 声明式接入 (task 委派)，包含 FileAgent / DesktopAgent / BrowserAgent 等全部 7 个专家
     - 主管工具: get_current_time（时间类问题由主管就地回答，不再委派）、
       get_session_events / search_session_history（只读回溯会话记录，直接挂在主管上，不经 task 委派）
-    - 中间件: ToolCallLimitMiddleware 防御 task 工具死循环
+    - 中间件: ToolCallLimitMiddleware 防御 task 工具死循环；VisionHydrationMiddleware 在发给模型的瞬间还原用户图片
     """
     # 配置中间件
     middleware = [
@@ -382,7 +385,8 @@ async def _build_owner_agent(checkpointer: BaseCheckpointSaver):
             tool_name="task",
             run_limit=12,
             exit_behavior="continue",
-        )
+        ),
+        image_stash.build_vision_hydration_middleware(),
     ]
 
     decl_subagents = _declarative_subagents()  # [Knowledge, Media, Map, Browser]

@@ -25,31 +25,32 @@ process_message 只负责“写入入站事件 + wake(session_id)”，wake 不�
   也不进 steering 的补充队列（它们是斜杠命令）。/archive 是软删除（sessions.archived_at），归档后该会话在聊天链路里完全不可见，
   同时尽力释放它的 checkpoint 线程、挂起态与沙箱 / inbox（_cleanup_session_resources：失败只打印警告，不改变归档结果）；
   /export 纯代码从事件日志渲染 Markdown（不调用 LLM、不写库），文件经 ChatReply.files 交给 QQ 插件 / CLI 发送。
+- 原生识图：用户的图片由主管模型直接看，不再经过 VLM 翻译。入站时 image_intake 校验 / 下载 / 缩放重编码，图片字节只放进
+  runtime/image_stash 的进程内存；user_message 事件只记 {"text", "has_image", "image_count"}，图状态里的消息是纯文字占位
+  （additional_kwargs 带不透明的引用 id），真正的图片只在 VisionHydrationMiddleware 发请求给模型的那一瞬间还原。
+  事件写入后立即同步绑定引用（_emit_user_message）；/reset 与归档清空该会话的图片，/new、/switch 不清。详见 README 2.15。
 """
 
 import asyncio
-import base64
 import dataclasses
 import re
 import time
 import traceback
 from dataclasses import dataclass, field
 from typing import Optional, Sequence, Set, Any
-import httpx
 
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, RemoveMessage
+from langchain_core.messages import HumanMessage, AIMessage, RemoveMessage
 from langgraph.types import Command
 from langgraph.errors import GraphRecursionError
 
 from app import config
 from app.agents import orchestrator
 from app.memory import injector, extractor
-from app.services import startup, session_log, file_staging, scheduler_service, task_commands
-from app.runtime import outbox, hitl, cli_logger, steering
+from app.services import startup, session_log, file_staging, scheduler_service, task_commands, image_intake
+from app.runtime import outbox, hitl, cli_logger, steering, image_stash
 from app.infra import models, session_store, checkpointer, modal_sandbox, schedule_store
 from app.utils.text import extract_text
 from app.utils.files import IncomingFile, format_file_size
-from app.utils.images import guess_mime_type
 from app.utils import schedule_time
 from app.utils.context import RequestContext, set_request_context, reset_request_context
 from app.utils.identity import OWNER_USER_ID, Identity, invalid_owner_ids, validate_user_id
@@ -157,6 +158,7 @@ def _reset_runtime_state() -> None:
     _member_sem = None
     _member_code_enabled = False
     file_staging.reset_runtime_state()
+    image_stash.reset_runtime_state()
 
 
 def _identity_consistent(identity: Any) -> bool:
@@ -170,32 +172,21 @@ def _identity_consistent(identity: Any) -> bool:
         return False
 
 
-async def _load_image_as_data_uri(image_url: str) -> Optional[str]:
-    """
-    下载或读取图片，转成 data: URI。
-    超时 15 秒，大小上限 5MB。
-    """
-    try:
-        if image_url.startswith("http://") or image_url.startswith("https://"):
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.get(image_url)
-                resp.raise_for_status()
-                img_bytes = resp.content
-                if len(img_bytes) > 5 * 1024 * 1024:
-                    print(f"[WARN] 远程图片超过 5MB 限制: {len(img_bytes)} 字节")
-                    return None
-        elif image_url.startswith("data:"):
-            return image_url
-        else:
-            print(f"[WARN] 未知的图片路径或 URL: {image_url}")
-            return None
-
-        mime = guess_mime_type(img_bytes)
-        b64_str = base64.b64encode(img_bytes).decode("utf-8")
-        return f"data:{mime};base64,{b64_str}"
-    except Exception as e:
-        print(f"[ERROR] 读取/下载图片失败: {e}")
-        return None
+def _image_sources(image_url: Optional[str | Sequence[str]]) -> tuple[str, ...]:
+    """process_message 的 image_url 可以是单个字符串（一张图）或字符串序列（多张）：归一成去重保序的元组，空值与空白项丢弃。"""
+    if not image_url:
+        return ()
+    items = [image_url] if isinstance(image_url, str) else list(image_url)
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        source = item.strip()
+        if source and source not in seen:
+            seen.add(source)
+            out.append(source)
+    return tuple(out)
 
 
 def get_active_session_id(*, user_id: str) -> str:
@@ -594,12 +585,14 @@ async def _target_or_active(store, uid: str, arg: str):
 async def _cleanup_session_resources(sid: str, identity: Identity) -> None:
     """归档之后释放这个会话的重资源。尽力而为、永不抛：每一步独立 try/except，失败只打印一行警告，不改变归档结果。
 
+    - 该会话在进程内存里的用户图片（image_stash）；
     - checkpoint 线程（连带挂起的 HITL 中断）；turn_state 已由 archive_session 在同一个事务里清掉，这里不再重复；
     - desktop 下的 owner：只清该会话的宿主机 inbox；
     - 其余（member，以及 cloud 下的 owner）：终止这个 (用户, 会话) 的云端沙箱；
     - 不重置本机 Docker 沙箱：它是进程级全局的，不属于任何会话（README 已知限制 16：/new、/switch 不动它，归档同理）。
     """
     uid = identity.user_id
+    image_stash.clear_session(sid)                    # 进程内存里的用户图片：同步、不会失败
     if _checkpointer is not None:
         try:
             await _checkpointer.adelete_thread(sid)
@@ -707,6 +700,7 @@ async def _cmd_reset(turn_start: float, identity: Identity) -> ChatReply:
     uid = identity.user_id
     store = session_store.get_store()
     sid = store.get_active_session_id(user_id=uid)
+    image_stash.clear_session(sid)                    # 上下文清空后，原来的图片也不再可见
     if _checkpointer is not None:
         await _checkpointer.adelete_thread(sid)
     store.clear_turn_state(sid)
@@ -856,59 +850,54 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
 # 消息入口：写入入站事件 -> wake(session_id)
 # ══════════════════════════════════════════════════════════════════════════════
 
-async def _prepare_user_input(
+async def _prepare_images(
     text: str,
-    image_url: Optional[str],
+    image_url: Optional[str | Sequence[str]],
     turn_start: float,
-) -> tuple[Optional[str], Optional[ChatReply]]:
-    """新消息前置准备：图片 VLM 意图翻译。返回 (processed_text, 提前结束的回复)。"""
-    processed_text = text
-    if image_url:
-        data_uri = await _load_image_as_data_uri(image_url)
-        if not data_uri:
-            cli_logger.log_turn_end("图片处理失败，请稍后重试。", 0, False, time.perf_counter() - turn_start)
-            return None, ChatReply("图片处理失败，请稍后重试。", [])
+) -> tuple[Optional[list[str]], Optional[ChatReply]]:
+    """新消息前置准备：把用户的图片校验 / 下载 / 缩放重编码成 data URI。返回 (data_uris, 提前结束的回复)。
 
-        sys_prompt = (
-            "你现在是一个意图翻译官。用户的系统中有一套纯文本的工具链（包括菜谱检索、高德地图、资料库等）。"
-            "请观察用户上传的图片，结合用户的文字描述，识别出图片中的核心实体（如具体食材、地名、人物等），并将其转化为一句精简的纯文本请求。\n"
-            "【示例】用户发了西红柿和鸡蛋的图片+文字'我能吃啥' -> 你的输出：'查询使用西红柿和鸡蛋制作的菜谱'。\n"
-            "请只输出翻译后的纯文本指令，不要包含任何多余的解释。"
+    - 没有图片：返回 ([], None)；无文字也无图的空消息返回 (None, None)，调用方静默结束；
+    - 任何一张失败：整条消息返回固定的中文错误，不写事件、不调模型、不降级（错误文案不含 URL）。"""
+    sources = _image_sources(image_url)
+    if not sources:
+        if not text.strip():
+            cli_logger.log_turn_end("（空消息）", 0, False, time.perf_counter() - turn_start)
+            return None, None
+        return [], None
+    try:
+        return await image_intake.load_images(sources), None
+    except image_intake.ImageIntakeError as e:
+        cli_logger.log_turn_end(e.user_message, 0, False, time.perf_counter() - turn_start)
+        return None, ChatReply(e.user_message, [])
+
+
+def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Sequence[str]) -> Optional[int]:
+    """写 user_message 事件；有图时先把图放进暂存，事件写入后立即把引用绑定到 (会话, seq)。返回事件 seq。
+
+    必须是同步函数：put -> emit_event -> bind_event 三步之间不能有 await——在途那一轮的 steering 中间件随时可能来拉这个事件，
+    拉到时引用必须已经绑好。事件 payload 里没有图片字节、URL 与引用 id（引用 id 会被拼进 search_text，污染事件检索）。"""
+    if not data_uris:
+        return store.emit_event(sid, "user_message", {"text": text, "has_image": False})
+    refs = image_stash.put(uid, sid, data_uris)
+    try:
+        seq = store.emit_event(
+            sid, "user_message", {"text": text, "has_image": True, "image_count": len(data_uris)}
         )
-        content = []
-        if processed_text.strip():
-            content.append({"type": "text", "text": processed_text.strip()})
-        else:
-            content.append({"type": "text", "text": "请分析这张图片，提取其中的核心实体或需求"})
-        content.append({"type": "image_url", "image_url": {"url": data_uri}})
-
-        vlm_start = time.perf_counter()
-        try:
-            vlm_res = await models.vlm.ainvoke(
-                [
-                    SystemMessage(content=sys_prompt),
-                    HumanMessage(content=content)
-                ],
-                config={"callbacks": [cli_logger.CLIDebugCallbackHandler()]},
-            )
-            processed_text = extract_text(vlm_res.content).strip()
-            cli_logger.log_vlm_translation(processed_text, time.perf_counter() - vlm_start)
-        except Exception as e:
-            print(f"[ERROR] VLM 意图翻译失败: {e}")
-            traceback.print_exc()
-            cli_logger.log_turn_end("图片理解失败，请稍后重试。", 0, False, time.perf_counter() - turn_start)
-            return None, ChatReply("图片理解失败，请稍后重试。", [])
-
-    if not processed_text.strip():
-        cli_logger.log_turn_end("（空消息）", 0, False, time.perf_counter() - turn_start)
-        return None, None
-    return processed_text, None
+    except BaseException:
+        image_stash.evict(refs)
+        raise
+    if seq is None:                              # 没有 event_key，正常不会发生
+        image_stash.evict(refs)
+    else:
+        image_stash.bind_event(sid, seq, refs)
+    return seq
 
 
 async def _run_turn(
-    uid: str, sid: str, text: str, image_url: Optional[str], turn_start: float, *, raw_id: str = ""
+    uid: str, sid: str, text: str, image_url: Optional[str | Sequence[str]], turn_start: float, *, raw_id: str = ""
 ) -> Optional[ChatReply]:
-    """一轮普通对话（HITL 检查 -> Y/N 恢复 / 图片转文字 -> 写入入站事件 -> wake）。
+    """一轮普通对话（HITL 检查 -> Y/N 恢复 / 准备图片 -> 写入入站事件 -> wake）。
 
     跑在 _run_cancellable 创建的独立 task 里，/stop 只取消这个 task，不会波及调用方。
     """
@@ -927,15 +916,11 @@ async def _run_turn(
         cli_logger.log_turn_end(msg, 0, True, time.perf_counter() - turn_start)
         return ChatReply(msg, [], awaiting_approval=True)
 
-    # 新消息流程：图片转文字（可选）-> 写入 user_message 事件 -> wake
-    processed_text, early_reply = await _prepare_user_input(text, image_url, turn_start)
-    if early_reply is not None or processed_text is None:
+    # 新消息流程：准备图片（可选）-> 写入 user_message 事件并绑定图片引用 -> wake
+    data_uris, early_reply = await _prepare_images(text, image_url, turn_start)
+    if early_reply is not None or data_uris is None:
         return early_reply
-    store.emit_event(
-        sid,
-        "user_message",
-        {"text": text, "processed_text": processed_text, "has_image": bool(image_url)},
-    )
+    _emit_user_message(store, uid, sid, text, data_uris)
     return await wake(sid, turn_start=turn_start, raw_id=raw_id)
 
 
@@ -986,7 +971,7 @@ def _abandon_queued_followups(handle: _TurnHandle) -> None:
 
     consumed_seq 之内的事件（本轮自己和已并入的）不算被放弃，它们由 wake 的失败分支记 turn_failed。
     handle.steer 还是 None 有两种情况：desktop / 没开 steering 的轮（什么都不做）；或者 steering 生效但 wake 还没开始
-    （正在做图片翻译等）。后一种里此刻 pending 的事件都是排队的补充（本轮自己的事件还没写），同样要丢掉。
+    （正在下载 / 缩放图片等）。后一种里此刻 pending 的事件都是排队的补充（本轮自己的事件还没写），同样要丢掉。
     """
     steer = handle.steer
     if steer is None and not (handle.source == "chat" and _steering_active()):
@@ -1105,13 +1090,16 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
 
 async def process_message(
     text: str,
-    image_url: Optional[str] = None,
+    image_url: Optional[str | Sequence[str]] = None,
     *,
     identity: Identity,
     files: Optional[Sequence[IncomingFile]] = None,
 ) -> Optional[ChatReply]:
     """处理单条用户消息。不依赖 NoneBot，纯业务逻辑层。
 
+    image_url 是用户随消息发来的图片：一个字符串（https 链接或 data:image/...;base64,...）表示一张，字符串序列表示多张
+    （去重保序，最多 QQ_IMAGE_MAX_PER_MESSAGE 张）。图片由主管模型直接看，下载 / 校验失败时整条消息返回明确的中文错误。
+    形参的名字、顺序与个数被 tests/smoke_cloud_service.py 钉死：不得新增、改名或挪动。
     identity 由调用方（QQ 插件 / CLI）解析；它必须自洽，否则直接拒绝（失败即关闭，绝不回落成 owner）。
     files 是 QQ 私聊里随消息到达的文件（只有 QQ 插件在非空时才传）：落地与回执见 app/services/file_staging.py。
     返回 None 表示这一轮被 /stop 中止（调用方不应再回复）。
@@ -1145,7 +1133,7 @@ async def process_message(
 
 
 async def _process_with_files(
-    text: str, image_url: Optional[str], identity: Identity, files: Optional[Sequence[IncomingFile]]
+    text: str, image_url: Optional[str | Sequence[str]], identity: Identity, files: Optional[Sequence[IncomingFile]]
 ) -> Optional[ChatReply]:
     """文件接收的分流：纯文件消息在锁外落地并回确定性回执（不调 LLM、不占用户锁）；
     其余消息先等本用户在途的文件下载（/stop 除外），之后与没有文件时完全一致。"""
@@ -1200,7 +1188,15 @@ def _busy_reply(turn: Optional[_TurnHandle]) -> ChatReply:
 
 
 def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
-    """一轮对话失败时给用户的友好文案（打印 + log_turn_end + 构造 ChatReply）。必须在 except 块里调用：traceback.print_exc 依赖当前异常。"""
+    """一轮对话失败时给用户的友好文案（打印 + log_turn_end + 构造 ChatReply）。必须在 except 块里调用：traceback.print_exc 依赖当前异常。
+
+    vision_rejected 标记由 VisionHydrationMiddleware 在拒图的源头打上（模型对带图请求返回 400 / 413 / 422，那张图已被踢出暂存）：
+    给用户一句明确的话，而不是笼统的“处理时出了点问题”。"""
+    if getattr(exc, "vision_rejected", False):
+        traceback.print_exc()
+        msg = "当前模型无法处理这张图片，请换一张图片或用文字描述后再试。"
+        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
+        return ChatReply(msg, [])
     if isinstance(exc, GraphRecursionError):
         print(f"[WARN] 任务步骤超限 (GraphRecursionError): {exc}")
         msg = "这个任务步骤太多，我先停下了，可以拆成几步再试。"
@@ -1226,7 +1222,7 @@ def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
 
 
 async def _queue_followup(
-    text: str, image_url: Optional[str], identity: Identity, lock: asyncio.Lock
+    text: str, image_url: Optional[str | Sequence[str]], identity: Identity, lock: asyncio.Lock
 ) -> Optional[ChatReply]:
     """运行中插话（仅 cloud 且 STEERING_ENABLED）：该用户的锁被一轮普通对话占着时，补充不回忙提示，而是把消息写进事件日志后站在锁外等。
 
@@ -1258,12 +1254,10 @@ async def _queue_followup(
         t0 = time.perf_counter()
         store = session_store.get_store()
         sid = store.get_active_session_id(user_id=uid)
-        processed_text, early = await _prepare_user_input(text, image_url, t0)      # 锁外做图片 VLM 翻译
-        if early is not None or not processed_text:
+        data_uris, early = await _prepare_images(text, image_url, t0)      # 锁外下载 / 缩放图片
+        if early is not None or data_uris is None:
             return early
-        my_seq = store.emit_event(
-            sid, "user_message", {"text": text, "processed_text": processed_text, "has_image": bool(image_url)}
-        )
+        my_seq = _emit_user_message(store, uid, sid, text, data_uris)
         if my_seq is None:                       # 没有 event_key，正常不会发生
             return None
         print(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
@@ -1306,7 +1300,9 @@ async def _run_taken_over(uid: str, sid: str, my_seq: int, turn_start: float, ra
     return await wake(sid, turn_start=turn_start, raw_id=raw_id)
 
 
-async def _process_unblocked(text: str, image_url: Optional[str], identity: Identity) -> Optional[ChatReply]:
+async def _process_unblocked(
+    text: str, image_url: Optional[str | Sequence[str]], identity: Identity
+) -> Optional[ChatReply]:
     uid = identity.user_id
     parsed = _parse_command(text)
 
@@ -1479,11 +1475,16 @@ def _steer_enrich(session_id: str, user_id: str):
 async def _run_user_message(session_id: str, user_id: str, ev: Any, agent: Any, cfg: dict, turn_start: float) -> ChatReply:
     payload = ev.payload
     text = str(payload.get("text", ""))
-    processed_text = str(payload.get("processed_text") or text)
     has_image = bool(payload.get("has_image"))
+    refs = image_stash.refs_for_event(session_id, ev.seq) if has_image else ()
+    query = text
+    if has_image and not refs:                      # 入队后被 /reset 清掉等（正常走不到）：别让模型对着一条空消息瞎答
+        query = f"{text}\n{image_stash.GONE_NOTE}" if text else image_stash.GONE_NOTE
+    # 只有 refs 非空时才传 image_refs：没有图的轮，调用方式与以前逐字相同
+    image_kwargs = {"image_refs": refs} if refs else {}
 
     outbox.begin()
-    messages = await asyncio.to_thread(injector.build_initial_messages, processed_text, user_id=user_id)
+    messages = await asyncio.to_thread(injector.build_initial_messages, query, user_id=user_id, **image_kwargs)
     try:
         first_content = getattr(messages[-1], "content", "") if messages else ""
         if isinstance(first_content, str) and "<long_term_memory>" in first_content:
@@ -1506,7 +1507,8 @@ async def _run_user_message(session_id: str, user_id: str, ev: Any, agent: Any, 
     )
     if steer is not None:
         await _recheck_followups(agent, cfg, steer, t0)
-    # 有图片的轮不提取记忆（用户原话不含图片内容）；并入的补充（不含带图的）原话一并交给记忆提取
+    # 有图片的轮不提取记忆：提取器很吝啬，而图片轮的原话常带指代（“我对这个过敏”），没有图就会变成永久注入的垃圾记忆。
+    # 并入的补充（不含带图的）原话一并交给记忆提取
     memory_text = None if has_image else (text.strip() or None)
     if steer is not None and not has_image:
         parts = [text.strip(), *steer.injected_texts[n0:]]

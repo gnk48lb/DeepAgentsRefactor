@@ -205,7 +205,7 @@ def validate_required_keys():
     # if not config.SILICON_FLOW_API_KEY:
     #     raise ValueError("未配置 SILICON_FLOW_API_KEY（知识库/记忆的嵌入与重排依赖它）")
     if not config.GEMINI_API_KEY:
-        raise ValueError("未配置 GEMINI_API_KEY（或 GOOGLE_API_KEY）；轻量工具、聊天 VLM 与记忆提取仍依赖它")
+        raise ValueError("未配置 GEMINI_API_KEY（或 GOOGLE_API_KEY）；轻量工具与记忆提取仍依赖它")
     if not config.SILICON_FLOW_API_KEY:
         raise ValueError("未配置 SILICON_FLOW_API_KEY（知识库/记忆的嵌入与重排依赖它）")
     for role, (provider, model_name) in _MIGRATED_ROLE_CONFIG.items():
@@ -328,10 +328,6 @@ def _make_utility_llm():
     return _make_gemini_chat(config.UTILITY_LLM_MODEL)
 
 
-def _make_vlm():
-    return _make_gemini_chat(config.VLM_MODEL)
-
-
 def _make_extractor_llm():
     return _make_gemini_chat(config.EXTRACTOR_LLM_MODEL)
 
@@ -350,7 +346,6 @@ _FACTORIES = {
     "knowledge_llm": _make_knowledge_llm,
     "ingestion_vlm": _make_ingestion_vlm,
     "utility_llm": _make_utility_llm,
-    "vlm": _make_vlm,
     "extractor_llm": _make_extractor_llm,
 }
 

@@ -122,7 +122,6 @@ def _role_model(env_name: str, provider: str, gemini_default: str) -> str:
 # 原硬编码 Gemini 配置（保留用于迁移对照）：
 # WORKER_LLM_MODEL = "gemini-3.5-flash-lite"
 # ORCHESTRATOR_LLM_MODEL = "gemini-3.5-flash-lite"
-# VLM_MODEL = "gemini-3.5-flash-lite"
 # BROWSER_VLM_MODEL = "gemini-3.5-flash-lite"
 # DESKTOP_VLM_MODEL = "gemini-3.5-flash-lite"
 
@@ -147,7 +146,6 @@ DESKTOP_VLM_MODEL = _role_model("DESKTOP_VLM_MODEL", DESKTOP_VLM_PROVIDER, "gemi
 
 # 轻量、低延迟调用：固定保留 Gemini
 UTILITY_LLM_MODEL = os.getenv("UTILITY_LLM_MODEL") or "gemini-3.5-flash-lite"
-VLM_MODEL = os.getenv("VLM_MODEL") or "gemini-3.5-flash-lite"
 
 # 记忆提取模型 (Memory Extraction)：后台结构化任务，固定保留 Gemini
 EXTRACTOR_LLM_MODEL = os.getenv("EXTRACTOR_LLM_MODEL") or "gemini-3.5-flash-lite"

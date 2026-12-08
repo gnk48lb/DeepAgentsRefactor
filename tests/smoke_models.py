@@ -38,7 +38,7 @@ def test_default_magpie_roles():
         assert llm._get_ls_params()["ls_provider"] == "anthropic"
         assert getattr(models, key) is llm, f"{key} 应保持惰性单例"
     assert models.worker_llm is not models.utility_llm
-    assert models.knowledge_llm is not models.vlm
+    assert not hasattr(models, "vlm"), "聊天 VLM（意图翻译）已随原生识图删除"
     assert models.knowledge_llm is not models.ingestion_vlm
     models.validate_required_keys()
 
@@ -46,7 +46,6 @@ def test_default_magpie_roles():
 def test_retained_gemini_roles():
     for key, expected in (
         ("utility_llm", "gemini-3.5-flash-lite"),
-        ("vlm", "gemini-3.5-flash-lite"),
         ("extractor_llm", "gemini-3.5-flash-lite"),
     ):
         llm = getattr(models, key)
@@ -60,7 +59,7 @@ def test_missing_gemini_key_is_scoped():
         config.GEMINI_API_KEY = None
         models._cache.clear()
         assert isinstance(models.worker_llm, ChatAnthropic), "Magpie 构造不应要求 Gemini key 或发起请求"
-        for key in ("utility_llm", "vlm", "extractor_llm"):
+        for key in ("utility_llm", "extractor_llm"):
             try:
                 getattr(models, key)
             except ValueError:

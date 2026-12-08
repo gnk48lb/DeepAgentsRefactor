@@ -8,22 +8,25 @@ tests/smoke_steering.py
   T2  发前复查：纯聊天（单次慢模型调用）期间到达的补充，撤掉草稿、带补充补跑
   T3  补跑上限：撞上限后没吃到的补充自己接管，总共 2 条回复、不丢不死循环
   T4  前一轮失败（超时）不吞补充：补充拿锁后接管
-  T5  /stop 竞态回归：5a /stop 5b 忙时 /reset 5c /block 5d wake 之前（图片翻译阶段）的 /stop；不会在中止之后又开一轮
+  T5  /stop 竞态回归：5a /stop 5b 忙时 /reset 5c /block 5d wake 之前（准备图片阶段）的 /stop；不会在中止之后又开一轮
   T6  回归：desktop / 开关关闭 / 定时任务占锁 / 忙时斜杠命令 / 没有句柄的锁 / STEERING_MAX_QUEUED，忙提示逐字不变
   T7  文件：并入的补充带它前面上传的 <uploaded_files> 块
   T8  中间件与 pull_pending 的单元行为
   T10 两个用户互不串
   T11 时间不够不补跑（补跑不放大总超时）
+  T13 带图的补充：并入后是“占位 + 真图片”，checkpoint 里没有图片字节（原生识图的 V7）
 T9（构建物）在 tests/smoke_cloud_mode.py 的 C10。
 自成一体：夹具照抄自 smoke_chat_service.py，不 import 其他 smoke 文件（它们在 import 时会改 sys.modules）。
 """
 import asyncio
+import base64
 import contextlib
 import inspect
 import io
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -49,6 +52,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
+from PIL import Image
 from deepagents import (
     create_deep_agent,
     register_harness_profile,
@@ -82,20 +86,26 @@ async def _fake_extract_memory(user_text, *, user_id):
 
 
 _stub(app.agents, "orchestrator", build_main_agents=None)
-_stub(
-    app.memory,
-    "injector",
-    build_initial_messages=lambda user_query, history_messages=None, *, user_id: [HumanMessage(content=user_query, name="user")],
-)
+def _fake_build_initial_messages(user_query, history_messages=None, *, user_id, image_refs=()):
+    """与真实 injector 一致：带图时内容是 占位 + 原话，引用 id 放在 additional_kwargs；没有图时与原来逐字相同。"""
+    if not image_refs:
+        return [HumanMessage(content=user_query, name="user")]
+    return [HumanMessage(
+        content=image_stash.placeholder_text(len(image_refs), user_query), name="user",
+        additional_kwargs={"image_refs": list(image_refs)},
+    )]
+
+
+_stub(app.memory, "injector", build_initial_messages=_fake_build_initial_messages)
 _stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
 _stub(app.services, "startup", run_global_database_init=lambda: None)
 
 from app import config  # noqa: E402
-from app.infra import checkpointer, modal_sandbox, models, sandbox, session_store  # noqa: E402
+from app.infra import checkpointer, modal_sandbox, sandbox, session_store  # noqa: E402
 from app.infra.session_store import SessionStore  # noqa: E402
-from app.runtime import steering  # noqa: E402
+from app.runtime import image_stash, steering  # noqa: E402
 from app.services import chat_service as cs  # noqa: E402
-from app.services import file_staging  # noqa: E402
+from app.services import file_staging, image_intake  # noqa: E402
 from app.utils.identity import owner_identity, resolve_platform_user  # noqa: E402
 
 ID = owner_identity()
@@ -222,7 +232,7 @@ def _restore():
 
 
 async def _install(steps=None, *, handler=None, tools=(), subagents=()) -> SteerModel:
-    """装配：真实 create_deep_agent（中间件与生产 cloud 主图一致：ToolCallLimit 在前、steering 在后）+ 真实 AsyncSqliteSaver / SessionStore。
+    """装配：真实 create_deep_agent（中间件与生产 cloud 主图一致：ToolCallLimit、VisionHydration、steering 依次排列）+ 真实 AsyncSqliteSaver / SessionStore。
     steering 中间件始终挂上：没有 SteerSession 时它必须是空操作（desktop / 开关关闭的场景靠这个证明）。"""
     global _env
     _env = _Env()
@@ -236,6 +246,7 @@ async def _install(steps=None, *, handler=None, tools=(), subagents=()) -> Steer
         subagents=list(subagents),
         middleware=[
             ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"),
+            image_stash.build_vision_hydration_middleware(),
             steering.build_steering_middleware(),
         ],
         checkpointer=_env.saver,
@@ -264,6 +275,7 @@ async def _teardown():
     global _env
     cs._agents, cs._initialized, cs._checkpointer = {}, False, None
     cs._reset_runtime_state()                  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
+    image_stash.reset_runtime_state()
     if _env is not None:
         await checkpointer.close_checkpointer(_env.saver)
         session_store.close_store()
@@ -271,7 +283,6 @@ async def _teardown():
             _env.store.close()
         shutil.rmtree(_env.base, ignore_errors=True)
         _env = None
-    models._cache.pop("vlm", None)
     _restore()
 
 
@@ -566,14 +577,18 @@ async def test_t5c_block_while_busy():
 
 
 async def test_t5d_stop_before_wake():
-    """T5d A 是图片消息，还在做图片翻译（wake 还没开始、句柄上还没有 steer）时 B 入队：这时的 /stop 也要丢掉 B。"""
+    """T5d A 是图片消息，还在准备图片（下载 / 缩放，wake 还没开始、句柄上还没有 steer）时 B 入队：这时的 /stop 也要丢掉 B。"""
     _cloud()
-    vlm_gate = Gate("识别结果")
-    models._cache["vlm"] = SteerModel(steps=[vlm_gate])
+    intake_gate = Gate(["data:image/jpeg;base64,AAAA"])
+
+    async def gated_load(sources):
+        return await intake_gate(sources)
+
+    _patch(image_intake, "load_images", gated_load)
     model = await _install(["不应出现"])
     sid = _sid()
     ta = _start("看这个", ID, image_url="data:image/png;base64,AAAA")
-    await _wait(vlm_gate.started.wait(), 10)
+    await _wait(intake_gate.started.wait(), 10)
     handle = cs._current_turns.get(OWNER)
     assert handle is not None and handle.steer is None, "此刻 wake 还没开始"
     tb = _start("补充B")
@@ -748,10 +763,10 @@ class _FakeStore:
         return list(self.events)
 
 
-def _ev(seq, text, *, processed=None, has_image=False, type_="user_message"):
+def _ev(seq, text, *, has_image=False, type_="user_message"):
     payload = {"text": text, "has_image": has_image}
-    if processed is not None:
-        payload["processed_text"] = processed
+    if has_image:
+        payload["image_count"] = 1
     return types.SimpleNamespace(seq=seq, type=type_, payload=payload)
 
 
@@ -769,7 +784,7 @@ async def test_t8_unit():
     assert spy.calls == 0
 
     # ② 游标
-    store = _FakeStore([_ev(3, "甲", processed="甲（译）"), _ev(5, "乙", has_image=True), _ev(6, "忽略我", type_="approval")])
+    store = _FakeStore([_ev(3, "甲"), _ev(5, "乙", has_image=True), _ev(6, "忽略我", type_="approval")])
     steer, token = steering.begin("sid-12345678", store)
     try:
         assert steering.current() is steer and steer.consumed_seq == 0
@@ -777,8 +792,30 @@ async def test_t8_unit():
         assert len(msgs) == 2 and all(type(m) is HumanMessage and m.name == "user" for m in msgs), msgs
         assert not any(isinstance(m, SystemMessage) for m in msgs)
         assert all(m.content.startswith("<user_followup>") for m in msgs)
-        assert msgs[0].content.endswith("\n甲（译）"), "用 processed_text"
-        assert steer.consumed_seq == 5 and steer.injected_texts == ["甲"], "带图的不进 injected_texts，用原话而不是译文"
+        assert msgs[0].content.endswith("\n甲") and not msgs[0].additional_kwargs, "正文取 payload['text']"
+        assert "图片已失效" in msgs[1].content and msgs[1].content.endswith("乙\n" + image_stash.GONE_NOTE), \
+            "带图事件在暂存里取不到图时，正文追加“图片已失效”"
+        assert not msgs[1].additional_kwargs
+        assert steer.consumed_seq == 5 and steer.injected_texts == ["甲"], "带图的不进 injected_texts（记忆提取保持现状）"
+
+        # 带图事件且暂存里有图：占位 + 原话，引用 id 放在 additional_kwargs（引用 id 不在事件 payload 里）
+        refs = image_stash.put("owner", "sid-12345678", ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,BBBB"])
+        image_stash.bind_event("sid-12345678", 7, refs)
+        ev7 = _ev(7, "丙图", has_image=True)
+        ev7.payload["image_count"] = 2
+        store.events.append(ev7)
+        store.events.append(_ev(8, "", has_image=True))
+        image_stash.bind_event("sid-12345678", 8, image_stash.put("owner", "sid-12345678", ["data:image/jpeg;base64,CCCC"]))
+        got = await steering.pull_pending()
+        assert len(got) == 2 and all(type(m) is HumanMessage and m.name == "user" for m in got)
+        assert got[0].content == steering._wrap(image_stash.placeholder_text(2, "丙图")) and got[0].content.endswith("[附 2 张图片]\n丙图")
+        assert got[0].additional_kwargs == {"image_refs": list(refs)}
+        assert got[1].content == steering._wrap("[用户发送了 1 张图片]") and len(got[1].additional_kwargs["image_refs"]) == 1
+        assert not any("AAAA" in m.content or "base64" in m.content for m in got), "正文里没有图片字节"
+        assert steer.consumed_seq == 8 and steer.injected_texts == ["甲"], "带图的补充仍不进 injected_texts"
+        steer.consumed_seq = 5                                    # 还原：后面的断言沿用原来的游标
+        store.events[:] = [e for e in store.events if e.seq not in (7, 8)]
+        image_stash.reset_runtime_state()
         assert await steering.pull_pending() == [], "同一事件不会被拉两次"
         assert await mw.abefore_model({}, None) is None
         store.events.append(_ev(4, "迟到的小 seq"))
@@ -922,6 +959,63 @@ async def test_t12_subagent_boundary():
     _assert_clean(sid)
 
 
+def _png_data_uri(w=24, h=16, color=(30, 160, 60)) -> str:
+    """真实的微型 PNG：图片入站管线会解码并缩放重编码。"""
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _checkpoint_bytes() -> bytes:
+    """checkpoints.db 里所有表的所有列拼起来：用来证明图片字节没落进 checkpoint。"""
+    out = b""
+    con = sqlite3.connect(_env.cp_path)
+    try:
+        for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+            for row in con.execute(f'SELECT * FROM "{table}"').fetchall():
+                for v in row:
+                    out += v if isinstance(v, (bytes, bytearray)) else str(v).encode("utf-8", "replace")
+    finally:
+        con.close()
+    return out
+
+
+async def test_t13_image_followup():
+    """T13 A 在跑慢工具时 B 带图到达：并入后下一次模型调用里 B 是“占位 + 真图片”，只回 1 条；事件与 checkpoint 里都没有图片字节。"""
+    _cloud()
+    gate = Gate()
+    model = await _install([_call("slow_tool"), "最终回复"], tools=[_slow_tool(gate)])
+    sid = _sid()
+    ta = _start("问题A")
+    await _wait(gate.started.wait(), 10)
+    tb = _start("看这张图", ID, image_url=_png_data_uri())
+    await _until(lambda: len(_user_events(sid)) == 2, what="B 入队")
+    ev_b = _user_events(sid)[1]
+    assert ev_b.payload == {"text": "看这张图", "has_image": True, "image_count": 1}, ev_b.payload
+    assert len(image_stash.refs_for_event(sid, ev_b.seq)) == 1, "事件写入后立即同步绑定了图片引用"
+    gate.release.set()
+    ra, rb = await _wait(asyncio.gather(ta, tb))
+
+    assert ra is not None and ra.text == "最终回复" and rb is None, (ra, rb)
+    assert model.idx == 2, model.idx
+    assert not any(isinstance(m.content, list) for m in _humans(model.calls[0])), "A 的第一次调用里没有图片"
+    merged = [m for m in _humans(model.calls[1]) if "<user_followup>" in _text(m)]
+    assert len(merged) == 1, _texts(model.calls[1])
+    blocks = merged[0].content
+    assert isinstance(blocks, list) and blocks[0]["type"] == "image_url", blocks
+    assert blocks[0]["image_url"]["url"].startswith("data:image/jpeg;base64,"), "并入的补充带的是缩放重编码后的真图片"
+    assert blocks[-1]["type"] == "text" and blocks[-1]["text"].startswith("<user_followup>"), blocks[-1]
+    assert blocks[-1]["text"].endswith("[附 1 张图片]\n看这张图"), blocks[-1]["text"]
+    n_system = lambda call: sum(isinstance(m, SystemMessage) for m in call)
+    assert merged[0].name == "user" and n_system(model.calls[1]) == n_system(model.calls[0]), "并入补充不得带来额外的 SystemMessage"
+    b64 = blocks[0]["image_url"]["url"].split(",", 1)[1]
+    blob = _checkpoint_bytes()
+    for needle in (b"data:image", b"base64", b"image_url", b64[:48].encode(), b64[-48:].encode()):
+        assert needle not in blob, f"checkpoint 里出现了 {needle[:20]!r}"
+    assert "[附 1 张图片]".encode() in blob, "checkpoint 里只有文字占位"
+    _assert_clean(sid)
+
+
 SCENARIOS = [
     ("T0 配置项", test_t0_config),
     ("T1 步骤边界并入", test_t1_step_boundary),
@@ -943,6 +1037,7 @@ SCENARIOS = [
     ("T10 两个用户互不串", test_t10_two_users),
     ("T11 时间不够不补跑", test_t11_no_budget_no_rerun),
     ("T12 子专家执行期间到达的补充", test_t12_subagent_boundary),
+    ("T13 带图的补充（占位 + 真图片，checkpoint 无图片字节）", test_t13_image_followup),
 ]
 
 

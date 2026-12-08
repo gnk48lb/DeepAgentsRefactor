@@ -2,41 +2,100 @@
 tests/smoke_vision.py
 
 主管原生识图的离线冒烟测试：不需要 API Key / 网络 / Docker / Milvus。
+  V0  配置默认值与夹紧
   V1  image_stash：LRU、滑动 TTL、clear_session、evict、reset、跨用户 / 会话隔离、stats 不含内容
   V2  水合：窗口、标号、先图后文、过期占位、不改原对象、同步 / 异步中间件、模型拒图踢图
+  V3  真实链路（真实 chat_service + SessionStore + 严格 msgpack 的 checkpointer + 真实中间件 + 记录消息的假模型）：
+      纯图一轮、不检索 / 不提取记忆、事件 payload、两个库里没有图片字节 / URL / 引用 id、文字追问仍看得到原图、清空后退回占位
   V4  image_intake：下载错误分类、超限、重定向到内网、坏字节、像素超限、超张数、data URI、EXIF 转正、错误文案不含 URL
+  V5  chat_service：图文 + 多图、任一张失败不写事件不调模型、/reset 与归档清空暂存、bind_event 与 emit_event 之间没有 await
+  V6  模型拒图：本轮回明确文案、暂存清空、下一轮纯文字追问退回占位
+V7（插话带图）在 tests/smoke_steering.py 的 T13；V8 / V9 / V10 见后面各场景。
 """
+import ast
 import asyncio
 import base64
 import contextlib
+import inspect
 import io
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import traceback
+import types
 from pathlib import Path
+from typing import Any, List, Optional
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-# 本机 .env 里可能是 DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以这一行能压过它（本测试针对 desktop 形态）。
+# 本机 .env 里可能是 DEPLOY_MODE=cloud / 真实的 Modal 令牌 / 定时任务开关：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
 os.environ["DEPLOY_MODE"] = "desktop"
+os.environ["MODAL_DISABLED"] = "true"
+os.environ["SCHEDULER_ENABLED"] = "false"
 
 import httpx
-from langchain.agents.middleware import ModelRequest
+from langchain.agents.middleware import ModelRequest, ToolCallLimitMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from PIL import Image
+from deepagents import create_deep_agent, register_harness_profile, HarnessProfile, GeneralPurposeSubagentProfile
 
-from app import config
-from app.runtime import image_stash as stash
-from app.services import file_staging, image_intake
-from app.utils.context import RequestContext, request_context
+# ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus（同 smoke_chat_service）──
+# injector 是真实的；它依赖的 memory.store 换成记录调用的桩（search_memory 只记 query，返回空）。
+import app
+import app.agents
+import app.memory
+import app.services
+
+
+def _stub(pkg, name, **attrs):
+    m = types.ModuleType(f"{pkg.__name__}.{name}")
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    sys.modules[m.__name__] = m
+    setattr(pkg, name, m)
+    return m
+
+
+SEARCH_CALLS: list = []          # memory_store.search_memory 收到的 query
+MEM_CALLS: list = []             # extractor.extract_and_store_memory 收到的用户原话
+
+
+def _fake_search_memory(query, top_k=3, min_score=None, *, user_id):
+    SEARCH_CALLS.append(query)
+    return []
+
+
+async def _fake_extract_memory(user_text, *, user_id):
+    MEM_CALLS.append(user_text)
+
+
+_stub(app.agents, "orchestrator", build_main_agents=None)
+_stub(app.memory, "store", search_memory=_fake_search_memory)
+_stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
+_stub(app.services, "startup", run_global_database_init=lambda: None)
+
+from app import config  # noqa: E402
+from app.infra import checkpointer, modal_sandbox, sandbox, session_store  # noqa: E402
+from app.infra.session_store import SessionStore  # noqa: E402
+from app.runtime import image_stash as stash  # noqa: E402
+from app.services import chat_service as cs  # noqa: E402
+from app.services import file_staging, image_intake  # noqa: E402
+from app.utils.context import RequestContext, request_context  # noqa: E402
+from app.utils.identity import owner_identity  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MB = 1024 * 1024
+ID = owner_identity()
+OWNER = ID.user_id
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -745,6 +804,370 @@ def test_v4_file_staging_backward_compatible():
 
 
 # ═════════════════════════════════════════════════════════════════════
+# 真实链路夹具：真实 chat_service + 真实 SessionStore + 生产同款严格 msgpack 的 checkpointer
+#             + 真实 VisionHydrationMiddleware + 记录消息的假模型
+# ═════════════════════════════════════════════════════════════════════
+class VisionModel(BaseChatModel):
+    """按调用次数依次返回：handler(n, messages) 优先于 steps；返回 str 当纯文字回复；handler 里可以直接抛异常。
+    calls 记录每次调用收到的完整消息列表（已经是水合之后、真正发给模型的样子）。只用 ainvoke，所以只实现 _agenerate。"""
+    steps: List[Any] = []
+    handler: Optional[Any] = None
+    idx: int = 0
+    calls: List[Any] = []
+
+    @property
+    def _llm_type(self) -> str:
+        return "visionmodel"
+
+    def bind_tools(self, tools, **kw):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kw):
+        raise NotImplementedError("只用 ainvoke")
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kw):
+        n = self.idx
+        self.idx += 1
+        self.calls.append(list(messages))
+        out = self.handler(n, messages) if self.handler is not None else self.steps[min(n, len(self.steps) - 1)]
+        if inspect.isawaitable(out):
+            out = await out
+        msg = out if isinstance(out, AIMessage) else AIMessage(content=str(out))
+        return ChatResult(generations=[ChatGeneration(message=msg.model_copy(deep=True, update={"id": None}))])
+
+
+register_harness_profile(
+    "visionmodel",
+    HarnessProfile(
+        general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
+        excluded_tools=frozenset({"write_file", "edit_file", "delete", "execute", "ls", "glob", "grep"}),
+    ),
+)
+
+
+class _Chain:
+    """临时目录里的真实 AsyncSqliteSaver + SessionStore，主图的中间件与生产一致 [ToolCallLimit, VisionHydration]。
+    搜索记忆与记忆提取都换成记录调用的桩。用作 async 上下文管理器。"""
+
+    def __init__(self, handler=None, steps=None, **cfg):
+        self.handler, self.steps, self.cfg = handler, steps or ["好的"], cfg
+
+    async def __aenter__(self):
+        self.base = tempfile.mkdtemp(prefix="vision_")
+        self.cp_path = os.path.join(self.base, "db", "checkpoints.db")
+        self.db_path = os.path.join(self.base, "db", "sessions.db")
+        self.saver = await checkpointer.open_checkpointer(self.cp_path)
+        self.store = SessionStore(self.db_path)
+        session_store.set_store(self.store)
+        self.model = VisionModel(steps=list(self.steps), handler=self.handler)
+        agent = create_deep_agent(
+            model=self.model,
+            tools=[],
+            middleware=[
+                ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"),
+                stash.build_vision_hydration_middleware(),
+            ],
+            checkpointer=self.saver,
+        )
+        cs._agents = {"owner": agent, "member": agent}
+        cs._initialized, cs._checkpointer = True, self.saver
+        stash.reset_runtime_state()
+        self.search_calls.clear()
+        self.mem_calls.clear()
+        self._cfg = _Cfg(**self.cfg).__enter__()
+        self._orig = sandbox.reset_sandbox, modal_sandbox.reset_session
+        sandbox.reset_sandbox = lambda: None
+        modal_sandbox.reset_session = lambda *a, **k: None
+        return self
+
+    async def __aexit__(self, *exc):
+        sandbox.reset_sandbox, modal_sandbox.reset_session = self._orig
+        self._cfg.__exit__(*exc)
+        cs._agents, cs._initialized, cs._checkpointer = {}, False, None
+        cs._reset_runtime_state()                  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
+        await checkpointer.close_checkpointer(self.saver)
+        session_store.close_store()
+        self.store.close()
+        shutil.rmtree(self.base, ignore_errors=True)
+        return False
+
+    search_calls = SEARCH_CALLS
+    mem_calls = MEM_CALLS
+
+    @property
+    def sid(self) -> str:
+        return cs.get_active_session_id(user_id=OWNER)
+
+    def user_events(self):
+        return self.store.get_events(self.sid, types=["user_message"], limit=200)
+
+    def raw_blobs(self) -> bytes:
+        """checkpoints.db 里所有 BLOB / TEXT 列拼起来：用来证明图片字节没落进 checkpoint。"""
+        out = b""
+        con = sqlite3.connect(self.cp_path)
+        try:
+            for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                for row in con.execute(f'SELECT * FROM "{table}"').fetchall():
+                    for v in row:
+                        out += v if isinstance(v, (bytes, bytearray)) else str(v).encode("utf-8", "replace")
+        finally:
+            con.close()
+        return out
+
+    def raw_sessions(self) -> str:
+        """sessions.db 里所有表的所有列拼起来（payload / search_text 都在内）。"""
+        out = []
+        con = sqlite3.connect(self.db_path)
+        try:
+            for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                for row in con.execute(f'SELECT * FROM "{table}"').fetchall():
+                    out.extend(str(v) for v in row)
+        finally:
+            con.close()
+        return "\n".join(out)
+
+
+def _run_chain(coro_fn):
+    asyncio.run(coro_fn())
+
+
+def _blocks(msg):
+    """HumanMessage.content 展开成 [(type, 文字或 'IMG')]。"""
+    c = msg.content
+    if isinstance(c, str):
+        return [("text", c)]
+    return [(b["type"], "IMG" if b["type"] == "image_url" else b.get("text", "")) for b in c]
+
+
+def _last_human(call):
+    return [m for m in call if isinstance(m, HumanMessage)][-1]
+
+
+def _images_of(msg):
+    return [b["image_url"]["url"] for b in msg.content if isinstance(b, dict) and b["type"] == "image_url"] if isinstance(msg.content, list) else []
+
+
+# ═════════════════════════════════════════════════════════════════════
+# V3 真实链路：纯图一轮 → 追问仍看得到 → 暂存清掉后退回占位
+# ═════════════════════════════════════════════════════════════════════
+def test_v3_real_chain():
+    async def scenario():
+        async with _Chain(handler=lambda n, msgs: "看到了") as env:
+            png = _png(64, 48, (210, 40, 40))
+            r = await cs.process_message("", _data_uri(png), identity=ID)
+            await asyncio.sleep(0.05)
+            assert r.text == "看到了", r
+            # 纯图：模型收到 [image_url, text]，占位里没有猜意图的词
+            human = _last_human(env.model.calls[0])
+            assert _blocks(human) == [("image_url", "IMG"), ("text", "[用户发送了 1 张图片]")], _blocks(human)
+            assert human.name == "user"
+            sent_uri = _images_of(human)[0]
+            assert _decode(sent_uri).size == (64, 48), "发给模型的是缩放重编码后的 JPEG"
+            # 纯图不检索记忆、不提取记忆
+            assert env.search_calls == [], env.search_calls
+            assert env.mem_calls == [], env.mem_calls
+            # 事件 payload 恰为三个字段
+            evs = env.user_events()
+            assert len(evs) == 1 and evs[0].payload == {"text": "", "has_image": True, "image_count": 1}, evs[0].payload
+
+            # checkpoint 里只有文字占位：没有 data:image / base64 / image_url，也没有图片内容的 base64 片段
+            blob = env.raw_blobs()
+            b64 = sent_uri.split(",", 1)[1]
+            for needle in (b"data:image", b"base64", b"image_url", b64[:48].encode(), b64[-48:].encode()):
+                assert needle not in blob, f"checkpoint 里出现了 {needle[:20]!r}"
+            assert "[用户发送了 1 张图片]".encode() in blob, "占位文字在 checkpoint 里"
+            # sessions.db：payload 与 search_text 不含图片字节 / URL / 引用 id
+            raw = env.raw_sessions()
+            refs = list(stash._items.keys())
+            assert len(refs) == 1
+            for needle in ("data:image", "base64", "image_url", b64[:48], refs[0], refs[0][:8]):
+                assert needle not in raw, f"sessions.db 里出现了 {needle[:20]!r}"
+            assert env.store.search_events(refs[0][:8], user_id=OWNER) == [], "引用 id 不会被事件检索命中"
+
+            # 纯文字追问：窗口内仍能看到原图（模型收到的历史里，那条图片消息是展开的）
+            r = await cs.process_message("它是什么颜色", identity=ID)
+            assert r.text == "看到了"
+            call = env.model.calls[1]
+            humans = [m for m in call if isinstance(m, HumanMessage)]
+            assert len(humans) == 2 and _images_of(humans[0]) == [sent_uri], "追问时原图仍在窗口里"
+            assert env.search_calls == ["它是什么颜色"], "文字追问照常检索记忆（原话）"
+            await asyncio.sleep(0.05)
+            assert env.mem_calls == ["它是什么颜色"]
+
+            # 暂存被清掉之后：退回占位 + “当前不可见”，不再有图片块
+            stash.clear_session(env.sid)
+            r = await cs.process_message("那这个呢", identity=ID)
+            assert r.text == "看到了"
+            call = env.model.calls[2]
+            humans = [m for m in call if isinstance(m, HumanMessage)]
+            assert humans[0].content == f"[用户发送了 1 张图片]\n{stash.UNAVAILABLE_NOTE}", humans[0].content
+            assert all(not _images_of(m) for m in humans)
+            # 图状态里的对象一路没被改过：checkpoint 里读回来的仍是纯文字占位
+            state = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": env.sid}})
+            first = [m for m in state.values["messages"] if isinstance(m, HumanMessage)][0]
+            assert first.content == "[用户发送了 1 张图片]" and first.additional_kwargs.get("image_refs") == refs
+
+    _run_chain(scenario)
+
+
+# ═════════════════════════════════════════════════════════════════════
+# V5 chat_service：图文 + 多图 / 失败不写事件 / reset 与归档清空暂存 / bind 与 emit 之间没有 await
+# ═════════════════════════════════════════════════════════════════════
+def test_v5_chat_service_multi_image():
+    async def scenario():
+        async with _Chain(handler=lambda n, msgs: "两张都看到了") as env:
+            small, large = _png(32, 32, (255, 0, 0)), _png(96, 96, (0, 0, 255))
+            r = await cs.process_message("这两张哪个更大", (_data_uri(small), _data_uri(large)), identity=ID)
+            assert r.text == "两张都看到了"
+            human = _last_human(env.model.calls[0])
+            assert [b[0] for b in _blocks(human)] == ["text", "image_url", "text", "image_url", "text"], _blocks(human)
+            texts = [b[1] for b in _blocks(human) if b[0] == "text"]
+            assert texts == ["[图1]", "[图2]", "[附 2 张图片]\n这两张哪个更大"], texts
+            sizes = [_decode(u).size for u in _images_of(human)]
+            assert sizes == [(32, 32), (96, 96)], f"顺序与标号一致: {sizes}"
+            assert env.search_calls == ["这两张哪个更大"], "检索只收到原话（占位不参与检索）"
+            await asyncio.sleep(0.05)
+            assert env.mem_calls == [], "图片轮不提取记忆"
+            assert env.user_events()[0].payload == {"text": "这两张哪个更大", "has_image": True, "image_count": 2}
+
+            # 失败：任一张失败 → 整条消息返回明确的中文错误，不写事件、不调模型
+            before_events, before_calls = len(env.user_events()), env.model.idx
+            r = await cs.process_message("看这个", ("data:image/png;base64,AAAA",), identity=ID)
+            assert r.text == "图片格式无法解析或分辨率过高，请换一张再试。", r.text
+            r = await cs.process_message("看这个", (_data_uri(small), "data:text/plain;base64,AAAA"), identity=ID)
+            assert r.text == "图片链接无效，请重新发送。", r.text
+            with _Cfg(QQ_IMAGE_MAX_PER_MESSAGE=1):
+                r = await cs.process_message("看这个", (_data_uri(small), _data_uri(large)), identity=ID)
+            assert r.text == "一次最多发送 1 张图片，请分开发送。", r.text
+            assert len(env.user_events()) == before_events and env.model.idx == before_calls
+            assert stash.stats()["items"] == 2, "失败的消息没有往暂存里留任何东西"
+
+            # 空消息仍然静默结束；单个字符串形式的 image_url 仍可用
+            assert await cs.process_message("", None, identity=ID) is None
+            r = await cs.process_message("", _data_uri(small), identity=ID)
+            assert r.text == "两张都看到了" and stash.stats()["items"] == 3
+
+            # /reset 清空暂存
+            r = await cs.process_message("/reset", identity=ID)
+            assert "已清空" in r.text and stash.stats() == {"items": 0, "events": 0}, stash.stats()
+
+            # /archive 同样清空（先发一张图，再归档当前会话）
+            await cs.process_message("再看一张", _data_uri(small), identity=ID)
+            assert stash.stats()["items"] == 1
+            r = await cs.process_message("/archive", identity=ID)
+            assert "已归档" in r.text and stash.stats()["items"] == 0, (r.text, stash.stats())
+
+            # /new、/switch 不清：切回旧会话时窗口内的图仍可见
+            old_sid = env.sid
+            await cs.process_message("留给旧会话", _data_uri(large), identity=ID)
+            assert stash.stats()["items"] == 1
+            await cs.process_message("/new", identity=ID)
+            assert stash.stats()["items"] == 1 and env.sid != old_sid
+            await cs.process_message(f"/switch {old_sid[:8]}", identity=ID)
+            await cs.process_message("还能看到吗", identity=ID)
+            humans = [m for m in env.model.calls[-1] if isinstance(m, HumanMessage)]
+            assert any(_images_of(m) for m in humans), "切回旧会话后窗口内的图仍然可见"
+
+    _run_chain(scenario)
+
+
+def test_v5_bind_event_has_no_await_gap():
+    """bind_event 必须在 emit_event 之后、下一个 await 之前同步调用（在途那一轮的 steering 中间件随时可能来拉这个事件）。"""
+    assert not inspect.iscoroutinefunction(cs._emit_user_message), "_emit_user_message 必须是同步函数"
+    tree = ast.parse(inspect.getsource(cs._emit_user_message))
+    assert not any(isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith)) for n in ast.walk(tree)), "函数体里不得有 await"
+
+    async def scenario():
+        ticks = {"n": 0}
+
+        async def ticker():
+            while True:
+                ticks["n"] += 1
+                await asyncio.sleep(0)
+
+        async with _Chain() as env:
+            seen = {}
+            real_emit, real_bind = env.store.emit_event, stash.bind_event
+
+            def spy_emit(*a, **k):
+                seq = real_emit(*a, **k)
+                if a[1] == "user_message":
+                    seen["after_emit"] = ticks["n"]
+                return seq
+
+            def spy_bind(*a, **k):
+                seen["at_bind"] = ticks["n"]
+                return real_bind(*a, **k)
+
+            env.store.emit_event = spy_emit
+            stash.bind_event = spy_bind
+            task = asyncio.create_task(ticker())
+            try:
+                await cs.process_message("看", _data_uri(_png()), identity=ID)
+            finally:
+                task.cancel()
+                stash.bind_event = real_bind
+                env.store.emit_event = real_emit
+            assert "after_emit" in seen and "at_bind" in seen, seen
+            assert seen["after_emit"] == seen["at_bind"], f"emit 与 bind 之间让出过事件循环: {seen}"
+
+    _run_chain(scenario)
+
+
+# ═════════════════════════════════════════════════════════════════════
+# V6 模型拒图
+# ═════════════════════════════════════════════════════════════════════
+def test_v6_model_rejects_image():
+    class Rejected(Exception):
+        status_code = 400
+
+    def handler(n, msgs):
+        if any(_images_of(m) for m in msgs if isinstance(m, HumanMessage)):
+            raise Rejected("image too large")
+        return "文字我看懂了"
+
+    async def scenario():
+        async with _Chain(handler=handler) as env:
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                r = await cs.process_message("看这个", _data_uri(_png()), identity=ID)
+            assert r.text == "当前模型无法处理这张图片，请换一张图片或用文字描述后再试。", r.text
+            assert stash.stats()["items"] == 0, "被拒的图片已踢出暂存"
+            assert env.model.idx == 1
+            assert "base64" not in printed.getvalue()
+            # 事件日志里记了这一轮失败，但没有图片内容
+            assert [e.payload.get("reason") for e in env.store.get_events(env.sid, types=["turn_failed"], limit=10)] == ["error"]
+
+            # 下一轮纯文字追问正常：模型看到的是占位 + “当前不可见”，不再带图
+            r = await cs.process_message("那用文字说吧，是一张红色的图", identity=ID)
+            assert r.text == "文字我看懂了", r.text
+            humans = [m for m in env.model.calls[-1] if isinstance(m, HumanMessage)]
+            assert humans[0].content == f"[附 1 张图片]\n看这个\n{stash.UNAVAILABLE_NOTE}", humans[0].content
+            assert all(not _images_of(m) for m in humans)
+            # 再来一次也不会重复被拒
+            r = await cs.process_message("继续", identity=ID)
+            assert r.text == "文字我看懂了"
+
+            # 非图片原因的 400（请求里没有图）不打标记：走通用失败文案
+            r = await cs.process_message("普通问题", identity=ID)
+            assert r.text == "文字我看懂了"
+
+    _run_chain(scenario)
+
+    def always_400(n, msgs):
+        raise Rejected("bad request")
+
+    async def scenario_text_only():
+        async with _Chain(handler=always_400) as env:
+            quiet = io.StringIO()
+            with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+                r = await cs.process_message("纯文字", identity=ID)
+            assert r.text == "处理时出了点问题，请稍后再试", "没带图时的 400 与图片无关：走通用失败文案"
+
+    _run_chain(scenario_text_only)
+
+
+# ═════════════════════════════════════════════════════════════════════
 # 汇总
 # ═════════════════════════════════════════════════════════════════════
 SCENARIOS = [
@@ -762,6 +1185,10 @@ SCENARIOS = [
     ("V4.5 intake：超张数 / data URI / EXIF 转正", test_v4_count_and_data_uri_and_exif),
     ("V4.6 intake：错误文案与日志不含 URL", test_v4_errors_never_leak_url),
     ("V4.7 file_staging._download 与 encode_image_bytes 向后兼容", test_v4_file_staging_backward_compatible),
+    ("V3 真实链路：纯图 / 两个库无图片字节 / 追问仍可见 / 清空后退回占位", test_v3_real_chain),
+    ("V5.1 chat_service：多图、失败不写事件、reset / 归档清暂存、new / switch 不清", test_v5_chat_service_multi_image),
+    ("V5.2 bind_event 与 emit_event 之间没有 await", test_v5_bind_event_has_no_await_gap),
+    ("V6 模型拒图：明确文案、踢出暂存、下一轮退回占位", test_v6_model_rejects_image),
 ]
 
 

@@ -10,6 +10,11 @@
 
 并入模型的消息只能是 HumanMessage(name="user")，绝不能是 SystemMessage：历史里出现 SystemMessage 会让 Gemini 的前缀缓存失效
 （见 app/memory/injector.py 的“前缀静态原则”）。
+
+带图的补充：事件 payload 只有 {"text", "has_image", "image_count"}，图片在 runtime/image_stash 里按 (会话, 事件 seq) 绑定。
+并入时消息正文是占位 + 原话（占位措辞与 injector 共用 image_stash.placeholder_text），引用 id 放在 additional_kwargs["image_refs"]；
+真正的图片由主管图里的 VisionHydrationMiddleware 在发给模型的瞬间还原，所以并入的补充与第一条消息一样“占位 + 真图片”。
+取不到暂存时（已被 /reset 清掉等）正文追加“图片已失效”。
 """
 
 import contextvars
@@ -18,6 +23,8 @@ from typing import Any, Awaitable, Callable, Optional
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage
+
+from app.runtime import image_stash
 
 # 整轮剩余时间不足这个数（秒）就不再补跑：补跑与首跑共用 AGENT_TURN_TIMEOUT_SECONDS，不放大总超时
 MIN_FOLLOWUP_BUDGET_SECONDS = 10
@@ -93,8 +100,16 @@ async def pull_pending(steer: Optional[SteerSession] = None) -> list[HumanMessag
     messages: list[HumanMessage] = []
     for ev in events:
         payload = ev.payload if isinstance(ev.payload, dict) else {}
-        body = str(payload.get("processed_text") or payload.get("text") or "")
-        msg = HumanMessage(content=_wrap(body), name="user")
+        body = str(payload.get("text") or "")
+        extra: dict = {}
+        if payload.get("has_image"):
+            refs = image_stash.refs_for_event(steer.session_id, ev.seq)
+            if refs:
+                body = image_stash.placeholder_text(len(refs), body)
+                extra = {"additional_kwargs": {"image_refs": list(refs)}}
+            else:                                # 暂存里已经没有这些图（已过期 / 被清掉）：别让模型对着空消息瞎答
+                body = f"{body}\n{image_stash.GONE_NOTE}" if body else image_stash.GONE_NOTE
+        msg = HumanMessage(content=_wrap(body), name="user", **extra)
         if steer.enrich is not None:
             try:
                 enriched = await steer.enrich([msg], ev)

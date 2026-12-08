@@ -398,7 +398,7 @@ from app.infra import models
 # 默认 Magpie worker 只需本地配置即可构造，且构造过程不得访问网络。
 _ = models.worker_llm
 
-for model_key in ("utility_llm", "vlm", "extractor_llm"):
+for model_key in ("utility_llm", "extractor_llm"):
     try:
         getattr(models, model_key)
         raise AssertionError(f"models.{model_key} 应在缺少 Gemini key 时抛出 ValueError")

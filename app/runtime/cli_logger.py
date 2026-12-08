@@ -320,8 +320,6 @@ def _identify_agent(messages: Any, metadata: Optional[Dict[str, Any]], serialize
             return "MainAgent (Orchestrator)"
         if "个人隐私与偏好提取官" in corpus:
             return "MemoryExtractor"
-        if "意图翻译官" in corpus:
-            return "VLM (意图翻译)"
 
         # 精准匹配专家 Agent（使用否定后行断言 (?<!如果) 排除 WORKER_BASE_PROMPT 中的举例 "如果你是 MapAgent"）
         agent_match = re.search(r"(?<!如果)你是\s*([A-Za-z]+Agent)", corpus)
@@ -430,8 +428,6 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             prompt_corpus = "\n".join(prompts) if prompts else ""
             if "个人隐私与偏好提取官" in prompt_corpus:
                 agent_name = "MemoryExtractor"
-            elif "意图翻译官" in prompt_corpus:
-                agent_name = "VLM (意图翻译)"
             else:
                 agent_name = _identify_agent(None, metadata, serialized)
 
@@ -736,31 +732,32 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             pass
 
 
-def log_turn_start(text: str, image_url: Optional[str] = None) -> None:
-    """打印新一轮请求开始横幅（含时间戳、用户原话、是否附带图片）"""
+def _image_count(image_url: Any) -> int:
+    """日志里只显示张数：image_url 可以是一个字符串或字符串序列；链接与 base64 绝不打印。"""
+    if not image_url:
+        return 0
+    if isinstance(image_url, str):
+        return 1
+    try:
+        return sum(1 for item in image_url if item)
+    except TypeError:
+        return 1
+
+
+def log_turn_start(text: str, image_url: Any = None) -> None:
+    """打印新一轮请求开始横幅（含时间戳、用户原话、是否附带图片及张数）"""
     try:
         if not is_debug_enabled():
             return
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        has_img = "是 (已附带图片)" if image_url else "否"
+        n_images = _image_count(image_url)
+        has_img = f"是 ({n_images} 张图片)" if n_images else "否"
         clean_text = _format_preview(text, max_chars=300)
         lines = [
             f"📥 [新请求] {timestamp} | 附带图片: {has_img}",
             f"用户输入: {clean_text}",
         ]
         print_banner(lines, color=FG_CYAN)
-    except Exception:
-        pass
-
-
-def log_vlm_translation(translated_text: str, elapsed: float) -> None:
-    """当用户发图触发 VLM 意图翻译时，打印耗时与转换后的纯文本指令"""
-    try:
-        if not is_debug_enabled():
-            return
-        title = f"👁️ [VLM 意图翻译] (耗时 {elapsed:.2f}s)"
-        content = f"指令转换: {_format_preview(translated_text)}"
-        print_box(title, content, color=FG_CYAN)
     except Exception:
         pass
 
