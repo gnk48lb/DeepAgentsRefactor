@@ -325,9 +325,11 @@ def test_h_member_prompt():
 
 # 主管提示词的基线哈希：MAIN_AGENT_PROMPT 与 MEMBER_MAIN_AGENT_PROMPT 在加入【两类知识】分流段落、
 # 并把【何时委派 vs 直接回答】首句改成“① 已有完整信息 / ② 确有把握的稳定原理”之后重算；
-# member 变体把占位句换回台北例句之后仍与同一个哈希相同（证明这些改动之外一个字节都没动）
-_MAIN_PROMPT_SHA256 = "056c2cdc765e6cca9ae723b876b3b9d9df93882b651d3d26fb540cf20881c7b9"
-_STAGE1_MEMBER_PROMPT_SHA256 = "4c8469f9df0f842151f3c3ef2b1ba406ec3d36f279f77d205a84ea818f442580"
+# member 变体把占位句换回台北例句之后仍与同一个哈希相同（证明这些改动之外一个字节都没动）。
+# 原生识图（主管直接看用户图片）之后再次重算：新增共用的【用户图片】一节（prompts._USER_IMAGE_SECTION，插在【图文分离】/【长期记忆】之前），
+# 并把【图文分离】里“你看不到图片本身”收窄为“你看不到专家生成的图片本身”；定时任务提示词没动，它们的哈希保持不变
+_MAIN_PROMPT_SHA256 = "cf6aab740b87d85df0901dec001147f5f9f1ed17919ccd39d2dde1fbc087f6e1"
+_STAGE1_MEMBER_PROMPT_SHA256 = "6d951f67feeb3bed760a2351f6cfeb53d9d62b0f9dc597d5858c58dad752e432"
 _NEUTRAL_ADDRESS = "用户当前位置在（此处写用户给出的具体地址），请搜索附近的菜市场"
 _TAIPEI_ADDRESS = "用户当前位置在台北市信义区市府路1号，请搜索附近的菜市场"
 _CODE_TOOL_NAMES = {"execute_python_code", "ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute"}

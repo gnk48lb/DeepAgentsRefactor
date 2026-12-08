@@ -84,10 +84,12 @@ CLOUD_KNOWLEDGE_TOOLS = ["rag", "web_search", "read_webpage_content"]
 UID = "member001"                      # 合法的 openid 形状
 
 # 主管提示词加入【两类知识】分流段落、并改写【何时委派 vs 直接回答】首句之后重算的基线：
-# web_read=False 时 build_member_main_prompt 必须与它们逐字节相同
-_PRE_MEMBER_SHA256 = "fec2d47d9c241fb314136b7faad323f9527056c0e842b62d89b895f44d800373"
-_PRE_MEMBER_CODE_NET_SHA256 = "c0f050dd361f4f43d95276a89a4745911e90c006a8de351a3aecfe61e6f9dacd"       # MODAL_BLOCK_NETWORK=False
-_PRE_MEMBER_CODE_BLOCKED_SHA256 = "82b99c32a07957a697f85da8c1f96b4994524f34009188af938c72b8097d88dd"   # MODAL_BLOCK_NETWORK=True
+# web_read=False 时 build_member_main_prompt 必须与它们逐字节相同。
+# 原生识图之后再次重算（前三个）：member 模板新增共用的【用户图片】一节，带 CodeAgent 的变体里【图文分离】那句收窄为
+# “你看不到专家生成的图片本身”；两个定时任务哈希（_PRE_SCHEDULED_SHA256 / _PRE_SCHED_SECTION_SHA256）保持不变，用来证明没有误伤
+_PRE_MEMBER_SHA256 = "05dc14f01155613039bfb17f8d89d42ff955beff30a6311d44bdf853908ada61"
+_PRE_MEMBER_CODE_NET_SHA256 = "b62592d433ee18cd2349568ef51b56fe2f686803bf413f0e6352562488bd2a51"       # MODAL_BLOCK_NETWORK=False
+_PRE_MEMBER_CODE_BLOCKED_SHA256 = "d3ceae9f9b17ffcf87f876f8d560034b83ae34b6bfb26a9262df40a52447cce8"   # MODAL_BLOCK_NETWORK=True
 _PRE_SCHEDULED_SHA256 = "7c6a304ebd8696917b41bdc5d9af83a84ca6d885b8936399e81ed522fc4005af"
 _PRE_SCHED_SECTION_SHA256 = "7a17abdff9664e5f5dc8524196493d67d936203417a407f41c8eefc37c286d27"  # 调度说明里的天气示例由北京改成台北
 

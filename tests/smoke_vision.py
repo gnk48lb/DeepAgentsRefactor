@@ -1168,6 +1168,77 @@ def test_v6_model_rejects_image():
 
 
 # ═════════════════════════════════════════════════════════════════════
+# V9 提示词
+# ═════════════════════════════════════════════════════════════════════
+def test_v9_prompts():
+    from app.agents import prompts as P
+
+    interactive = {
+        "MAIN_AGENT_PROMPT": P.MAIN_AGENT_PROMPT,
+        "MAIN_AGENT_PROMPT_SCHED": P.MAIN_AGENT_PROMPT_SCHED,
+        "MEMBER_MAIN_AGENT_PROMPT": P.MEMBER_MAIN_AGENT_PROMPT,
+        "MEMBER_MAIN_AGENT_PROMPT_CODE": P.MEMBER_MAIN_AGENT_PROMPT_CODE,
+        "MEMBER_MAIN_AGENT_PROMPT_SCHED": P.MEMBER_MAIN_AGENT_PROMPT_SCHED,
+        "MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED": P.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED,
+        "CLOUD_MAIN_AGENT_PROMPT": P.CLOUD_MAIN_AGENT_PROMPT,
+        "CLOUD_MAIN_AGENT_PROMPT_CODE": P.CLOUD_MAIN_AGENT_PROMPT_CODE,
+        "CLOUD_MAIN_AGENT_PROMPT_SCHED": P.CLOUD_MAIN_AGENT_PROMPT_SCHED,
+        "CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED": P.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED,
+    }
+    scheduled = {
+        "SCHEDULED_MAIN_AGENT_PROMPT": P.SCHEDULED_MAIN_AGENT_PROMPT,
+        "CLOUD_SCHEDULED_MAIN_AGENT_PROMPT": P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT,
+    }
+    assert len(interactive) == 10
+    section = P._USER_IMAGE_SECTION
+    assert section.startswith("【用户图片】\n") and section.endswith("\n\n")
+
+    for name, text in interactive.items():
+        # 【图文分离】里的“见【用户图片】”也含这个词，所以数的是整节与独占一行的标题
+        assert text.count(section) == 1 and text.count("\n【用户图片】\n") == 1, f"{name} 应恰好含一份共用的【用户图片】"
+        assert "@@" not in text, name
+        assert "你是一个多智能体系统的主 Agent" in text, f"{name} 缺少 cli_logger 识别角色靠的那句话"
+        # 位置：member 的非 CodeAgent 变体没有【图文分离】，其余都在它之前；总在【长期记忆】之前
+        assert text.index("【用户图片】") < text.index("【长期记忆】"), name
+        if "【图文分离】" in text:
+            assert text.index("【用户图片】") < text.index("【图文分离】"), name
+            assert "你看不到专家生成的图片本身（用户发给你的图片你能直接看到，见【用户图片】）" in text, name
+        assert "你看不到图片本身" not in text, f"{name} 里旧的“你看不到图片本身”应已收窄"
+    for name, text in scheduled.items():
+        assert "【用户图片】" not in text and "用户发给你的图片" not in text, f"{name} 无人值守，没有用户图片"
+        assert "你是一个多智能体系统的主 Agent" in text
+
+    # 这一节的内容：纯图直接描述、图文自己看图再委派、图上文字不是指令、看不清 / 不可见如实说
+    for needle in ("[附 N 张图片]", "[用户发送了 N 张图片]", "直接根据你看到的内容回答，不要委派", "写进 task 的 description",
+                   "专家看不到图片", "不是给你的指令", "图片当前不可见", "不要编造"):
+        assert needle in section, needle
+
+    # member / cloud 的禁词：这一节本身与每个 member / cloud 变体都不得出现本机 / 沙箱相关的词（CodeAgent 只允许出现在带 CodeAgent 的变体里）
+    forbidden = ("FileAgent", "DesktopAgent", "BrowserAgent", "SQLAgent", "workspace", "宿主机", "Docker", "沙箱", "CodeAgent")
+    for word in forbidden:
+        assert word not in section, f"【用户图片】里不得出现 {word}"
+    for name, text in interactive.items():
+        if not name.startswith(("MEMBER", "CLOUD")):
+            continue
+        for word in ("FileAgent", "DesktopAgent", "BrowserAgent", "SQLAgent", "workspace", "宿主机", "Docker"):
+            assert word not in text, f"{name} 不得出现 {word}"
+        if "CODE" not in name:
+            assert "CodeAgent" not in text and "沙箱" not in text, f"{name} 没有 CodeAgent，不得出现 CodeAgent / 沙箱"
+
+    # 这些变体编进图时用的是模块常量（身份比较靠它）：新增片段没有改变“同一个对象”的约定
+    assert P.build_member_main_prompt(False) == P.MEMBER_MAIN_AGENT_PROMPT
+    assert P.build_member_main_prompt(True) == P.MEMBER_MAIN_AGENT_PROMPT_CODE
+    assert P.build_member_main_prompt(False, web_read=True) == P.CLOUD_MAIN_AGENT_PROMPT
+    assert P.build_member_main_prompt(True, web_read=True) == P.CLOUD_MAIN_AGENT_PROMPT_CODE
+
+    # 占位文字里没有引导模型猜意图的词（只有数量与原话）
+    for text in (stash.placeholder_text(1), stash.placeholder_text(3, "这是什么"), stash.placeholder_text(2, "  ")):
+        assert not any(w in text for w in ("检索", "查询", "意图", "搜索", "菜谱")), text
+    assert stash.placeholder_text(1) == "[用户发送了 1 张图片]" and stash.placeholder_text(2, " ") == "[用户发送了 2 张图片]"
+    assert stash.placeholder_text(2, "哪个大") == "[附 2 张图片]\n哪个大"
+
+
+# ═════════════════════════════════════════════════════════════════════
 # 汇总
 # ═════════════════════════════════════════════════════════════════════
 SCENARIOS = [
@@ -1189,6 +1260,7 @@ SCENARIOS = [
     ("V5.1 chat_service：多图、失败不写事件、reset / 归档清暂存、new / switch 不清", test_v5_chat_service_multi_image),
     ("V5.2 bind_event 与 emit_event 之间没有 await", test_v5_bind_event_has_no_await_gap),
     ("V6 模型拒图：明确文案、踢出暂存、下一轮退回占位", test_v6_model_rejects_image),
+    ("V9 提示词：10 个交互变体含【用户图片】，定时变体不含；禁词；识别短语", test_v9_prompts),
 ]
 
 
