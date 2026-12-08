@@ -193,16 +193,24 @@ async def wait_for_pending(user_id: str) -> None:
 # 下载（owner 与 member 共用）
 # ══════════════════════════════════════════════════════════════════════════════
 
-async def _download(raw_url: str, *, limit: int, on_chunk: Callable[[bytes], None]) -> int:
+async def _download(
+    raw_url: str,
+    *,
+    limit: int,
+    on_chunk: Callable[[bytes], None],
+    timeout: Optional[float] = None,
+    noun: str = "文件",
+) -> int:
     """流式下载，每读到一块调用 on_chunk，返回总字节数。出错一律抛 FileStageError，文案固定、不含 URL。
-    总期限 QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS 覆盖连接、响应头、读流和重定向；调用方要在拿到信号量之后再调用它。"""
+    总期限覆盖连接、响应头、读流和重定向：timeout 为 None 时用 QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS；调用方要在拿到信号量之后再调用它。
+    noun 只替换“链接无效 / 链接已失效 / 是空的”三条文案里的“文件”（图片入站复用这段加固过的下载代码，见 image_intake）。"""
     url = normalize_download_url(raw_url)
     if url is None:
-        raise FileStageError("文件链接无效，请重新发送")
+        raise FileStageError(f"{noun}链接无效，请重新发送")
     client = _make_client()
     try:
         total = 0
-        async with asyncio.timeout(config.QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS):
+        async with asyncio.timeout(config.QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS if timeout is None else timeout):
             hops = 0
             while True:
                 async with client.stream("GET", url) as resp:
@@ -214,12 +222,12 @@ async def _download(raw_url: str, *, limit: int, on_chunk: Callable[[bytes], Non
                         location = resp.headers.get("location")
                         nxt = normalize_download_url(urljoin(url, location)) if location else None
                         if nxt is None:
-                            raise FileStageError("文件链接无效，请重新发送")
+                            raise FileStageError(f"{noun}链接无效，请重新发送")
                         url = nxt
                         continue
                     if status != 200:
                         if status in (403, 404, 410):
-                            raise FileStageError("文件链接已失效，请重新发送")
+                            raise FileStageError(f"{noun}链接已失效，请重新发送")
                         raise FileStageError(f"下载失败（HTTP {status}）")
                     declared = resp.headers.get("content-length", "")
                     if declared.isdigit() and int(declared) > limit:
@@ -234,7 +242,7 @@ async def _download(raw_url: str, *, limit: int, on_chunk: Callable[[bytes], Non
                             raise FileStageError("文件保存失败，请稍后重新发送") from None
                     break
         if total == 0:
-            raise FileStageError("文件是空的")
+            raise FileStageError(f"{noun}是空的")
         return total
     except FileStageError:
         raise
@@ -242,7 +250,7 @@ async def _download(raw_url: str, *, limit: int, on_chunk: Callable[[bytes], Non
         _log_download_failure(e)
         raise FileStageError("下载超时，请重新发送") from None
     except httpx.InvalidURL:
-        raise FileStageError("文件链接无效，请重新发送") from None
+        raise FileStageError(f"{noun}链接无效，请重新发送") from None
     except (httpx.HTTPError, OSError) as e:
         _log_download_failure(e)
         raise FileStageError("下载失败（网络错误）") from None

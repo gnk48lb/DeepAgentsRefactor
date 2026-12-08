@@ -293,6 +293,18 @@ QQ_FILE_INJECT_MAX_ITEMS = min(max(1, _env_int("QQ_FILE_INJECT_MAX_ITEMS", 10)),
 # 回执 / 清单里把文件名中的 "." 显示成 "[.]"，防止 QQ 把 a.py、README.md 之类当域名拒收（未经真机验证的防御假设）
 QQ_FILE_SAFE_NAMES = os.getenv("QQ_FILE_SAFE_NAMES", "true").strip().lower() in ("1", "true", "yes")
 
+# ── 主管原生识图（见 app/services/image_intake.py、app/runtime/image_stash.py 与 README 2.15）──
+# 写法同上：非法值回落默认，越界值夹紧。图片只存在于进程内存（暂存），不进 sessions.db / checkpoints.db。
+QQ_IMAGE_MAX_MB = min(max(1, _env_int("QQ_IMAGE_MAX_MB", 10)), 50)                              # 单张图片下载体积上限（MiB）
+QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS = min(max(5, _env_int("QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS", 15)), 120)  # 一条消息里全部图片的下载总期限
+QQ_IMAGE_MAX_PER_MESSAGE = min(max(1, _env_int("QQ_IMAGE_MAX_PER_MESSAGE", 4)), 9)              # 单条消息最多张数，超过整条拒绝
+VISION_IMAGE_MAX_SIDE = min(max(512, _env_int("VISION_IMAGE_MAX_SIDE", 1600)), 4096)            # 缩放后长边（像素）
+VISION_IMAGE_QUALITY = min(max(50, _env_int("VISION_IMAGE_QUALITY", 85)), 95)                   # 重编码 JPEG 质量
+VISION_STASH_MAX_ITEMS = min(max(4, _env_int("VISION_STASH_MAX_ITEMS", 64)), 1024)              # 进程内最多暂存张数（LRU）
+VISION_STASH_TTL_SECONDS = min(max(60, _env_int("VISION_STASH_TTL_SECONDS", 1800)), 86400)      # 空闲多久丢弃（用到即续期）
+VISION_HYDRATE_RECENT_MESSAGES = min(max(1, _env_int("VISION_HYDRATE_RECENT_MESSAGES", 2)), 5)  # 发给模型时还原最近几条带图消息
+VISION_HYDRATE_MAX_IMAGES = min(max(1, _env_int("VISION_HYDRATE_MAX_IMAGES", 8)), 16)           # 还原的图片总数上限
+
 
 # ── 多用户（见 README「多用户模式」）──
 def _parse_id_set(raw: str) -> frozenset:

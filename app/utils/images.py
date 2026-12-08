@@ -2,7 +2,7 @@
 
 import base64
 from io import BytesIO
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 def compress_image_to_base64(image_path: str, max_size=(1024, 1024), quality=80) -> str:
@@ -26,16 +26,20 @@ def encode_image_bytes(
     max_side: int,
     quality: int,
     max_pixels: int = 40_000_000,
+    respect_exif: bool = False,
 ) -> str | None:
-    """对传入的图片原始字节进行尺寸校验、RGB 转换、LANCZOS 缩放，并输出 JPEG base64 字符串。
+    """对传入的图片原始字节进行尺寸校验、RGB 转换、LANCZOS 缩放，并输出 JPEG base64 字符串（不带 data: 前缀）。
 
     若图片解析失败或像素数 (宽 * 高) 超过 max_pixels，返回 None。
+    respect_exif=True 时按 EXIF 方向标记转正（手机竖拍照片）；默认关闭，沙箱等既有调用方的输出不变。
     """
     try:
         with Image.open(BytesIO(data)) as img:
             width, height = img.size
             if width * height > max_pixels:
                 return None
+            if respect_exif:
+                img = ImageOps.exif_transpose(img)
             if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
                 bg = Image.new("RGB", img.size, (255, 255, 255))
                 converted = img.convert("RGBA")
