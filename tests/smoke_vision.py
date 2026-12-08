@@ -1168,6 +1168,79 @@ def test_v6_model_rejects_image():
 
 
 # ═════════════════════════════════════════════════════════════════════
+# V8 回溯：_event_body / Markdown 导出 / search_session_history
+# ═════════════════════════════════════════════════════════════════════
+def test_v8_event_body_and_markdown():
+    from app.services import session_log
+    from app.tools import session_tools
+
+    ev = lambda payload: types.SimpleNamespace(type="user_message", payload=payload, seq=1, ts=1_700_000_000.0)
+    body = session_tools._event_body
+    assert body(ev({"text": "这是什么", "has_image": True, "image_count": 2})) == "这是什么\n[用户附带图片 2 张]"
+    assert body(ev({"text": "", "has_image": True, "image_count": 1})) == "[用户发送了 1 张图片]", "纯图消息不再渲染成空"
+    assert body(ev({"text": "", "has_image": True, "image_count": 3})) == "[用户发送了 3 张图片]"
+    assert body(ev({"text": "  ", "has_image": True, "image_count": 1})) == "[用户发送了 1 张图片]", "纯空白正文按没有正文处理"
+    # 旧事件只有 has_image（还可能带已废弃的 processed_text）：按 1 张，且不读 processed_text
+    assert body(ev({"text": "", "has_image": True})) == "[用户发送了 1 张图片]"
+    assert body(ev({"text": "看", "has_image": True, "processed_text": "查询西红柿炒蛋的菜谱"})) == "看\n[用户附带图片 1 张]"
+    # image_count 脏数据容错
+    for bad in ("abc", None, 0, -4, "", [], {}):
+        assert body(ev({"text": "x", "has_image": True, "image_count": bad})) == "x\n[用户附带图片 1 张]", bad
+    assert body(ev({"text": "x", "has_image": False, "image_count": 0})) == "x"
+    assert body(ev({"text": "hello", "has_image": False})) == "hello" and body(ev({"text": "hello"})) == "hello"
+    # 其它事件类型不受影响
+    assert body(types.SimpleNamespace(type="assistant_message", payload={"text": "好", "image_count": 2})) == "好\n[随回复发出图片 2 张]"
+
+    info = types.SimpleNamespace(id="a" * 32, title="识图", created_at=1_700_000_000.0, updated_at=1_700_000_100.0, turns=3)
+
+    def render(*payloads):
+        evs = [types.SimpleNamespace(type="user_message", payload=p, seq=i + 1, ts=1_700_000_000.0 + i) for i, p in enumerate(payloads)]
+        return session_log.render_session_markdown(info, evs, exported_at=1_700_000_200.0, tz_name="UTC")
+
+    one = render({"text": "看这个", "has_image": True, "image_count": 1})
+    assert one.endswith("\n看这个\n[附图片]\n"), repr(one[-40:])
+    assert "[附图片 " not in one, "1 张仍输出 [附图片]（smoke_session_archive 钉着这个输出）"
+    only_image = render({"text": "", "has_image": True, "image_count": 1})
+    assert only_image.endswith("\n\n[附图片]\n"), repr(only_image[-40:])
+    legacy = render({"text": "旧消息", "has_image": True, "processed_text": "译文"})
+    assert legacy.endswith("\n旧消息\n[附图片]\n") and "译文" not in legacy
+    many = render({"text": "两张", "has_image": True, "image_count": 2}, {"text": "", "has_image": True, "image_count": 4})
+    assert "\n两张\n[附图片 2 张]\n" in many and many.endswith("\n\n[附图片 4 张]\n"), many[-80:]
+    assert render({"text": "纯文字", "has_image": False}).endswith("\n纯文字\n")
+
+
+def test_v8_search_session_history_not_polluted_by_ref_ids():
+    from app.tools import session_tools
+
+    async def scenario():
+        async with _Chain(handler=lambda n, msgs: "看到了") as env:
+            await cs.process_message("这张发票的金额", _data_uri(_png()), identity=ID)
+            await cs.process_message("只发了一张图", None, identity=ID)
+            await cs.process_message("", _data_uri(_png(12, 12, (0, 200, 0))), identity=ID)
+            refs = list(stash._items.keys())
+            assert len(refs) == 2
+            cfg = {"configurable": {"user_id": OWNER, "thread_id": env.sid}}
+            search = lambda q: session_tools.search_session_history.invoke({"query": q}, config=cfg)
+            # 引用 id 的任何片段（包括 1~2 位的十六进制）都不会命中事件：命中的只可能来自用户原话
+            for ref in refs:
+                for frag in (ref, ref[:8], ref[:2], ref[-2:]):
+                    out = search(frag)
+                    assert "没有找到同时包含" in out or ref not in out, (frag, out)
+            assert "没有找到" in search(refs[0]) and "没有找到" in search(refs[1][:12])
+            # 命中原话照常；回溯时纯图消息不再是空的，会写出“用户发送了 1 张图片”
+            hit = search("发票")
+            assert "这张发票的金额" in hit and "没有找到" not in hit, hit
+            events = session_tools.get_session_events.invoke({"types": "user_message", "limit": 10}, config=cfg)
+            assert "这张发票的金额\n[用户附带图片 1 张]" in events, events
+            assert "[用户发送了 1 张图片]" in events, events
+            assert "只发了一张图" in events and "[用户附带图片 1 张]" in events
+            assert not any(ref in events or ref in hit for ref in refs)
+            assert "data:image" not in events and "base64" not in events
+
+    _run_chain(scenario)
+
+
+# ═════════════════════════════════════════════════════════════════════
 # V9 提示词
 # ═════════════════════════════════════════════════════════════════════
 def test_v9_prompts():
@@ -1260,6 +1333,8 @@ SCENARIOS = [
     ("V5.1 chat_service：多图、失败不写事件、reset / 归档清暂存、new / switch 不清", test_v5_chat_service_multi_image),
     ("V5.2 bind_event 与 emit_event 之间没有 await", test_v5_bind_event_has_no_await_gap),
     ("V6 模型拒图：明确文案、踢出暂存、下一轮退回占位", test_v6_model_rejects_image),
+    ("V8.1 回溯：_event_body（含旧事件）与 Markdown 导出（1 张 / N 张 / 旧事件）", test_v8_event_body_and_markdown),
+    ("V8.2 回溯：search_session_history 不会被引用 id 污染", test_v8_search_session_history_not_polluted_by_ref_ids),
     ("V9 提示词：10 个交互变体含【用户图片】，定时变体不含；禁词；识别短语", test_v9_prompts),
 ]
 

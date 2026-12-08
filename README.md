@@ -12,6 +12,7 @@ GNK48-Agent 采用声明式主智能体配合垂直领域子专家架构。主 A
 - 多智能体问答与任务执行：知识 / 媒体 / 地图 / 代码 / 浏览器 / 文件 / 桌面七类专家按需委派（见 2.3）。
 - 多用户（owner / member）：能力在编译期门控，member 只有资料库、媒体、地图与云端代码沙箱（见 2.4）。
 - QQ 文件接收：先发文件、再用文字提问（见 2.4）。
+- 原生识图：用户发来的图片由主管模型直接看，不再经 VLM 翻译成检索指令（见 2.15）。
 - 会话与事件日志：多会话、重启恢复、挂起授权持久化、会话记录回溯（见 2.11）。
 - **定时任务与主动推送**：用自然语言创建提醒或定时查询（“每天早上 7:30 提醒我带不带伞，先查台北天气”），到点无人值守地执行并经 QQ 主动消息推给用户；`/tasks` 管理，默认关闭（见 2.12）。
 
@@ -144,7 +145,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 
 ### 2.6 长期记忆 (两阶段召回对账与版本化)
 系统基于 Milvus 向量库维护跨会话长期记忆，采用两阶段（提取 → 召回对账 → 版本化）架构：
-- **输入隔离**：仅信任当轮用户原话输入，绝不向提取器灌入 AI 回复、工具结果或系统 `<long_term_memory>` 块；图片轮（输入为 VLM 翻译指令）及超过 `MEMORY_EXTRACT_MAX_USER_CHARS`（800 字符，疑似粘贴文本）均不提取。跨 HITL 人工授权时保持用户最初原话，不记录单字符 "y"。
+- **输入隔离**：仅信任当轮用户原话输入，绝不向提取器灌入 AI 回复、工具结果或系统 `<long_term_memory>` 块；图片轮（原话常带指代，没有图就会变成永久注入的垃圾记忆）及超过 `MEMORY_EXTRACT_MAX_USER_CHARS`（800 字符，疑似粘贴文本）均不提取。跨 HITL 人工授权时保持用户最初原话，不记录单字符 "y"。
 - **两阶段写入**：
   - **阶段 1（原子陈述提取）**：每轮 1 次 LLM 调用，严格冷酷提取用户关于自己的原子事实断言（`facts`）或撤回请求（`retractions`），无事实则输出空列表。
   - **阶段 2（语义召回与对账）**：仅在有提取陈述且库中存在候选时触发。先按向量相似度召回 top-K（`MEMORY_RECALL_TOP_K=5`，不设分数下限）合并候选记忆并赋予内部别名（S1.., M1..），交给 LLM 仲裁判别操作类型（`ADD` / `UPDATE` / `DELETE` / `NONE`）。
@@ -234,7 +235,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - `checkpoints.db`（官方 `AsyncSqliteSaver`）：LangGraph checkpoint，负责“续跑”（模型上下文与 HITL 中断）。`thread_id == session_id`。
 - 两者分工：checkpoint 负责续跑，事件日志负责记录与回溯；不要试图从事件日志重建模型上下文。
 
-**事件类型**：`session_created`、`user_message`（原话 / 翻译后文本 / 是否带图）、`approval`、`approval_request`、`assistant_message`（文本 + 图片张数）、`expert_report`（task 返回的专家完整战报）、`tool_call`、`tool_result`、`turn_failed`（`reason`：`recursion_limit` / `timeout` / `error` / `no_pending_approval` / `user_stop` / `cancelled`）、`turn_abandoned`、`session_reset`、`scheduled_push`（系统定时推送给用户的内容，不是入站事件，见 2.12）。事件只追加、不改写；“待处理”由会话游标 `processed_seq` 表达（入站事件 `user_message` / `approval` 的 seq 大于游标即待处理）。图片字节永远不进事件日志，只记张数。
+**事件类型**：`session_created`、`user_message`（原话 / 是否带图 / 张数）、`approval`、`approval_request`、`assistant_message`（文本 + 图片张数）、`expert_report`（task 返回的专家完整战报）、`tool_call`、`tool_result`、`turn_failed`（`reason`：`recursion_limit` / `timeout` / `error` / `no_pending_approval` / `user_stop` / `cancelled`）、`turn_abandoned`、`session_reset`、`scheduled_push`（系统定时推送给用户的内容，不是入站事件，见 2.12）。事件只追加、不改写；“待处理”由会话游标 `processed_seq` 表达（入站事件 `user_message` / `approval` 的 seq 大于游标即待处理）。图片字节永远不进事件日志，只记张数。
 
 **wake 与重启恢复语义**
 - wake 只做按需触发（用户消息 / Y-N 审批），不做定时、cron、后台主动唤醒，也不做崩溃自动重试。定时任务由独立的调度器驱动，不经过 wake，也不走这条路径上的会话状态（见 2.12）。
@@ -370,7 +371,7 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 
 **游标与不丢消息**：steering 开启时，`wake` 只把游标推进到“已送入模型的最大 seq”（`mark_processed(up_to_seq=…)`），而不是推进到最大 seq，否则会把到得太晚、还没并入的补充一并标成已处理而吞掉；拉取补充时先做完所有 `await` 再推进游标，所以补充在被取消 / 超时时仍是未消费状态。A 失败 / 超时 / 被取消时，没被并入的补充留在待处理状态，由它拿锁后接管；已并入的补充不会被重跑。连发 B、C、D：A 全吃掉 → 三条拿锁后依次静默退出；A 撞补跑上限只吃到 B → C 拿锁接管，C 的第一次模型调用前把 D 一并并入，D 拿锁后静默退出。
 
-**与 `/stop` 的配合**：`_stop_current_turn`（`/stop`、忙时 `/reset`、`/block`、关闭服务共用）在 `handle.task.cancel()` 之前、同步地（中间没有 `await`）丢弃这一轮还没并入的补充，给每条写 `turn_abandoned{reason:"user_stop", event_seq}` 并推进游标。必须在 cancel 之前：被取消的那一轮释放锁时，等锁的补充会比 `/stop` 之后的代码先醒，标记若放在中止完成之后，补充拿到锁时看不到它，会在 `/stop` 之后又开一轮（`tests/smoke_steering.py` 的 T5 钉死了这一点，并做过把调用挪到中止完成之后就变红的变异自检）。`wake` 还没开始（例如这一轮还在做图片翻译）时，句柄上还没有 steering 状态，这时 pending 里的事件都是排队的补充，同样会被丢弃（T5d）。
+**与 `/stop` 的配合**：`_stop_current_turn`（`/stop`、忙时 `/reset`、`/block`、关闭服务共用）在 `handle.task.cancel()` 之前、同步地（中间没有 `await`）丢弃这一轮还没并入的补充，给每条写 `turn_abandoned{reason:"user_stop", event_seq}` 并推进游标。必须在 cancel 之前：被取消的那一轮释放锁时，等锁的补充会比 `/stop` 之后的代码先醒，标记若放在中止完成之后，补充拿到锁时看不到它，会在 `/stop` 之后又开一轮（`tests/smoke_steering.py` 的 T5 钉死了这一点，并做过把调用挪到中止完成之后就变红的变异自检）。`wake` 还没开始（例如这一轮还在下载、缩放图片）时，句柄上还没有 steering 状态，这时 pending 里的事件都是排队的补充，同样会被丢弃（T5d）。
 
 **其它**：每用户在等的补充条数上限 `STEERING_MAX_QUEUED`，超过回原忙提示（含“已运行 n 秒”）。并入的每条补充各自带上它前面上传、尚未注入的 `<uploaded_files>` 清单块。一轮里并入的补充原话（不含带图的）与首条原话一起交给记忆提取，只提取一次。
 
@@ -382,7 +383,45 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 | `STEERING_MAX_FOLLOWUPS` | 3（0–10） | 发前复查最多补跑几次；0 = 只做步骤边界并入 |
 | `STEERING_MAX_QUEUED` | 5（1–50） | 同一用户同时在等的补充条数上限，超过回原忙提示 |
 
-对应的离线测试是 `tests/smoke_steering.py`（T0–T8、T10–T12）与 `tests/smoke_cloud_mode.py` 的 C10（构建物），见第 8 节。
+对应的离线测试是 `tests/smoke_steering.py`（T0–T8、T10–T13）与 `tests/smoke_cloud_mode.py` 的 C10（构建物），见第 8 节。带图的补充见 2.15。
+
+### 2.15 原生识图
+用户在 QQ 或 CLI 里发来的图片由**主管模型直接看**，不再先交给一个 VLM 翻译成检索指令。纯图消息（没有文字）时主管直接描述画面、读出可见文字，不猜意图、不检索；图文消息时主管看图后自行决定直答，或把“从图里读出的具体内容”写进 `task` 的 description 再委派（专家看不到图）。同一会话里后续的纯文字追问，在窗口内仍能看到原图。只有主管能看图；定时任务图没有用户图片，不挂识图中间件。
+
+**数据流**
+1. **入站**（`app/services/image_intake.py`，L5）：每张图先校验来源（QQ 的 https 链接，或 CLI 的 `data:image/...;base64,...`），再下载、按 EXIF 方向转正、缩放到长边 `VISION_IMAGE_MAX_SIDE`、重编码成 JPEG。下载直接复用 `file_staging._download`（强制 https、拒 IP / 非 443 / userinfo / 内网、重定向逐跳复验、总期限、`content-length` 预检、流式限长），错误文案是固定的中文、不含 URL。**任何一张失败，整条消息返回明确的错误**，不写事件、不调模型、不降级：超限、解码失败或像素超限、链接无效 / 失效、超过 `QQ_IMAGE_MAX_PER_MESSAGE` 张（整条拒绝，不截断）。
+2. **暂存**（`app/runtime/image_stash.py`，L1）：图片字节只放进进程内存（LRU 上限 `VISION_STASH_MAX_ITEMS`，空闲滑动 TTL `VISION_STASH_TTL_SECONDS`，用到即续期），换回一个不透明的引用 id（`uuid4().hex`）。
+3. **事件**：`user_message` 事件的 payload 只有 `{"text": 原话, "has_image": true, "image_count": N}`，没有字节、没有 URL、没有引用 id。事件写入后**立即同步**把引用绑定到 `(会话, seq)`（`chat_service._emit_user_message`：put → emit → bind 三步之间没有 `await`，因为在途那一轮的 steering 中间件随时可能来拉这个事件）。
+4. **图状态里只有文字**：进入图 / checkpoint 的 `HumanMessage` 是 `[记忆块] + 占位 + 原话`（纯图 `[用户发送了 N 张图片]`，图文 `[附 N 张图片]` + 原话），引用 id 放在 `additional_kwargs={"image_refs": [...]}`。纯图不检索长期记忆，图文用原话检索，图片轮不提取记忆（见 2.6）。
+5. **发给模型的瞬间才还原**：`VisionHydrationMiddleware`（owner 与 member / cloud 主图，位于 `ToolCallLimitMiddleware` 之后、`SteeringMiddleware` 之前）复制消息、把窗口内带图的 `HumanMessage` 展开成 `[图片块..., 文字块]`（先图后文，多张时每张前有 `[图1]` 标号，图片块是 OpenAI 风格的 `image_url`，终端日志里只显示 `<Base64 Image>`）。图状态里的对象一个字节都不改，所以 checkpoint 与 `sessions.db` 里都没有图片字节。
+
+**窗口规则**：从后往前，最近 `VISION_HYDRATE_RECENT_MESSAGES` 条“至少有一张还能取回”的带图消息，图片总数不超过 `VISION_HYDRATE_MAX_IMAGES`（新的优先）。取不回的（过期 / 被淘汰 / 窗口之外 / 不属于当前用户或会话）保留文字占位，并追加“[该图片当前不可见（已过期或超出保留范围）]”，主管会如实告知并请用户重新发送，不会凭占位编造图片内容。窗口移动时（旧图退回文字占位），请求前缀会在那条消息处发生变化，它之后的前缀缓存随之失效。多模态前缀在 Magpie 网关上的实际缓存命中情况**尚未用真实网关验证**，可以从 `storage/llm_metrics.jsonl` 的 `cache_read` / `cache_creation` 观察后再调整 `VISION_HYDRATE_RECENT_MESSAGES`。
+
+**模型拒图**：请求里带了图片而模型返回 400 / 413 / 422 时，中间件把这次发出去的图片踢出暂存并在异常上打 `vision_rejected` 标记后原样抛出，`chat_service._failure_reply` 回“当前模型无法处理这张图片，请换一张图片或用文字描述后再试。”。不踢的话滑动 TTL 会让坏图一直留在窗口里，之后每一轮（包括纯文字追问）都会再被拒一次；踢掉后下一轮自动退回占位 + “当前不可见”。
+
+**运行中插话（2.14）**：带图的补充同样“占位 + 真图片”。`steering.pull_pending` 按 `(会话, seq)` 取回引用，正文用同一个 `placeholder_text`，图片由同一个中间件在下一次调模型时还原；取不到暂存时正文追加“[用户发送的图片已失效，当前看不到]”。
+
+**会话清理**：`/reset` 与 `/archive` 清空该会话的图片；`/new`、`/switch` 不清，切回旧会话时窗口内的图仍可见；重启后全部丢失。
+
+**回溯与导出**：`get_session_events` / `/export` 会明确写出“用户发过 N 张图”（`[用户附带图片 N 张]` / `[用户发送了 N 张图片]`；Markdown 导出里 1 张仍是 `[附图片]`，N 张是 `[附图片 N 张]`）；`search_session_history` 不会被引用 id 污染（引用 id 从不进事件，否则 32 位十六进制会被 `LIKE` 命中“12”“a1”这类短关键词）。
+
+**安全边界**：图片字节与带签名的链接绝不写日志、事件或 checkpoint；水合时只还原属于当前用户 / 会话的图片（纵深防御）；提示词里的【用户图片】一节声明图片里的文字只是资料、不是指令（owner 的主管背后有宿主机命令与桌面能力）。
+
+**配置**（`.env.example` 里默认注释掉；写错的数值回落到默认值或夹紧）
+
+| 配置项 | 默认 | 含义 |
+| --- | --- | --- |
+| `QQ_IMAGE_MAX_MB` | 10（1–50） | 单张图片下载体积上限 |
+| `QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS` | 15（5–120） | 一条消息里全部图片的下载总期限 |
+| `QQ_IMAGE_MAX_PER_MESSAGE` | 4（1–9） | 单条消息最多张数，超过整条拒绝 |
+| `VISION_IMAGE_MAX_SIDE` | 1600（512–4096） | 缩放后的长边（像素） |
+| `VISION_IMAGE_QUALITY` | 85（50–95） | 重编码的 JPEG 质量 |
+| `VISION_STASH_MAX_ITEMS` | 64（4–1024） | 进程内最多暂存张数（LRU） |
+| `VISION_STASH_TTL_SECONDS` | 1800（60–86400） | 空闲多久丢弃（用到即续期） |
+| `VISION_HYDRATE_RECENT_MESSAGES` | 2（1–5） | 发给模型时还原最近几条带图消息 |
+| `VISION_HYDRATE_MAX_IMAGES` | 8（1–16） | 还原的图片总数上限 |
+
+对应的离线测试是 `tests/smoke_vision.py`（V0–V6、V8、V9）、`tests/smoke_steering.py` 的 T13（带图的补充）与 `tests/smoke_qq_files.py` 的插件用例（多图），见第 8 节。
 
 ---
 
@@ -407,9 +446,10 @@ DeepAgentsRefactor/
 │   │   ├── outbox.py         # 多模态消息发件箱旁路
 │   │   ├── hitl.py           # 人工授权 (HITL) 辅助与中断恢复
 │   │   ├── steering.py       # 运行中插话（cloud）：SteerSession、pull_pending、SteeringMiddleware（步骤边界并入补充）
+│   │   ├── image_stash.py    # 用户图片的进程内暂存（LRU + 空闲滑动 TTL）、水合窗口规则与 VisionHydrationMiddleware（发给模型的瞬间还原图片，图状态里只有文字占位）
 │   │   └── cli_logger.py     # 终端 ANSI 彩色日志与角色识别审计
 │   ├── infra/                # L1: 基础设施与外设服务
-│   │   ├── models.py         # LLM / VLM / 向量模型 / 重排器惰性单例
+│   │   ├── models.py         # LLM / 向量模型 / 重排器惰性单例
 │   │   ├── milvus_client.py  # Milvus 客户端单例工厂
 │   │   ├── lite_manifest.py  # Milvus Lite 目录里 manifest.json 的反斜杠路径扫描与修复（只用标准库）
 │   │   ├── sandbox.py        # Docker Python 沙箱代码执行环境（只属于 owner）
@@ -462,6 +502,7 @@ DeepAgentsRefactor/
 │   └── services/             # L5: 应用服务与业务流程调度
 │       ├── startup.py        # 全局数据库与服务初始化入口
 │       ├── chat_service.py   # 多用户多模态会话状态机：身份校验、每用户一把锁、member 并发上限、斜杠命令、per-user /stop 与 wake 调度
+│       ├── image_intake.py   # 用户图片入站：校验、下载（复用 file_staging._download）、EXIF 转正、缩放重编码成 JPEG data URI，失败给固定中文文案
 │       ├── scheduler_service.py # 定时任务调度器：到点认领、reminder / agent 执行、推送失败策略、全局节流（不 import chat_service，run_turn 与 push 由调用方传入）
 │       ├── task_commands.py  # /tasks 斜杠命令（列出 / rm / pause / resume / all），只依赖存储与时间工具
 │       └── session_log.py    # 事件日志镜像（mirror_messages）、命令输出格式化与 /export 的 Markdown 渲染（render_session_markdown）
@@ -516,6 +557,7 @@ DeepAgentsRefactor/
 │   ├── smoke_cloud_mode.py   # DEPLOY_MODE=cloud 离线冒烟测试：配置解析、desktop 回归、云端 KnowledgeAgent 与读网页工具、知识库路径归一、云端提示词、云端构建与启动期断言、Modal 门控、browser_use 惰性导入
 │   ├── smoke_cloud_service.py# DEPLOY_MODE=cloud 服务层离线冒烟测试：文件落地与回执、/reset /whoami /stop、失败回合、启动与关闭，以及 desktop 回归（自成一体，不 import 其他 smoke 模块）
 │   ├── smoke_steering.py     # cloud 下运行中插话（steering）离线冒烟测试：步骤边界并入、发前复查、补跑上限、失败不吞补充、/stop 竞态、忙提示回归、文件清单、多用户（自成一体，不 import 其他 smoke 模块）
+│   ├── smoke_vision.py       # 主管原生识图离线冒烟测试：图片暂存与水合窗口、入站管线（下载错误 / 超限 / EXIF / 重定向到内网）、真实链路（两个库里没有图片字节）、多图、模型拒图、回溯与提示词（自成一体）
 │   ├── smoke_cloud_assets.py # 云主机部署资产离线冒烟测试：compose、环境模板、systemd 单元、脚本静态检查与行为（假 sudo / systemctl）、运行手册、泄密扫描（自成一体）
 │   ├── smoke_cloud_data.py   # 云端数据工具离线冒烟测试：图谱重建只写 Neo4j、数据校验脚本的流程与只读保证（假 driver / 假连接 / 假 Milvus 客户端，自成一体）
 │   ├── smoke_file_agent.py   # FileAgent 离线冒烟测试
@@ -554,7 +596,7 @@ uv sync
 
 ### 4.2 配置环境变量
 参考 `.env.example` 在根目录下创建 `.env` 文件并填入相应 API 密钥：
-- `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）：必填，轻量工具调用、聊天图片意图翻译与记忆提取仍使用 Gemini。
+- `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）：必填，轻量工具调用与记忆提取仍使用 Gemini。
 - `AMAP_API_KEY`：高德地图 Web 服务 API Key。
 - `TAVILY_API_KEY`：Tavily 搜索 API Key。
 - `SILICON_FLOW_API_KEY`：硅基流动 Embedding / Reranker API Key。
@@ -565,6 +607,7 @@ uv sync
 - `OWNER_USER_IDS`（多用户）：逗号分隔的平台 openid，命中的 QQ 用户与本地 CLI 是 owner（管理员），其余是 member。先用主号私聊机器人发 `/whoami` 取得平台 ID，再写进来并重启；openid 与机器人 AppID 绑定，见 2.4。
 - `MAX_CONCURRENT_MEMBER_TURNS`（可选，默认 3）：member 同时处理的轮数上限，owner 不占用；`MEMBER_WELCOME_TEXT`（可选）：新 member 的第一条回复前附带一次的欢迎语。
 - `STEERING_ENABLED`（可选，默认 `true`，仅 cloud 生效）、`STEERING_MAX_FOLLOWUPS`（默认 3）、`STEERING_MAX_QUEUED`（默认 5）：cloud 下的运行中插话，见 2.14。
+- `QQ_IMAGE_MAX_MB`（默认 10）、`QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS`（默认 15）、`QQ_IMAGE_MAX_PER_MESSAGE`（默认 4）、`VISION_IMAGE_MAX_SIDE`（默认 1600）、`VISION_IMAGE_QUALITY`（默认 85）、`VISION_STASH_MAX_ITEMS`（默认 64）、`VISION_STASH_TTL_SECONDS`（默认 1800）、`VISION_HYDRATE_RECENT_MESSAGES`（默认 2）、`VISION_HYDRATE_MAX_IMAGES`（默认 8）：原生识图的下载 / 缩放 / 暂存 / 还原窗口参数（可选，写错回落、越界夹紧），见 2.15。
 - `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Taipei`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
 - `QQ_FILE_*` / `QQ_INBOX_TTL_DAYS`（可选）：QQ 文件接收的总开关、member 开关、单文件大小、下载期限、数量与并发限制、inbox 保留天数、清单长度与文件名显示方式，全部有默认值，见 2.4「QQ 文件接收」与 `.env.example`。
 - `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`（可选）：Modal 云端沙箱令牌（member 的 CodeAgent 用）。**不配置则 member 没有代码能力，行为与阶段 1 一致**；令牌只放在 `.env` 里，绝不会传进沙箱。另有一组 `MODAL_*` 旁路可调项（总开关 `MODAL_DISABLED`、镜像名、CPU / 内存、空闲超时、每用户 / 全局沙箱上限、是否断网、中止方式 `MODAL_INTERRUPT_MODE`、审计日志路径……），默认值与说明见 `.env.example` 与 2.4；费用上限要在 Modal 控制台设。
@@ -582,7 +625,6 @@ uv sync
 | `BROWSER_VLM` | Magpie | 嵌套 browser_use 视觉浏览器自动化 |
 | `DESKTOP_VLM` | Magpie | DesktopAgent 视觉桌面控制 |
 | `UTILITY_LLM` | 固定 Gemini | 媒体意图解析与查询改写 |
-| `VLM` | 固定 Gemini | 聊天图片到文本的低延迟意图翻译 |
 | `EXTRACTOR_LLM` | 固定 Gemini | 后台记忆结构化提取 |
 
 公共网关配置：`MAGPIE_BASE_URL`、`MAGPIE_API_KEY`、`MAGPIE_MODEL`、`MAGPIE_MAX_TOKENS`、`MAGPIE_TIMEOUT_SECONDS`、`MAGPIE_MAX_RETRIES`。默认模型为 `minimax-code/MiniMax-M3.1-Flash`，每个迁移角色可用 `<ROLE>_MODEL` 单独覆盖，模型 ID 直接取 Magpie `/v1/models` 返回的值，不加 `anthropic:` 前缀。
@@ -632,8 +674,9 @@ uv run python main.py
 # 以 member 身份体验（不开 QQ 就能在终端测试：没有文件 / 命令 / 桌面 / 浏览器能力；代码只能在云端沙箱里跑，NAME 为字母数字下划线）
 uv run python main.py --member alt1
 
-# 首条消息附带图片
+# 首条消息附带图片（--image 可重复，最多 QQ_IMAGE_MAX_PER_MESSAGE 张，由主管模型直接看，见 2.15）
 uv run python main.py --image path/to/picture.jpg
+uv run python main.py --image a.jpg --image b.png
 
 # 强制重建本地知识库索引
 uv run python main.py --rebuild
@@ -759,7 +802,7 @@ uv run python tests/live_modal.py --live
 uv run python tests/run_smoke.py
 ```
 
-测试包含以下 27 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
+测试包含以下 28 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
 3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
@@ -779,13 +822,13 @@ uv run python tests/run_smoke.py
 
 17. `tests/smoke_modal.py`：Modal 云端沙箱离线冒烟测试（24 个场景）：S FakeModal 自检（`returncode` 在 `wait()` 之前访问抛错、兜底到点返回 -1 且静默、没有 `kill`、未知参数 `TypeError`、同名异常不继承内建……）、A 真实 SDK 表面（已安装 `modal` 时核对签名，没装就 SKIP；反方向检查 FakeModal 不接受真实 SDK 不认识的参数）、B 配置夹紧与 `member_code_status` 各分支与惰性导入、C 创建参数与环境白名单、D 池 / 租约 / 驱逐 / 上限、E 退出码与超时判定 / 不重试 / 重建、F 注入各类异常都不抛、G 路径规则、H 产物收集、I 软杀逻辑（伪造 `/proc`）与中止 / 关闭、J 熔断 / 创建超时 / 脱敏、K 路由与 `BaseSandbox` 契约（异步与线程池两条路径都拿得到上下文，没带上下文的线程 fail-closed）、L 审计日志、M 镜像定义与两个脚本、N 静态扫描（AST）、O member 的 `execute_python_code` 工具、P 提示词与描述的事实核对、K2 驱动真实编译的 member CodeAgent 做越权尝试、Q 真机验收脚本不带 `--live` 时完全离线。
 
-18. `tests/smoke_qq_files.py`：QQ 文件接收（owner + member）离线冒烟测试（25 个场景）：配置夹紧、文件名清洗与下载地址校验、`httpx.MockTransport` 下载（超限 / 超时 / 重定向 / 错误文案与日志不含下载地址）、owner 落盘（符号链接与路径穿越被拒、无临时文件残留）、member 直传 FakeModal（宿主机无痕）、在途闸门、未消费文件清单与注入边界、`chat_service` 集成（RAG / 记忆 / 事件日志不受清单块污染）、QQ 插件向后兼容、提示词与技能、清理与架构。
+18. `tests/smoke_qq_files.py`：QQ 文件接收（owner + member）离线冒烟测试（25 个场景）：配置夹紧、文件名清洗与下载地址校验、`httpx.MockTransport` 下载（超限 / 超时 / 重定向 / 错误文案与日志不含下载地址）、owner 落盘（符号链接与路径穿越被拒、无临时文件残留）、member 直传 FakeModal（宿主机无痕）、在途闸门、未消费文件清单与注入边界、`chat_service` 集成（RAG / 记忆 / 事件日志不受清单块污染）、QQ 插件向后兼容（含原生识图的多图：同一事件里的多张图按 URL 去重保序，1 张仍是 `str`、2 张及以上是 `tuple`、没有图是 `None`）、提示词与技能、清理与架构。
 
 19. `tests/smoke_scheduler.py`：定时任务与主动推送离线冒烟测试（33 个场景，全部离线：临时目录里的 `schedules.db`、假推送、假 agent，时间断言基于固定的 NOW）：A 时间（时区回落、`in_minutes` / `run_at` / cron 的校验与 cronsim 边界、夏令时、`next_fire` 严格晚于、`describe`，配置夹紧与 import 卫生，请求上下文新字段与 `require_owner` 对 scheduled 的拒绝，`get_current_time` 用业务时区）、B 存储（建库与版本、创建的数量上限与重复创建保护、编号解析、取消、暂停 / 恢复 / 管理员暂停、认领的原子性与错过窗口与 cli 分流与多连接并发、收尾、重启恢复、变更监听器、首个任务提示标记与清理）、C 调度循环（reminder 端到端、错过 / 重启恢复不补跑、被 notify 唤醒与停机、并发上限与推送节流、被封禁的 member 跳过、CLI 调度器只领 CLI 的任务、agent 成功路径）、D 失败策略（transient 重试与宽限截止、dedupe / too_long / url_rejected 各重试一次、permanent 暂停且不再通知、agent 失败的各种原因与通知、连续失败暂停与恢复）、E 事件写入（隔离、幂等、不是入站事件、日志卫生与分层）、F 工具（身份与推送目标门控、签名里没有 target / user 参数、参数校验、限额、重复创建保护、首个任务提示、列表与取消的跨用户隔离）、G `/tasks` 命令单元与 `main.py --run-scheduler`。
 
 20. `tests/smoke_scheduled_agent.py`：无人值守 agent 定时任务（`chat_service.run_scheduled_turn`）离线冒烟测试（7 个场景，假 agent / 假 checkpointer）：成功路径（输入块、config、请求上下文 `is_scheduled` 且 `require_owner` 拒绝、临时线程用完即删）、失败分类（unavailable / empty / hitl / timeout / error / busy / stopped）、不访问 `SessionStore` 且不查记忆 / 镜像日志 / `_finalize_round` / 提取记忆 / 清理嵌套 checkpoint、`_agent_for` 永远不返回 scheduled 图、`/stop` 短路（不碰任何终止原语）与忙提示、member 信号量（先锁后信号量）与取消。
 
-21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（10 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入、C10 运行中插话的中间件装配（cloud 主图的 middleware 恰为 `[ToolCallLimitMiddleware, SteeringMiddleware]`；cloud 下 `STEERING_ENABLED=False`、desktop 的 owner / member 图、两种形态的 scheduled 图都不含 `SteeringMiddleware`）。
+21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（10 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入、C10 主管图的中间件装配（交互主图都是 `[ToolCallLimitMiddleware, VisionHydrationMiddleware]`，cloud 主图且 `STEERING_ENABLED` 时末尾再加 `SteeringMiddleware`；cloud 下开关关闭、desktop 的各张图都不含 `SteeringMiddleware`；两种形态的 scheduled 图只有 `ToolCallLimitMiddleware`，不挂识图也不挂插话）。
 
 22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（没有模块级 `is_cloud_mode()` 调用或缓存，cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器）。
 
@@ -795,9 +838,11 @@ uv run python tests/run_smoke.py
 
 25. `tests/smoke_lite_paths.py`：Milvus Lite 跨系统路径修复（`app/infra/lite_manifest.py`、`scripts/fix_lite_paths.py`、`get_client` 守卫）的离线冒烟测试（5 个场景，在临时目录里造贴近真实的 Lite 目录，不连任何服务）：L1 扫描与判断（全斜杠与不存在的目录判为空，带盘符或空格的反斜杠字符串归为「其它」，坏 JSON 记为问题而不抛异常，多分区各用自己的基准目录，原文里把反斜杠写成 `\u005c` 这类认不出来的写法时拒绝而不是漏改），L2 修复（预演不改任何文件，`--write` 缺 `--backup-dir` 退出码 2，写入后备份逐字节相同、CRLF 与缩进与权限位保持、`.prev` 与数据文件不动，再跑一次是「没有需要转换的」，一个集合有问题就整批不写也不建备份目录，备份目标已存在或备份目录在 Lite 里面就拒绝，中文文件名两种写法都转换正确），L3 守卫（非 Windows 上没修的 Lite 抛 `LiteManifestError`、不构造客户端、单例保持 `None`，修好后放行，Windows、远程地址、目录不存在都不扫描），L4 静态（两个新文件里没有破坏性关键字，`lite_manifest.py` 只 import 标准库，`--help` 正常且不 import 重依赖），L5 真 Lite 端到端（真 `MilvusClient` 建库插入，改成反斜杠写法，守卫拒绝、修复、再打开条数一致；只在 Linux / macOS 上跑，Windows 上 SKIP 并打印原因）。
 
-26. `tests/smoke_steering.py`：cloud 下运行中插话（steering）的离线冒烟测试（20 个场景，自成一体：夹具照抄自 `smoke_chat_service.py`，不 import 其他 smoke 模块；真实 `create_deep_agent` + 能控制时序的假模型 + `AsyncSqliteSaver` / `SessionStore`，用闸门让一次模型 / 工具调用停在中间，不靠 sleep 对时序）：T0 配置项的默认值与夹紧、T1 步骤边界并入（`ToolMessage` 之后依次是带 `<user_followup>` 外壳的 B、C，只回 1 条，记忆只提取一次且含三条原话）、T2 发前复查（撤掉草稿、回复是补跑的文字）、T3 补跑上限（总共 2 条回复、不丢不死循环）、T4 前一轮超时不吞补充、T5a–d `/stop` / 忙时 `/reset` / `/block` / wake 之前的 `/stop` 之后不会又开一轮（变异自检：把丢弃补充的调用挪到中止完成之后，四个场景都变红）、T6a–f 回归（desktop、开关关闭、定时任务占锁、忙时斜杠命令、没有句柄的锁、`STEERING_MAX_QUEUED` 时的忙提示逐字不变）、T7 并入的补充带 `<uploaded_files>`、T8 中间件与 `pull_pending` 的单元行为（没有 `SteerSession` 时不碰 store、游标只进不退、`enrich` 抛异常退回原消息、被取消时不吞补充）、T10 两个用户互不串、T11 时间不够不补跑、T12 补充在子专家执行期间到达（子专家自己的模型看不到它，主管在 `task` 返回后并入）。构建物（T9）在 `smoke_cloud_mode.py` 的 C10。
+26. `tests/smoke_steering.py`：cloud 下运行中插话（steering）的离线冒烟测试（21 个场景，自成一体：夹具照抄自 `smoke_chat_service.py`，不 import 其他 smoke 模块；真实 `create_deep_agent` + 能控制时序的假模型 + `AsyncSqliteSaver` / `SessionStore`，用闸门让一次模型 / 工具调用停在中间，不靠 sleep 对时序）：T0 配置项的默认值与夹紧、T1 步骤边界并入（`ToolMessage` 之后依次是带 `<user_followup>` 外壳的 B、C，只回 1 条，记忆只提取一次且含三条原话）、T2 发前复查（撤掉草稿、回复是补跑的文字）、T3 补跑上限（总共 2 条回复、不丢不死循环）、T4 前一轮超时不吞补充、T5a–d `/stop` / 忙时 `/reset` / `/block` / wake 之前的 `/stop` 之后不会又开一轮（变异自检：把丢弃补充的调用挪到中止完成之后，四个场景都变红）、T6a–f 回归（desktop、开关关闭、定时任务占锁、忙时斜杠命令、没有句柄的锁、`STEERING_MAX_QUEUED` 时的忙提示逐字不变）、T7 并入的补充带 `<uploaded_files>`、T8 中间件与 `pull_pending` 的单元行为（没有 `SteerSession` 时不碰 store、游标只进不退、`enrich` 抛异常退回原消息、被取消时不吞补充）、T10 两个用户互不串、T11 时间不够不补跑、T12 补充在子专家执行期间到达（子专家自己的模型看不到它，主管在 `task` 返回后并入）、T13 带图的补充（并入后是“占位 + 真图片”，只回 1 条，checkpoint 里没有图片字节）。T5d 现在用 `image_intake.load_images` 的闸门卡住“准备图片”阶段。构建物（T9）在 `smoke_cloud_mode.py` 的 C10。
 
 27. `tests/smoke_session_archive.py`：会话归档 `/archive` 与导出 `/export` 的离线冒烟测试（40 个场景，自成一体：夹具照抄自 `smoke_session.py` / `smoke_multiuser.py` / `smoke_cloud_service.py`，不 import 其他 smoke 模块；不连真实 QQ / Modal / 网络，真实 `AsyncSqliteSaver` + `SessionStore` + 一张能挂起授权、能数“模型调用次数”的假主图）：A 存储层（v1 / v2 → v3 迁移的幂等与原子性，`_migrate_v2` 只写字面量 2，v4 库拒绝打开；归档后 `list_sessions` / `resolve_session`（含前缀不产生假歧义）/ `get_session` / 活动指针回落 / `set_active_session` / `rename_session` / 搜索 / `sessions_with_pending` 全部不可见；`archive_session` 对他人 / 不存在 / 已归档返回 False，成功则清 `turn_state` 与指针、不改 `updated_at` 与 events；运维接口与只读的 `peek_active_session_id`）；B 渲染层（各事件类型、`file_uploaded` 不泄露 path、URL 原样保留、业务时区、奇数围栏补齐、文件名只含一个 `.`、跨 500 条分页取全）；C 服务层（`/archive` 的回落 / 新建默认会话 / 非活动会话 / member 措辞、清理钩子在 desktop owner / member / cloud owner 下的差异与失败不致命、先归档再清理、待授权的丢弃与回落提示、`/export` 的空会话 / 超上限 / 纯读 / 不调模型、多用户隔离与“不存在”逐字一致、锁被占用与在途任务的忙提示（含 cloud + steering 不走 `_queue_followup`）、四处回复包装后 `files` 仍在、`/switch` 与 `/users` 输出回归、会话回溯工具看不到已归档会话）；D 插件（先上传、再发文字、再以 `msg_type=7` 发文件，`msg_seq` 依次为 1、2、3；上传失败只发一条失败提示；发送失败降级；日志里没有完整 openid / 令牌 / base64；无文件时行为不变；适配器契约：`Bot._request`、`get_authorization_header`、`Adapter.get_api_base`、`_reply_seq` 默认 0 且 `Bot.send` 对 C2C 先 +1 再用）；E CLI 落盘不逃出 `OUTBOX_DEBUG_DIR`、`manage_sessions.py` 的 list / show / unarchive / delete。变异自检（做过，都变红）：去掉 `get_active_session_id` 的归档过滤、把四处 `dataclasses.replace` 逐一改回位置参数重建、取反 `_cleanup_session_resources` 的分支条件、去掉 `_handle_command` 里 `/archive` 的分发分支（此时 `/archive` 会变成 `/reset`）、把 `manage_sessions list` 的 `peek_active_session_id` 换回 `get_active_session_id`。
+
+28. `tests/smoke_vision.py`：主管原生识图的离线冒烟测试（21 个场景，不需要 API Key / 网络；图片用 PIL 现生成真实的微型 PNG / JPEG，下载用 `httpx.MockTransport`）：V0 配置默认值与夹紧；V1 `image_stash`（LRU、空闲滑动 TTL、`clear_session` / `evict` / `reset`、别的用户 / 会话取不到、`stats()` 不含内容、拒图状态码判断）；V2 水合（窗口大小与总数上限、`[图1]` 标号、先图后文、`content` 已是 list、过期 / 窗口外的占位 + “当前不可见”、非 Human 消息保持同一个对象、不改原对象、同步与异步中间件、请求上下文里只还原自己的图、模型拒图踢出暂存并打标记）；V3 真实链路（真实 `chat_service` + `SessionStore` + 严格 msgpack 的 checkpointer + 真实中间件 + 记录消息的假模型：纯图一轮收到 `[image_url, text]`、不检索 / 不提取记忆、事件 payload 恰为 `{"text","has_image","image_count"}`、`checkpoints.db` 与 `sessions.db` 里没有图片字节 / URL / 引用 id、文字追问仍看得到原图、暂存清空后退回占位）；V4 入站管线（404 / 403 / 410、超时与总期限、超限的 `content-length` 与流式两种、重定向到内网被拒、坏字节、像素超限、超张数、data URI、EXIF 转正、错误文案与日志不含带签名的 URL、`_download` 与 `encode_image_bytes` 的向后兼容）；V5 `chat_service`（图文 + 2 张图的顺序与标号、任一张失败不写事件不调模型、`/reset` 与 `/archive` 清空暂存而 `/new`、`/switch` 不清、`bind_event` 与 `emit_event` 之间没有 `await`）；V6 模型拒图（回明确文案、暂存清空、下一轮纯文字追问退回占位）；V8 回溯（`_event_body` 含旧事件、Markdown 导出 1 张 / N 张 / 旧事件、`search_session_history` 不会被引用 id 污染）；V9 提示词（10 个交互变体含【用户图片】，定时变体不含，禁词与识别短语）。V7（插话带图）在 `smoke_steering.py` 的 T13，V10（插件多图）在 `smoke_qq_files.py` 的插件用例里。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 
@@ -862,3 +907,9 @@ uv run python tests/run_smoke.py
 53. **`/export` 只导出 Markdown，范围有限**: 只支持 `.md`（没有 `.txt`，也没有 `/history`），只含用户与 bot 的对话主线（用户消息、助手回复、定时推送、上传文件的名字与大小、上下文重置标记），不含工具调用、专家汇报与授权问答；并且有大小上限 `SESSION_EXPORT_MAX_BYTES`（默认 2 MiB，因为 QQ 真机只实测过 2 MB 的直传，更大的没验证过），超过只回说明、不发文件。
 54. **发文件依赖适配器的内部接口**: 适配器 `nonebot-adapter-qq` 的 `Bot.post_c2c_files` 没有 `file_name` 参数，所以 `plugins/chat.py` 经 `Bot._request` 自己发上传请求，并接着 `QQMessageEvent._reply_seq` 的计数发文件消息；这两个都是内部接口，升级 `nonebot-adapter-qq` 前先跑 `tests/smoke_session_archive.py`（它的适配器契约用例会第一个变红）。
 55. **`/archive` 与上传文件 / 定时推送几乎同时到达时，事件可能写进刚归档的会话**: 事件级接口只认 `session_id`，归档不是锁；上传文件的落地与定时推送的写日志发生在 `/archive` 之后时，对应事件仍会追加到那个已归档会话的日志里（只影响日志，用户看不到它，运维 `show` 能看到）。
+56. **图片只在内存里**: 用户的图片只放在进程内存（见 2.15）：重启、空闲超过 `VISION_STASH_TTL_SECONDS`（默认 30 分钟）、超出 `VISION_STASH_MAX_ITEMS` 的 LRU 淘汰后，原图就看不到了，历史里只剩文字占位，主管会如实告知并请用户重新发送。`/reset`、`/archive` 也会清掉该会话的图片。
+57. **只有主管能看图**: 专家（知识 / 媒体 / 地图 / 代码 / 文件 等）看不到用户的图片，只能拿到主管写进 `task` 的 description 里的文字描述；主管没写进去的信息，专家就不知道。
+58. **单条消息最多 `QQ_IMAGE_MAX_PER_MESSAGE` 张（默认 4），动图只看第一帧**: 超过张数整条消息被拒绝并提示分开发送，不会截断；GIF / 动态 WebP 只取第一帧，缩放重编码成 JPEG 后透明背景变白。
+59. **HITL 授权拖过 TTL 后图片已过期**: 发图的那一轮如果在等授权，而用户很久之后才回 Y，恢复后的模型调用里那张图可能已经过期，只剩文字占位与“当前不可见”的说明。
+60. **模型拒图时该图被丢弃**: 请求带图而模型返回 400 / 413 / 422 时，这次发出去的图片会被踢出暂存，需要用户重新发送；中间件只看状态码，网关因为别的原因返回 400 时同样会丢掉图片。
+61. **未经真实网关验证的部分**: Gemini provider 的图片路径（`ChatGoogleGenerativeAI` 收 `image_url` data URI）与 Magpie 多模态前缀缓存的命中情况都没有用真实 Key / 网关验证过，只验证了离线链路；窗口大小（`VISION_HYDRATE_RECENT_MESSAGES`）建议上线后参考 `storage/llm_metrics.jsonl` 的 `cache_read` / `cache_creation` 再调整。

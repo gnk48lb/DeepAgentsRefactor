@@ -251,19 +251,21 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: Optional[QQBot
         _log_ignored("bad_user_id", f"[plugins.chat] 忽略一条用户 ID 格式不合法的私聊消息（长度 {len(raw_id)}）")
         return
 
-    # 提取消息中的图片和文本
-    image_url = None
+    # 提取消息中的图片和文本。图片收集全部（按 URL 去重保序）：恰好 1 张传 str，2 张及以上传 tuple，没有图传 None；
+    # 不给 process_message 加新的关键字（测试里有旧签名的 fake）。图片链接带签名，等同凭证，这里不打印、不记录
+    image_urls: list = []
     text_parts = []
     message = event.get_message()
 
     for msg_seg in message:
         if msg_seg.type in ["image", "attachment"]:
             url = msg_seg.data.get("url")
-            if url and not image_url:
-                image_url = url
+            if url and url not in image_urls:
+                image_urls.append(url)
         elif msg_seg.type == "text":
             text_parts.append(msg_seg.data.get("text", ""))
 
+    image_url = None if not image_urls else (image_urls[0] if len(image_urls) == 1 else tuple(image_urls))
     raw_text = "".join(text_parts).strip()
 
     # 文件：QQ 的 file 段只留下载地址（丢了文件名和大小），所以文件名 / 大小取自 event.attachments；

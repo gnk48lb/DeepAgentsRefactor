@@ -218,7 +218,12 @@ def render_session_markdown(info, events, *, exported_at: Optional[float] = None
         if ev.type == "user_message":
             body = _md_body(p.get("text", ""))
             if p.get("has_image"):
-                body = (body + "\n" if body else "") + "[附图片]"
+                try:
+                    n_images = max(1, int(p.get("image_count") or 1))      # 旧事件只有 has_image，按 1 张
+                except (TypeError, ValueError):
+                    n_images = 1
+                mark = "[附图片]" if n_images == 1 else f"[附图片 {n_images} 张]"      # 1 张的输出与旧版逐字节相同
+                body = (body + "\n" if body else "") + mark
             parts += ["", f"## 用户 · {when}", "", body]
         elif ev.type == "assistant_message":
             body = _md_body(p.get("text", ""))

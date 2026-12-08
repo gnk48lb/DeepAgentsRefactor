@@ -158,7 +158,7 @@ async def _wait_line_or_turn(turn: asyncio.Task, queue: asyncio.Queue) -> tuple[
 
 async def main():
     parser = argparse.ArgumentParser(description="GNK48-Agent Chat CLI")
-    parser.add_argument("--image", type=str, default=None, help="图片路径或 URL (附带在第一条消息)")
+    parser.add_argument("--image", type=str, action="append", default=None, help="图片路径或 URL，可重复（附带在第一条消息）")
     parser.add_argument("--rebuild", action="store_true", help="强制重建知识库索引")
     parser.add_argument(
         "--member",
@@ -187,7 +187,7 @@ async def main():
         config.REFRESH_COLLECTION = True
         print("🚀 检测到 --rebuild 参数，将强制重建知识库索引！")
 
-    first_image = args.image
+    first_images = args.image or []            # --image 可重复；只附在第一条消息上
 
     print("=" * 60)
     print("启动 Chat CLI...")
@@ -229,12 +229,15 @@ async def main():
                         print("👋 退出 CLI。")
                         break
 
-                    current_img = first_image if is_first else None
+                    pending_images = first_images if is_first else []
                     is_first = False
 
-                    if current_img:
-                        print(f"📷 附带图片: {current_img}")
-                        current_img = _local_image_to_data_uri(current_img)
+                    current_img = None
+                    if pending_images:
+                        for path in pending_images:
+                            print(f"📷 附带图片: {path}")
+                        converted = [_local_image_to_data_uri(path) for path in pending_images]
+                        current_img = converted[0] if len(converted) == 1 else tuple(converted)     # 1 张传 str，多张传 tuple
 
                     turn = asyncio.create_task(
                         chat_service.process_message(text=user_input, image_url=current_img, identity=identity)

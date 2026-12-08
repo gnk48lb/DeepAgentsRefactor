@@ -1970,6 +1970,24 @@ def test_13_qq_plugin_files():
             await run(c2c(attachments=[img]))
             assert calls[-1]["files"] is None and calls[-1]["image_url"] == "https://gchat.qpic.cn/img?x=1"
 
+            # 原生识图：同一事件里的多张图都传给 process_message（按 URL 去重保序）。
+            # 恰好 1 张仍是 str（上面的断言），2 张及以上是 tuple，没有图是 None；不给 process_message 加新的关键字
+            img2 = AttachmentModel(content_type="image/jpeg", filename="q.jpg", size=11, url="https://gchat.qpic.cn/img?x=2")
+            img3 = AttachmentModel(content_type="image/webp", filename="r.webp", size=12, url="https://gchat.qpic.cn/img?x=3")
+            await run(c2c(attachments=[img, img2]))
+            assert calls[-1]["image_url"] == ("https://gchat.qpic.cn/img?x=1", "https://gchat.qpic.cn/img?x=2"), calls[-1]["image_url"]
+            assert type(calls[-1]["image_url"]) is tuple and calls[-1]["files"] is None
+            await run(c2c(attachments=[img3, img, img3, img2]))                      # 去重保序：x=3 只留第一次出现的位置
+            assert calls[-1]["image_url"] == (
+                "https://gchat.qpic.cn/img?x=3", "https://gchat.qpic.cn/img?x=1", "https://gchat.qpic.cn/img?x=2"
+            ), calls[-1]["image_url"]
+            await run(c2c(attachments=[img, img]))                                    # 重复的同一张去重后只剩 1 张：仍是 str
+            assert calls[-1]["image_url"] == "https://gchat.qpic.cn/img?x=1" and type(calls[-1]["image_url"]) is str
+            await run(c2c(attachments=[img, img2, att]))                              # 多图 + 文件：files 只含文件
+            assert type(calls[-1]["image_url"]) is tuple and [f.filename for f in calls[-1]["files"]] == ["报告.pdf"]
+            await run(c2c(content="只有文字"))
+            assert calls[-1]["image_url"] is None and calls[-1]["text"] == "只有文字"
+
             # 文字 + 文件
             await run(c2c(content="帮我看看", attachments=[att]))
             assert calls[-1]["text"] == "帮我看看" and len(calls[-1]["files"]) == 1

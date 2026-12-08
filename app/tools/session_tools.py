@@ -65,6 +65,13 @@ def _event_body(ev) -> str:
         body = str(p.get("text", ""))
         if t == "assistant_message" and p.get("image_count"):
             body += f"\n[随回复发出图片 {p['image_count']} 张]"
+        if t == "user_message" and (p.get("has_image") or p.get("image_count")):
+            # 用户发过图：回溯时明确写出张数，免得主管看到空正文就说“没收到过图片”。旧事件只有 has_image，按 1 张
+            try:
+                n = max(1, int(p.get("image_count") or 1))
+            except (TypeError, ValueError):
+                n = 1
+            return f"{body}\n[用户附带图片 {n} 张]" if body.strip() else f"[用户发送了 {n} 张图片]"
         return body
     if t == "approval":
         return f"用户回复：{p.get('answer', '')}"
