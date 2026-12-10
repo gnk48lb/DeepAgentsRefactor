@@ -431,6 +431,16 @@ def _old_format_block(notices, *, is_owner):
     return "\n".join(lines)
 
 
+def _cloud_expected_block(notices, *, files_on):
+    """cloud 下的期望（文件交付 PR 3）：与旧版一样，只在“有可读文件”且文件交付开启时，在 _MEMBER_RULES 之后多一段 _CLOUD_FILE_RULES。"""
+    block = _old_format_block(notices, is_owner=False)
+    if files_on and any(n.available for n in notices):
+        tail = "\n</uploaded_files>"
+        assert block.endswith(tail)
+        block = block[: -len(tail)] + "\n" + file_staging._CLOUD_FILE_RULES + tail
+    return block
+
+
 def _old_whoami(identity, member_code_enabled):
     return (
         f"平台 ID：{identity.raw_id}\n"
@@ -622,18 +632,24 @@ def test_s3_receipts_and_notices():
                     _old_format_receipts(outcome, is_owner=is_owner, approval_pending=pending), (is_owner, pending)
 
     for group in (notices, only_stale, []):
-        with _cloud("cloud"):
-            owner_block = file_staging.format_uploaded_files_block(group, is_owner=True)
-            member_block = file_staging.format_uploaded_files_block(group, is_owner=False)
-            assert owner_block == member_block == _old_format_block(group, is_owner=False)
-            if group:
-                assert "FileAgent" not in owner_block and "/workspace/inbox/" not in owner_block and "已被清理" not in owner_block
-                assert file_staging._OWNER_RULES not in owner_block
-        for is_owner in (True, False):
-            assert file_staging.format_uploaded_files_block(group, is_owner=is_owner) == _old_format_block(group, is_owner=is_owner), (is_owner, len(group))
-    with _cloud("cloud"):
+        for files_on in (True, False):                     # 文件交付开关（调用时现读）：开启才多一段 _CLOUD_FILE_RULES，关闭时与改动前逐字相同
+            with _cloud("cloud"), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=files_on):
+                owner_block = file_staging.format_uploaded_files_block(group, is_owner=True)
+                member_block = file_staging.format_uploaded_files_block(group, is_owner=False)
+                assert owner_block == member_block == _cloud_expected_block(group, files_on=files_on), (len(group), files_on)
+                if group:
+                    assert "FileAgent" not in owner_block and "/workspace/inbox/" not in owner_block and "已被清理" not in owner_block
+                    assert file_staging._OWNER_RULES not in owner_block
+                    assert (file_staging._CLOUD_FILE_RULES in owner_block) == (files_on and group is notices), (len(group), files_on)
+                    assert "workspace" not in file_staging._CLOUD_FILE_RULES and "FileAgent" not in file_staging._CLOUD_FILE_RULES
+        for is_owner in (True, False):                     # desktop：开关再怎么开也逐字不变
+            with _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
+                assert file_staging.format_uploaded_files_block(group, is_owner=is_owner) == _old_format_block(group, is_owner=is_owner), (is_owner, len(group))
+    with _cloud("cloud"), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
         block = file_staging.format_uploaded_files_block(notices, is_owner=True)
         assert file_staging._MEMBER_RULES in block and "CodeAgent" in block and "云端工作区已被回收" in block
+        assert block.index(file_staging._MEMBER_RULES) < block.index(file_staging._CLOUD_FILE_RULES) < block.index("</uploaded_files>")
+        assert file_staging._CLOUD_FILE_RULES.startswith("7. ") and "safe" not in file_staging._CLOUD_FILE_RULES.lower()
     assert file_staging._OWNER_RULES in file_staging.format_uploaded_files_block(notices, is_owner=True)
 
     async def collect_scenario(env, menv, cloud):

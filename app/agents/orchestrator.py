@@ -38,6 +38,8 @@ from app.tools import amap, knowledge_tools, markitdown_tool, schedule_tools, se
 from app.agents.prompts import (
     CLOUD_MAIN_AGENT_PROMPT,
     CLOUD_MAIN_AGENT_PROMPT_CODE,
+    CLOUD_MAIN_AGENT_PROMPT_CODE_FILES,
+    CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED,
     CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED,
     CLOUD_MAIN_AGENT_PROMPT_SCHED,
     CLOUD_SCHEDULED_MAIN_AGENT_PROMPT,
@@ -183,10 +185,11 @@ _MEMBER_CODE_TOOL_NAMES = frozenset({
 })
 
 
-def _member_subagents(code=None, *, cloud=False) -> list:
+def _member_subagents(code=None, *, cloud=False, files=False) -> list:
     """member 图的子专家：KnowledgeAgent / MediaAgent / MapAgent（按名字从 _DECLARATIVE_SPECS 里挑），
     code 是通过构建的 MemberCodeAgentBuild 时再追加云端 CodeAgent（顺序：Knowledge、Media、Map、Code）。
-    cloud=True 时 KnowledgeAgent 换成 knowledge_agent.CLOUD_SPEC（多一个读网页的工具；_DECLARATIVE_SPECS 本身不动），顺序不变。"""
+    cloud=True 时 KnowledgeAgent 换成 knowledge_agent.CLOUD_SPEC（多一个读网页的工具；_DECLARATIVE_SPECS 本身不动），顺序不变。
+    files=True（cloud 且文件交付开启）时 CodeAgent 的描述用 CLOUD_CODE_DESCRIPTION（多一段“能交付文件”）；默认与以前完全相同。"""
     by_name = {spec.name: spec for spec in _DECLARATIVE_SPECS}
     if cloud:
         by_name[knowledge_agent.CLOUD_SPEC.name] = knowledge_agent.CLOUD_SPEC
@@ -194,7 +197,7 @@ def _member_subagents(code=None, *, cloud=False) -> list:
     if code is not None:
         subagents.append(CompiledSubAgent(
             name=code_agent.NAME,
-            description=code_agent.MEMBER_DESCRIPTION,
+            description=code_agent.CLOUD_CODE_DESCRIPTION if files else code_agent.MEMBER_DESCRIPTION,
             runnable=code.runnable,
         ))
     return subagents
@@ -326,24 +329,34 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
     不触达本机 Docker 沙箱与宿主机命令。
     cloud=True（cloud 形态下 owner 与 member 共用这张图）：KnowledgeAgent 用 CLOUD_SPEC（多读网页工具），
     提示词按“有无 CodeAgent、SCHEDULER_ENABLED 是否打开”在 4 个 CLOUD_MAIN_AGENT_PROMPT* 里选一个，其余逻辑不变。
+    文件成果交付开启（cloud 且 config.file_delivery_active()，调用时现读）且有 CodeAgent 时，改用 *_FILES 变体的主管提示词，
+    CodeAgent 用 CLOUD_CODE_PROMPT / CLOUD_CODE_DESCRIPTION；开关关闭时选与以前完全相同的常量。
     desktop 下仍按原样调用 _member_subagents(code) 并传原常量对象本身。"""
+    files = cloud and config.file_delivery_active()
     ok, _reason = modal_sandbox.member_code_status()
     code = None
     if ok:
         code = code_agent.build_member_code_agent_runnable(
             llm=models.worker_llm,
-            system_prompt=code_agent.MEMBER_PROMPT,
+            system_prompt=code_agent.CLOUD_CODE_PROMPT if files else code_agent.MEMBER_PROMPT,
         )
-    subagents = _member_subagents(code, cloud=True) if cloud else _member_subagents(code)
+    if not cloud:
+        subagents = _member_subagents(code)
+    elif files and code is not None:
+        subagents = _member_subagents(code, cloud=True, files=True)
+    else:
+        subagents = _member_subagents(code, cloud=True)         # files 只影响 CodeAgent 的描述：没有 CodeAgent 时不传，保持原来的调用形状
     supervisor_tools = [knowledge_tools.get_current_time, *session_tools.TOOLS]
     if cloud:
-        system_prompt = CLOUD_MAIN_AGENT_PROMPT_CODE if code is not None else CLOUD_MAIN_AGENT_PROMPT
+        code_prompt = CLOUD_MAIN_AGENT_PROMPT_CODE_FILES if files else CLOUD_MAIN_AGENT_PROMPT_CODE
+        system_prompt = code_prompt if code is not None else CLOUD_MAIN_AGENT_PROMPT
     else:
         system_prompt = MEMBER_MAIN_AGENT_PROMPT_CODE if code is not None else MEMBER_MAIN_AGENT_PROMPT
     if config.SCHEDULER_ENABLED:            # 开关在调用时现读：打开才追加调度说明与三个 schedule 工具，关闭时与原来完全一致
         supervisor_tools = [*supervisor_tools, *schedule_tools.TOOLS]
         if cloud:
-            system_prompt = CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED if code is not None else CLOUD_MAIN_AGENT_PROMPT_SCHED
+            code_sched = CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED if files else CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED
+            system_prompt = code_sched if code is not None else CLOUD_MAIN_AGENT_PROMPT_SCHED
         else:
             system_prompt = MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED if code is not None else MEMBER_MAIN_AGENT_PROMPT_SCHED
     _assert_member_graph_safe(supervisor_tools, subagents, vetted_code=code)

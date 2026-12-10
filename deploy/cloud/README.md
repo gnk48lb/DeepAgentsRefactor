@@ -362,6 +362,7 @@ uv run python main.py --member shadow    # 以 member 身份（名字只能是�
 - [ ] 读网页：给一个公开网址请它读，能返回内容（依赖 `TAVILY_API_KEY`）。
 - [ ] `/whoami`：应显示“部署形态：cloud”，代码后端是“云端沙箱（Modal）”。
 - [ ] 代码任务：让它写一小段 Python 算点东西，确认走 Modal 云端沙箱。
+- [ ] 文件交付（v2 镜像已发布、`CLOUD_FILE_DELIVERY_ENABLED` 没关）：让它“把下面这段话做成 Word 文档发给我”，应收到一条说明文字再加一个 docx 文件；再问一句日常问题（例如“Python 怎么反转列表”），**不应**发文件。
 
 结束后看一眼内存：`free -h`、`docker stats --no-stream`。
 
@@ -474,6 +475,19 @@ systemctl show gnk48-bot -p NRestarts -p MemoryCurrent        # 重启次数与�
 ```
 0 4 * * 1 /home/ubuntu/gnk48-agent/deploy/cloud/backup.sh >> /home/ubuntu/gnk48-data/backup.log 2>&1
 ```
+
+**升级云端沙箱镜像到 v2（文件成果交付，由你手动做）：** 代码里 `MODAL_IMAGE_NAME` 的默认值现在就是 `gnk48-python-ds:v2`，所以要**先发布镜像、再 `update.sh`**，否则更新之后第一次要沙箱时会因为镜像不存在而失败（用户只会看到“云端代码沙箱暂时不可用”）。在有 Modal 令牌的机器上（`.env` 里有 `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`）：
+
+```bash
+uv run python scripts/build_modal_image.py --name gnk48-python-ds:v2                  # 要几分钟，会产生少量费用，运行前会要求确认
+uv run python scripts/build_modal_image.py --name gnk48-python-ds:v2 --check-only     # 复验：逐项验收，并打印 pandoc 与 pymupdf / weasyprint 的实际版本
+```
+
+验收全部通过后，再在云主机上 `deploy/cloud/update.sh` 并重启服务。云主机 `.env` 里 `MODAL_IMAGE_NAME` 不写（取默认的 v2）或写成 `gnk48-python-ds:v2` 都行。
+
+**回退文件交付：** 在 `.env` 里写 `MODAL_IMAGE_NAME=gnk48-python-ds:v1` 与 `CLOUD_FILE_DELIVERY_ENABLED=false`，再 `sudo systemctl restart gnk48-bot`。两项要一起改：v1 镜像里没有 pandoc 与 `/opt/delivery/`，不关开关的话提示词会声称有这些能力。只想停掉文件交付、镜像不动，就只加 `CLOUD_FILE_DELIVERY_ENABLED=false`。开关关闭后，主管与 CodeAgent 的提示词、文件清单块都逐字回到引入文件交付之前的样子。
+
+**文件交付的调参**都在 `.env` 里，不用改代码：真机发现某个后缀被 QQ 拒收就加进 `DELIVERY_DENY_EXTS`；被动回复次数不够就调小 `QQ_PASSIVE_REPLY_LIMIT`（文件数最多是它减 1）；单个文件太大发不出去就调小 `DELIVERY_MAX_FILE_MB`。各项默认值与含义见根目录 README 的 2.16。
 
 磁盘与内存巡检：
 

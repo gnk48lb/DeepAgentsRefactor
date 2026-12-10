@@ -65,7 +65,8 @@ def run_member_checks() -> bool:
 
     name_regex = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
     files = sorted(glob.glob(os.path.join(SKILLS_MEMBER_DIR, "*", "SKILL.md")))
-    check({os.path.basename(os.path.dirname(f)) for f in files} == {"matplotlib-chart", "data-analysis"}, "skills_member/ 恰好有 matplotlib-chart 与 data-analysis", str(files))
+    check({os.path.basename(os.path.dirname(f)) for f in files} == {"matplotlib-chart", "data-analysis", "file-delivery", "pdf-toolbox"},
+          "skills_member/ 恰好有 matplotlib-chart、data-analysis、file-delivery 与 pdf-toolbox", str(files))
     for sf in files:
         skill = os.path.basename(os.path.dirname(sf))
         raw = open(sf, "rb").read()
@@ -84,8 +85,41 @@ def run_member_checks() -> bool:
         check(not bad, f"{skill}: 不含 Docker / workspace / 宿主机 / 其他专家名", str(bad))
         if skill == "matplotlib-chart":
             check("/work/outputs/" in text and "plt.show" in text, f"{skill}: 含 /work/outputs/ 与 plt.show 禁令")
-        else:
+        elif skill == "data-analysis":
             check("/work" in text and "仅当 CodeAgent 的运行环境说明写明沙箱可以联网" in text, f"{skill}: 围绕 /work，且联网相关句子是有条件的")
+        elif skill == "file-delivery":
+            # 文件成果交付（PR 3）：规格 6.4 要求覆盖的要点，逐条核对一个特征短语；脚本参数是否与实际一致由 smoke_delivery_tools 的 H1 核对
+            needles = {
+                "何时出文件 / 不出": ("## 1. 何时出文件", "日常问答"),
+                "不支持清单与话术": ("该需求不在支持范围", "OCR", "旧版 doc / ppt"),
+                "路径约定": ("/work/tmp/", "/work/outputs/", "顶层"),
+                "命名规则": ("≤ 40 字", "泛名"),
+                "文档配图存 /work/tmp 并覆盖绘图技能的保存路径": ('savefig("/work/tmp/xxx.png"', "matplotlib-chart", "以本条为准"),
+                "mdconv 调用": ("/opt/delivery/mdconv.py", "--to docx --to pdf", "--landscape", "images_missing"),
+                "写 Markdown 的规则": ("列表和表格前必须留空行", "emoji"),
+                "回读校验与版式只能做结构校验": ("python-docx", "inline_shapes", "无法渲染 docx"),
+                "格式转换": ("office2md.py", "退出码 2"),
+                "表格编码与公式缓存值": ("utf-8-sig", "gbk", "xlsxwriter", "write_formula", "缓存值", "openpyxl"),
+                "表格操作": ("drop_duplicates", "pivot_table", "insert_image"),
+                "批处理": ("safe_unzip.py", "zip -j"),
+                "长代码与 write_file 的覆盖行为": ("整体覆盖", "edit_file"),
+                "体积防线与重发": ("touch", "[系统提示]"),
+                "汇报模板": ("交付文件：名称（格式，大小）", "未交付"),
+            }
+            for label, words in needles.items():
+                missing = [w for w in words if w not in text]
+                check(not missing, f"{skill}: 覆盖“{label}”", str(missing))
+        elif skill == "pdf-toolbox":
+            needles = {
+                "子命令速查与页范围语法": ("/opt/delivery/pdftool.py", "1-3,5,8-", "merge", "split", "extract", "delete", "rotate", "to-md"),
+                "水印参数": ("--text", "--opacity", "--angle", "--size", "--tile"),
+                "压缩尽力而为并如实报告": ("尽力而为", "before", "after", "smaller"),
+                "转图规则": ("不超过 4 页", "超过 4 页", "zip -j", "原始分辨率"),
+                "加密与扫描件": ("退出码 3", "退出码 4", "不做 OCR", "scanned_like"),
+            }
+            for label, words in needles.items():
+                missing = [w for w in words if w not in text]
+                check(not missing, f"{skill}: 覆盖“{label}”", str(missing))
 
     # 后端装配：member 的 /skills/ 是只读后端、根目录是 skills_member/；owner 的不变
     member_backend = build_member_skills_backend()

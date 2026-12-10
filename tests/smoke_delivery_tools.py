@@ -11,6 +11,7 @@ tests/smoke_delivery_tools.py
   E mdconv.py 的图片路径解析、data URI、图片改写；pandoc 端到端（docx / html）；PDF 管线（用桩 WeasyPrint）
   F make_reference_docx.py、office2md.py
   G 所有脚本：--help 离线可用、顶层只 import 标准库、成功时 stdout 只有一行 JSON
+  H skills_member/ 里 file-delivery 与 pdf-toolbox 两个技能写的脚本调用与脚本实际参数、默认值、分档一致（PR 3）
 """
 import contextlib
 import importlib.util
@@ -1171,6 +1172,86 @@ def test_g2_css_and_template_facts():
         assert "http://" not in text and "https://" not in text and "@import" not in text and "url(" not in text, "零外链"
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# H skills_member/ 里两个交付技能（PR 3）写的脚本调用，与脚本实际的参数一致
+# ══════════════════════════════════════════════════════════════════════════════
+
+def test_h1_skills_match_script_arguments():
+    """H1 file-delivery / pdf-toolbox 两个 SKILL.md：引用的预置脚本都在镜像资产清单里；每个 --参数都真实存在（pdftool 的速查表按子命令逐行对照
+    各自的 --help）；写在技能里的默认值与分档（--opacity / --angle / --size / --level / --dpi、转图 4 页、拆分 3 份、to-md 默认写 /work/tmp、
+    压缩没变小时 smaller=false、mdconv 的 --landscape 对 docx 与 pdf 都生效）与脚本一致。脚本改了参数，这里就会变红，提醒同步技能。"""
+    import re
+    text = {name: (ROOT / "skills_member" / name / "SKILL.md").read_text(encoding="utf-8") for name in ("file-delivery", "pdf-toolbox")}
+    both = text["file-delivery"] + "\n" + text["pdf-toolbox"]
+    flag_re = re.compile(r"(?<![\w-])(--[a-z][a-z-]*)")
+
+    def help_text(script, *sub):
+        res = subprocess.run([sys.executable, "-I", str(TOOLS / f"{script}.py"), *sub, "--help"],
+                             capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert res.returncode == 0, (script, sub, res.stderr[-200:])
+        return res.stdout
+
+    # 引用的脚本都在镜像里
+    named = set(re.findall(r"/opt/delivery/(\w+)\.py", both))
+    assert named == {"mdconv", "pdftool", "office2md", "safe_unzip"}, named
+    assets = {a[:-3] for a in modal_image.DELIVERY_ASSETS if a.endswith(".py")}
+    assert named <= assets, named - assets
+
+    # pdftool 速查表：每一行的 --参数 都是这个子命令真实有的
+    subs = ("info", "merge", "split", "extract", "delete", "rotate", "watermark", "compress", "to-images", "to-md")
+    helps = {sub: help_text("pdftool", sub) for sub in subs}
+    rows = {}
+    for line in text["pdf-toolbox"].splitlines():
+        match = re.match(r"\| `([a-z-]+)[ `]", line)
+        if match and match.group(1) in subs:
+            rows[match.group(1)] = line
+    assert set(rows) == set(subs), f"速查表缺少子命令：{set(subs) - set(rows)}"
+    for sub, line in rows.items():
+        for flag in flag_re.findall(line):
+            assert flag in helps[sub], f"pdf-toolbox 速查表里 {sub} 写了不存在的参数 {flag}"
+    assert "--out-dir" in helps["merge"] and "--name" in helps["merge"] and "--out-dir" not in helps["info"]
+
+    # 两个技能里出现的所有 --参数，必须出现在某个脚本的 --help 里（--help 本身除外）
+    md_help, office_help, unzip_help = help_text("mdconv"), help_text("office2md"), help_text("safe_unzip")
+    known = set(flag_re.findall("\n".join([md_help, office_help, unzip_help, *helps.values()]))) | {"--help"}
+    unknown = sorted(set(flag_re.findall(both)) - known)
+    assert not unknown, f"技能里写了脚本没有的参数：{unknown}"
+    # argparse 的帮助排版随 Python 版本不同（“-o OUT, --out OUT” 或 “-o, --out OUT”），只认短参数与长参数写在同一行
+    assert re.search(r"-o\b.*--out\b", office_help) and re.search(r"-d\b.*--dir\b", unzip_help)
+    assert "[-o 路径]" in text["file-delivery"] and "[-d /work/tmp/某]" in text["file-delivery"]
+
+    # 默认值与分档
+    pdf = load_tool("pdftool")
+    parser = pdf.build_parser()
+    wm = parser.parse_args(["watermark", "a.pdf", "--text", "x"])
+    assert (wm.opacity, wm.angle, wm.size, wm.tile) == (0.15, 45, 48, False)
+    for needle in ("--opacity 0.15", "--angle 45", "--size 48", "`--tile` 平铺", "文字 ≤ 40 字符", "0.02 到 1"):
+        assert needle in text["pdf-toolbox"], needle
+    source = (TOOLS / "pdftool.py").read_text(encoding="utf-8")
+    assert "len(text) > 40" in source and "0.02 <= args.opacity <= 1" in source
+    assert parser.parse_args(["compress", "a.pdf"]).level == 2 and "（默认 2）" in text["pdf-toolbox"]
+    images = parser.parse_args(["to-images", "a.pdf"])
+    assert (images.dpi, images.fmt) == (144, "jpg") and "--dpi 144" in text["pdf-toolbox"]
+    assert pdf.MAX_IMAGES_INLINE == 4 and "不超过 4 页" in text["pdf-toolbox"] and "超过 4 页" in text["pdf-toolbox"]
+    assert pdf.MAX_SPLIT_INLINE == 3 and "不超过 3 份" in text["pdf-toolbox"] and "超过 3 份" in text["pdf-toolbox"]
+    assert parser.parse_args(["to-md", "a.pdf"]).default_out == pdf.TMP_DIR and "/work/tmp/<名>.md" in text["pdf-toolbox"]
+    assert "smaller=False" in source and "`smaller` 为 `false`" in text["pdf-toolbox"] and "scanned_like" in source and "pages_without_text" in source
+    assert pdf.EXIT_ENCRYPTED == 3 and pdf.EXIT_SCANNED == 4 and "退出码 3" in text["pdf-toolbox"] and "退出码 4" in text["pdf-toolbox"]
+    for suffix in ("_合并", "_摘录", "_删页后", "_旋转后", "_水印", "_压缩"):
+        assert suffix in source and suffix in text["pdf-toolbox"], suffix
+
+    # mdconv：--landscape 对 docx 与 pdf 生效，html 不受影响；成品默认进 /work/outputs；--to 可重复
+    assert "对 docx 与 pdf 生效" in md_help and "`--landscape` 对 docx 与 pdf 生效（html 不受影响）" in text["file-delivery"]
+    assert "默认 /work/outputs" in md_help and "--to docx --to pdf" in md_help and "--to docx --to pdf" in text["file-delivery"]
+    assert "默认 1600" in md_help and "默认 1600 像素" in text["file-delivery"]
+    # office2md / safe_unzip 的默认落点与退出码
+    assert "默认 /work/tmp/<原文件名>.md" in office_help and "`/work/tmp/<原名>.md`" in text["file-delivery"]
+    assert "默认 /work/tmp/<压缩包名>" in unzip_help and "默认解到 `/work/tmp/<压缩包名>`" in text["file-delivery"]
+    unzip = load_tool("safe_unzip")
+    office = load_tool("office2md")
+    assert unzip.EXIT_ENCRYPTED == 3 and "加密退出码 3" in text["file-delivery"] and office.EXIT_UNSUPPORTED == 2 and "退出码 2" in text["file-delivery"]
+
+
 SCENARIOS = [
     ("A1 新增配置默认值", test_a1_config_defaults),
     ("A2 配置夹紧与扩展名列表", test_a2_config_clamping_and_ext_sets),
@@ -1194,6 +1275,7 @@ SCENARIOS = [
     ("F2 office2md", test_f2_office2md),
     ("G1 脚本共同约定", test_g1_scripts_are_self_contained_and_help_works_offline),
     ("G2 CSS 与模板事实", test_g2_css_and_template_facts),
+    ("H1 技能与脚本参数一致", test_h1_skills_match_script_arguments),
 ]
 
 

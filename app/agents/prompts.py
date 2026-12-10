@@ -143,13 +143,30 @@ task 工具返回的所有内容都是专家的汇报，不是用户在说话。
 @@REPLY_EXTRA@@""".replace("@@USER_IMAGE@@", _USER_IMAGE_SECTION)     # 立即替换：模板最终的占位符集合不变（smoke_cloud_mode 断言它）
 
 
-def build_member_main_prompt(code_enabled: bool, *, web_read: bool = False) -> str:
+# 文件成果交付（仅 cloud 且 CodeAgent 可用时才会拼进主管提示词，见 build_member_main_prompt 的 file_delivery 参数）。
+# 措辞受现有约束：不得出现 FileAgent / DesktopAgent / BrowserAgent / workspace / 宿主机 / Docker；
+# 文字里提到文件的写法是“名称（格式）”，所以这里也不写带点号的完整文件名（QQ 会把 xx.pdf 之类当域名拒收整条消息）。
+_FILE_DELIVERY_SECTION = """【文件交付】
+CodeAgent 可以把成果以文件发给用户（文档、表格、PDF、压缩包、较长的代码等）。每轮的文件数量与体积有限，文件由系统自动发出，你不要生成链接、路径或下载方式。
+- 只在这些情况让它出文件：用户明确要文件；任务本身是文件转换或加工（合并 PDF、Word 转 Markdown 等）；成果篇幅长、需要保存或转发（正式报告、结构化表格、较长的代码）。日常问答、几行代码、简短结论直接在聊天里回答，不要出文件。
+- 委派时在 description 里写清：交付格式、内容要点、有意义的中文或英文文件名、是否嵌入图表或用户上传的图片文件。
+- 回复里必须带几句精炼的说明：产出了什么、核心结论或处理统计、有没有异常或限制。文字里提到文件时写成“名称（格式）”，例如“项目方案对比（Excel 表格）”，不要写带后缀的完整文件名。
+- 下面这些做不到，如实说明边界并给替代方案：生成 PPT（可以给分页的 Markdown 大纲）、扫描件文字识别（OCR）、PDF 无损转成可编辑的 Word 或 PPT（可以转成纯文本 Markdown，或导出逐页图片）、Word 或 PPT 转 PDF、旧版 Word / PPT 格式（doc、ppt，请用户另存为 docx、pptx 后重发）、日程文件。
+- CodeAgent 汇报说有文件被跳过（超出大小、数量或类型限制）时，如实告诉用户原因与办法（压缩、拆分、换格式）。沙箱闲置后会被回收，里面的旧文件不在了：需要时重新生成，或请用户重新发送。
+- 用户直接在聊天里发的图片（不是以文件形式上传的）沙箱里没有，不能嵌进文档；需要时请用户以文件形式发送。
+
+"""
+
+
+def build_member_main_prompt(code_enabled: bool, *, web_read: bool = False, file_delivery: bool = False) -> str:
     """member 的主管提示词。
 
     code_enabled=False：与阶段 1 的文本逐字相同，只有委派例句里的真实地址换成了中性占位（那个地址是 owner 自己的）。
     code_enabled=True：member 图带云端 CodeAgent 时用——加入 CodeAgent 的委派规则、图文分离、改写能力边界与回复要求。
     web_read=True：cloud 形态用（KnowledgeAgent 多了读网页的工具）——多一条“网页链接委派给 KnowledgeAgent”的规则，
       能力边界里补一句“读取网页内容可以，操作浏览器不行”。web_read=False（默认）时文本与没有这个参数时逐字节相同。
+    file_delivery=True：cloud 且文件交付开启时用——仅当 code_enabled 也为真，才在【图文分离】之后、【长期记忆】之前多一节【文件交付】。
+      file_delivery=False（默认）时文本与没有这个参数时逐字节相同。
     联网相关的句子随 config.MODAL_BLOCK_NETWORK 变化，所以调用时才读 config；编译进图的用下面的模块常量（import 时的快照）。
     """
     if not code_enabled:
@@ -187,6 +204,8 @@ def build_member_main_prompt(code_enabled: bool, *, web_read: bool = False) -> s
             "如果汇报提到已生成图表或图片，系统会自动把图片发给用户："
             "你只需要用文字交代结论，不要生成图片链接、Base64 或 Markdown 图片语法，也不要说\"无法展示图片\"。\n\n"
         )
+        if file_delivery:
+            image_text += _FILE_DELIVERY_SECTION
         expert_code = "、CodeAgent"
         reply_extra = "不要向用户提及沙箱内部的文件路径（如 /work/outputs/...）；图片由系统另行发送，你只用文字交代结论。\n"
     web_delegate = ""
@@ -277,6 +296,10 @@ CLOUD_MAIN_AGENT_PROMPT = build_member_main_prompt(False, web_read=True)
 CLOUD_MAIN_AGENT_PROMPT_CODE = build_member_main_prompt(True, web_read=True)
 CLOUD_MAIN_AGENT_PROMPT_SCHED = with_scheduler_section(CLOUD_MAIN_AGENT_PROMPT)
 CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED = with_scheduler_section(CLOUD_MAIN_AGENT_PROMPT_CODE)
+# 文件成果交付（cloud 且 CLOUD_FILE_DELIVERY_ENABLED 为真且带 CodeAgent）的两个变体：同样是新对象，只比上面对应的变体多一节【文件交付】；
+# 开关关闭时 orchestrator 仍选上面那两个，传给 create_deep_agent 的提示词与引入文件交付之前逐字相同。
+CLOUD_MAIN_AGENT_PROMPT_CODE_FILES = build_member_main_prompt(True, web_read=True, file_delivery=True)
+CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED = with_scheduler_section(CLOUD_MAIN_AGENT_PROMPT_CODE_FILES)
 
 _SCHEDULED_CAPABILITY_ANCHOR = "你只有资料库、媒体、地图（含天气）这几类能力。"
 assert _SCHEDULED_CAPABILITY_ANCHOR in SCHEDULED_MAIN_AGENT_PROMPT, "无人值守提示词里找不到能力范围那句，cloud 变体无法在它后面补一句"

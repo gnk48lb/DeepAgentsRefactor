@@ -87,9 +87,9 @@ L0 Config & Utils    (app/config.py, app/utils/*)
 - **每个 (用户, 会话) 一个沙箱**，第一次真的要执行时才惰性创建。`/new`、`/switch` 不动它（切走再切回来文件还在）；`/reset` 终止当前会话的沙箱；闲置超过 `MODAL_IDLE_TIMEOUT_SECONDS`（默认 900 秒）由 Modal 自己回收，回收后下一次命令会惰性重建并提示“/work 里之前的文件已不存在”；owner 执行 `/block` 时回收该用户的全部沙箱；关闭服务时全部终止。沙箱最长存活 `MODAL_MAX_LIFETIME_SECONDS`（默认 3600 秒）。
 - **资源与并发护栏**（应用层只有这些，没有按用户的次数或额度）：CPU `(0.25, 4.0)`、内存 `(512, 4096)` MiB（内存留足是为了 WeasyPrint 渲染 PDF、大表、高清渲染不被 OOM 杀掉，exit 137）；每用户同时最多 2 个沙箱、全局最多 8 个（满了先按 LRU 回收空闲的，全部在忙才拒绝）；单次 exec 默认 120 秒、上限 300 秒（容器里的 `timeout -k 3` 是主超时，客户端 deadline 只是兜底）；创建沙箱整体超时 120 秒；连续 3 次创建失败后 60 秒内直接拒绝新的创建（熔断）。回合上限 `AGENT_TURN_TIMEOUT_SECONDS` 不变。**费用上限要在 Modal 控制台设**（预算上限与 $0 超额限制），那是代码之外的最后一道兜底。
 - **网络与凭证**：沙箱默认可联网（`MODAL_BLOCK_NETWORK=true` 可断网）；不挂 Secret、Volume、端口、PTY；传给沙箱的环境变量只有 `PYTHONUNBUFFERED`、`PYTHONIOENCODING`、`LANG`、`HOME` 四项白名单。Modal 令牌只存在宿主机 `.env`，由 SDK 自己从环境变量读取，`config` 里只有一个布尔值 `MODAL_TOKENS_PRESENT`，不进沙箱、日志、异常文本与审计日志（所有异常文本先脱敏）。
-- **命名镜像**：`gnk48-python-ds:v2`（`MODAL_IMAGE_NAME`），由 `scripts/build_modal_image.py` 手动构建并发布一次，运行时只做 `Image.from_name`，绝不在运行时构建；依赖版本与 Docker 镜像共用 `deploy/sandbox/requirements.txt`。v2 在 v1 之上为“文件成果交付”（见 `.env.example` 里的 `CLOUD_FILE_DELIVERY_ENABLED` 一组，仅 cloud 生效）多装了 pandoc、WeasyPrint 的系统库、`pymupdf` / `pymupdf4llm` / `weasyprint`，并把 `deploy/sandbox/delivery/` 下的 7 个文件（`mdconv.py` Markdown→Word / HTML / PDF、`pdftool.py` PDF 工具箱、`office2md.py`、`safe_unzip.py`、两份 CSS、`make_reference_docx.py`）经 `add_local_file(copy=True)` 烘进 `/opt/delivery/`，构建期再用 `make_reference_docx.py` 现场生成 `reference.docx`（不进二进制文件）。不装 LibreOffice，所以没有 Word / PPT 转 PDF。采集与发送链路、提示词和技能随后续提交接入；回退到 v1 只需把 `MODAL_IMAGE_NAME` 改回 `:v1`。
+- **命名镜像**：`gnk48-python-ds:v2`（`MODAL_IMAGE_NAME`），由 `scripts/build_modal_image.py` 手动构建并发布一次，运行时只做 `Image.from_name`，绝不在运行时构建；依赖版本与 Docker 镜像共用 `deploy/sandbox/requirements.txt`。v2 在 v1 之上为“文件成果交付”（见 `.env.example` 里的 `CLOUD_FILE_DELIVERY_ENABLED` 一组，仅 cloud 生效）多装了 pandoc、WeasyPrint 的系统库、`pymupdf` / `pymupdf4llm` / `weasyprint`，并把 `deploy/sandbox/delivery/` 下的 7 个文件（`mdconv.py` Markdown→Word / HTML / PDF、`pdftool.py` PDF 工具箱、`office2md.py`、`safe_unzip.py`、两份 CSS、`make_reference_docx.py`）经 `add_local_file(copy=True)` 烘进 `/opt/delivery/`，构建期再用 `make_reference_docx.py` 现场生成 `reference.docx`（不进二进制文件）。不装 LibreOffice，所以没有 Word / PPT 转 PDF。采集与发送链路、提示词和技能见 2.16；回退到 v1 要把 `MODAL_IMAGE_NAME` 改回 `:v1`，并把 `CLOUD_FILE_DELIVERY_ENABLED` 设为 `false`（v1 镜像里没有 `/opt/delivery/` 与 pandoc，不关开关的话提示词会声称有这些能力）。
 - **`/skills/` 对 member 只读**：member 的 CodeAgent 有 `write_file` / `edit_file`，如果 `/skills/` 路由到可写的真实目录，member 就能改写 owner 的 Agent 之后会读的技能文件。所以 member 的技能目录物理分离为 `skills_member/`，并用 `ReadOnlyFilesystemBackend` 包装（写 / 改 / 删 / 上传一律返回只读错误，路径穿越被挡住）；owner 的 `skills/` 不被 member 图引用。
-- **产物**：沿用 `/work/outputs/` 的约定，图片自动发给用户，非图片产物不导出，没有 QQ 文件上传到沙箱。
+- **产物**：沿用 `/work/outputs/` 的约定，图片自动发给用户。cloud 且 `CLOUD_FILE_DELIVERY_ENABLED` 打开（`config.file_delivery_active()`）时，`/work/outputs/` 顶层的成品文件（白名单扩展名）也会经 QQ 私聊发给用户，见 2.16；desktop 形态下的 member 与关闭开关时，非图片产物仍只报告、不导出。用户通过 QQ 上传的文件会被放进沙箱的 `/work/uploads/`，CodeAgent 直接读取。
 - **`/stop`**：member 的 `/stop` 只中断自己这个会话里正在跑的命令（默认“软杀”：只杀沙箱里我们自己起的命令进程、保留 `/work`，失败自动回退为终止沙箱；`MODAL_INTERRUPT_MODE=terminate` 可改为直接终止），不会触发宿主机 / Docker 的进程级终止原语，也不影响 owner 与其他 member。
 - **审计与排查**：`storage/modal_audit.log`（5 MB × 3 轮转）记录创建 / 执行 / 终止 / 拒绝 / 熔断事件，用户与会话 ID 一律哈希，命令截断到 500 字符，不记录输出内容与任何凭证。每个沙箱打标签 `svc=gnk48`、`role=member-code`、`u=<用户哈希>`、`s=<会话哈希>`；没有启动时孤儿清理，手动用 `scripts/manage_modal_sandboxes.py list / kill`（见 5.5）。
 
@@ -172,6 +172,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - **组织形式**：技能存放于 `skills/<name>/SKILL.md`，文件采用 YAML frontmatter 定义元数据，其中 `name` 必须与所在目录名完全一致，`description` 明确说明何时使用。
 - **专家装配**：自定义子专家在声明式 spec 中显式配置 `skills=[SKILLS_ROUTE]`。
 - **虚拟路由**：由 `app/agents/skills.py` 构建 `CompositeBackend`，将虚拟路径 `/skills/` 路由到本地真实的 `skills/` 磁盘目录。
+- **member 的技能**：`skills_member/` 现在有四个：沿用的 `matplotlib-chart`、`data-analysis`，以及文件交付用的 `file-delivery`（何时出文件、路径与命名、Markdown 转 Word / HTML / PDF、表格与公式缓存值、批处理、长代码、体积防线与重发、不支持清单、汇报模板）与 `pdf-toolbox`（`pdftool.py` 各子命令速查、水印、压缩的预期、转图规则、加密与扫描件）；两个新技能只在文件交付开启时被 CodeAgent 的 cloud 提示词点名要求先读，物理上同在只读的 `skills_member/` 里。每个 `SKILL.md` 不超过 100 行，且不含 Docker / workspace / 宿主机 / 其他专家名；脚本调用示例与实际参数的一致性由 `tests/smoke_delivery_tools.py` 的 H1 核对。
 
 ### 2.8 专家步骤预算（独立停止条件）
 每个专家在**一次 `task` 委派内**最多可调用的工具次数由 `app/config.py` 的 `SUBAGENT_TOOL_LIMITS` 配置（未登记的专家使用 `SUBAGENT_TOOL_LIMIT_DEFAULT`；统计包含 `read_file`、`write_todos` 等框架内置工具），实现见 `app/agents/budget.py`，两级止损：
@@ -201,6 +202,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - **产物统一投递管线**：
   - 由 `SandboxOutputsMiddleware` 拦截 `execute` 调用，调用底层 `collect_new_outputs()` 按 `(路径: (大小, mtime))` 文件指纹扫描 `/work/outputs/`。
   - 生成的新图表通过 `publish_images()` 实现双份投递：一份推送到接入层图片发件箱（Outbox）直发给用户，一份压缩编码为低分辨率预览 block 反哺给模型进行图表自检；同一指纹在会话生命周期内不重复投递。
+  - cloud 且文件交付开启时（member 的云端 CodeAgent，见 2.16），同一个中间件除 `execute` 外还拦截目标在 `/work/outputs/` 下的 `write_file` / `edit_file`，采集顶层的成品文件，经 `publish_files()` 进文件发件箱；“已交付 / 没交付及原因”以 `[系统提示]` 行追加在工具结果后面，模型在收尾前就能看到。owner 在 desktop 下的 Docker 沙箱不受影响，仍只投递图片。
 
 ### 2.10 宿主机命令与沙箱的分工
 `FileAgent` 通过自定义工具 `run_host_command` 在用户的 Windows 宿主机上执行命令（`cmd.exe /d /s /c`），owner 的 `CodeAgent` 仍在本机 Docker 沙箱里执行（member 的 CodeAgent 在 Modal 云端沙箱里，没有 FileAgent 也碰不到宿主机，见 2.4）。主管按“要不要联网 / 要不要碰用户这台电脑 / 要不要真正改 workspace”选择：
@@ -337,6 +339,7 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 | `/stop` | owner：终止宿主机命令与 Docker 沙箱里的进程；member：只中断自己会话的云端命令 | 所有人：只中断自己会话的云端命令 |
 | 失败 / 超时的回合 | 只有 member 会中断自己会话的云端命令 | 所有人都会中断 |
 | 运行中插话（2.14） | 不生效：处理中再发一条仍回忙提示 | 生效（`STEERING_ENABLED` 默认打开）：普通消息并入在途的一轮，最终只回一条 |
+| 文件成果交付（2.16） | 不生效 | 生效（`CLOUD_FILE_DELIVERY_ENABLED` 默认打开，需要云端 CodeAgent）：CodeAgent 把成品文件经 QQ 私聊发给用户；主管与 CodeAgent 的提示词、两个交付技能随之换成交付版 |
 | `/whoami` 的 CodeAgent 后端 | owner：本机 Docker；member：云端沙箱（Modal）或未启用 | 所有人：云端沙箱（Modal）或未启用；多一行“部署形态：cloud” |
 | MCP 与浏览器 | 启动时初始化 `desktop`、`markitdown` 两个 MCP；owner 的 BrowserAgent 用本机浏览器 | 不初始化任何 MCP，不启动浏览器 |
 | 启动日志 | “owner 图专家”与“member 图专家”两行；“member 云端 CodeAgent：…” | “部署形态: cloud”一行，加一行“cloud 主图专家（owner 与 member 共用）”；“云端 CodeAgent（owner 与 member 共用）：…” |
@@ -422,6 +425,64 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 | `VISION_HYDRATE_MAX_IMAGES` | 8（1–16） | 还原的图片总数上限 |
 
 对应的离线测试是 `tests/smoke_vision.py`（V0–V6、V8、V9）、`tests/smoke_steering.py` 的 T13（带图的补充）与 `tests/smoke_qq_files.py` 的插件用例（多图），见第 8 节。
+
+### 2.16 文件成果交付（cloud）
+**能力**：`DEPLOY_MODE=cloud` 且 `CLOUD_FILE_DELIVERY_ENABLED` 为真（`config.file_delivery_active()`，调用时现读）时，云端 CodeAgent 可以把成品文件经 QQ 私聊发给用户。desktop 形态与关闭开关时，行为、文案与提示词都和引入这个功能之前逐字相同。
+
+| 场景 | 做法 |
+| --- | --- |
+| 文档与报告（Word / 离线 HTML / PDF） | Markdown 是唯一源格式，`/opt/delivery/mdconv.py` 经 pandoc（docx、html）与 WeasyPrint（pdf）一条命令转换，可嵌入沙箱里生成的图表与用户上传的图片文件；`--landscape` 对 docx 与 pdf 生效 |
+| 格式转换 | `pdftool.py to-md`（pymupdf4llm）、`office2md.py`（Word 经 pandoc，PPT 经 python-pptx）转成 Markdown，PDF 可转逐页图片 |
+| 表格 | xlsx（xlsxwriter：表头样式、冻结首行、列宽、数字格式，**公式必须同时写缓存值**，否则手机预览显示 0 或空）与 csv；合并、去重、透视、拆分、配图 |
+| PDF 工具箱 | `pdftool.py`：合并、拆分、抽页、删页、旋转、文字水印（中文可用）、压缩（尽力而为）、转逐页图片 |
+| 长代码与结构化文本 | 直接写进 `/work/outputs/<名字>.<后缀>` |
+| 批处理 | `safe_unzip.py` 安全解开用户上传的 zip，逐个处理后汇总；成品多于 3 个自动打成 zip |
+
+**明确不做**（提示词与技能里写了话术与替代方案）：生成 PPT、日程文件、扫描件 OCR、PDF 无损转可编辑 Word / PPT、Word / PPT 转 PDF（镜像不装 LibreOffice）、旧版 `.doc` / `.ppt`、rar / 7z / tar、PDF 长图。
+
+**数据流**
+
+```text
+用户 ──文件──▶ file_staging ──▶ Modal 沙箱 /work/uploads/
+用户 ──文字──▶ 主管 ──task──▶ CodeAgent（cloud 提示词 + file-delivery / pdf-toolbox 技能）
+                                 │ execute / execute_python_code / write_file / edit_file
+                                 ▼
+              /work/tmp/（中间产物）            /work/outputs/ 顶层 = 成品
+                                 │ 每次相关工具调用之后
+                                 ▼
+ ModalSandbox.collect_new_outputs()   L1：指纹去重 + 单文件规则（app/utils/delivery.py）→ SandboxFile
+ code_tools.publish_files()           L3：每轮数量 / 总量 → outbox.push_file（同名后者覆盖）
+ chat_service._finalize_round()       L5：ChatReply.files（atomic_files=False）
+ plugins/chat.py                      预上传 → 文字（+图）一条消息 → 逐个 msg_type=7 发文件
+```
+
+**硬保证（代码）与软保证（提示词）**
+- 只交付 `/work/outputs/` **顶层**、扩展名在白名单内的文件；隐藏文件、`~$`、`_` 开头、临时后缀（`.tmp` `.part` `.swp` `.crdownload` `.bak`）、空文件静默忽略；子目录里的文件、不支持的类型、超限的文件、`output` / `result_1` / `tmp` 这类泛名不交付，但会在工具结果的 `[系统提示]` 里写明原因，让模型在同一轮内改名、压缩或打包后重来。图片仍走原来的图片管线（子目录里的图片照样能发）。
+- 每轮上限（默认 3 个、单个 5 MB、合计 15 MB）在 `code_tools.publish_files` 里按“本轮”计算；同名覆盖是新版本，不重复计数，本轮只发最后一版；没改动的文件要重发就先 `touch`。
+- 发送：先预上传全部文件（超时 90 秒），再发**一条**文字消息（上传失败与超出配额的说明并进这条文字，不额外占被动回复），再逐个以 `msg_type=7` 发文件（相邻两条间隔 0.5 秒，`msg_seq` 接着同一个计数）；最多发 `QQ_PASSIVE_REPLY_LIMIT - 1` 个。个别文件失败只降级成一句通用提示，文字不丢。仅当上传被 4xx（排除 401 / 408 / 429）拒绝、且打成同名 zip 后不超过单文件上限时，才用 zip 重试一次；5xx、超时、网络错误不重试。
+- 正文里已交付的文件名会脱敏（`.` 显示成 `[.]`）：只处理本条回复已交付的精确文件名，跳过围栏与链接；`QQ_FILE_SAFE_NAMES=false` 可关闭。提示词同时要求文字里写成“名称（格式）”。
+- 每轮必带几句说明：提示词要求；`_finalize_round` 在文字为空时用“已为你生成 N 个文件。”兜底。日常问答不出文件由提示词保证（【文件交付】一节与 CodeAgent 的“何时出文件”）。
+
+**与 `/export` 的关系**：`/export` 仍是原子语义（`ChatReply.atomic_files` 默认 `True`：全部上传成功才发文字与文件，任一失败只发一条失败提示）；只有对话里交付的成品是 `atomic_files=False`（能发几个发几个，失败降级、保文字）。两条路径互不影响。
+
+**提示词与技能的选择**（`orchestrator._build_member_agent` 在构图时按 `config.file_delivery_active()` 现读）：开启且带 CodeAgent 时，主管用 `CLOUD_MAIN_AGENT_PROMPT_CODE_FILES`（定时任务开关打开时是 `*_FILES_SCHED`，比对应的旧变体只多一节【文件交付】，位于【图文分离】与【长期记忆】之间），CodeAgent 用 `code_agent.CLOUD_CODE_PROMPT` 与 `CLOUD_CODE_DESCRIPTION`；关闭、desktop 或没有 CodeAgent 时选与以前完全相同的常量。`file_staging` 的文件清单块在 cloud 且开启时多一段 `_CLOUD_FILE_RULES`（压缩包、Word / PPT / PDF 加工同样委派给 CodeAgent，要成果文件时写清格式与要点）。CodeAgent 的工具集仍恰为 8 个，不新增工具：交付靠 `/work/outputs/` 的约定。
+
+**配置**（`.env.example` 里默认注释掉；写错的数值回落到默认值或夹紧）
+
+| 配置项 | 默认 | 含义 |
+| --- | --- | --- |
+| `CLOUD_FILE_DELIVERY_ENABLED` | true（留空等于默认） | 总开关；仅 cloud 生效。出问题时关掉，并把 `MODAL_IMAGE_NAME` 改回 `:v1` |
+| `DELIVERY_MAX_FILE_MB` | 5（1–10） | 单文件上限（MiB） |
+| `DELIVERY_MAX_FILES_PER_TURN` | 3（1–4） | 每轮最多几个文件 |
+| `DELIVERY_MAX_TOTAL_MB` | 15（2–30） | 每轮合计（MiB） |
+| `QQ_PASSIVE_REPLY_LIMIT` | 4（2–5） | 单聊被动回复条数上限（含文字那一条），文件数最多是它减 1 |
+| `DELIVERY_EXTRA_EXTS` / `DELIVERY_DENY_EXTS` | 空 | 逗号分隔，加进白名单 / 从白名单剔除（真机发现某个后缀被 QQ 拒收时用）；图片后缀永远不会当文件交付 |
+
+Modal 的默认值随镜像 v2 一起调整：CPU `(0.25, 4.0)`、内存 `(512, 4096)` MiB、闲置回收 900 秒，CodeAgent 的工具调用预算 20 次（见 2.4、2.8）。
+
+**QQ 真机实测**（来自本机的真机探针，纯 HTTP，**无 `msg_id` 的主动消息**，目标是 owner；收到的文件都核对过没有问题）：`.md` `.html` `.docx` `.xlsx` `.pdf` `.zip` `.csv` `.json` `.py` 这 9 种格式的上传与发送全部 HTTP 200，接口层面没有后缀白名单（只就这 9 种而言）；含中文、空格、括号、多个点的文件名都能送达；2 MiB 上传约 3.5 秒、5 MiB 约 5.0 秒，都成功；8 MiB（base64 后约 11.2 MB）上传约 7.9 秒后 HTTP 500、`code=850012`（原因未定，只测了一次）；1 条文字加 3 个文件连发共 4 条全部成功，没有限频或去重错误（相邻两条实际相隔约 1.6–1.8 秒）。**没有测过**：同一 `msg_id` 的被动回复次数上限（所以默认取保守的 4）、这 9 种之外的后缀、含文件名的文字消息会不会被当域名拒收、8 MiB 的重试与 6 / 7 MiB。上线后先在真机上过一遍场景（做 Word、做网页、合并表格、PDF 加工、批处理 zip、日常问答不发文件、各类拒答、超大文件被拦并自行修复、沙箱回收后改文件）。
+
+已知限制见第 9 节。对应的离线测试是 `tests/smoke_file_delivery.py`（采集 → 发件箱 → 发送）、`tests/smoke_delivery_tools.py`（预置脚本，含 H1：技能与脚本参数一致）、`tests/smoke_cloud_mode.py` 的 C5 / C6 / C11（提示词与选择）、`tests/smoke_cloud_service.py`（文件清单块）与 `tests/smoke_skills.py`（四个技能），见第 8 节。
 
 ---
 
@@ -548,7 +609,9 @@ DeepAgentsRefactor/
 │   └── matplotlib-chart/     # Matplotlib 绘图规范技能
 ├── skills_member/            # member 的 CodeAgent 用的技能（云端沙箱版，物理分离、只读）
 │   ├── matplotlib-chart/
-│   └── data-analysis/
+│   ├── data-analysis/
+│   ├── file-delivery/        # 文件成果交付（cloud）：何时出文件、路径与命名、mdconv 转文档、表格与公式缓存值、批处理、汇报模板
+│   └── pdf-toolbox/          # PDF 工具箱 pdftool.py 的子命令速查、水印、压缩的预期、转图规则、加密与扫描件
 ├── tests/                    # 测试用例
 │   ├── fixtures/amap/        # 高德工具契约与 Golden 样本数据
 │   ├── live_amap_golden.py   # 高德在线 Golden 数据集比对测试
@@ -756,6 +819,7 @@ uv run python tests/live_modal.py --live
 ```
 - 镜像验收会在一个临时沙箱里（创建参数与运行时一致，结束后一定终止）逐项检查：Python 版本、root 与 `/work`、全部库可导入（含 `pymupdf`、`pymupdf4llm`、`weasyprint`）、`pip freeze` 与 `deploy/sandbox/requirements.txt` 的固定版本一致、命令行工具齐全、matplotlib 环境变量、中文与负号出图、公网（仅 `MODAL_BLOCK_NETWORK` 为假时，失败只警告）。文件交付另有一段：`/opt/delivery/` 里的脚本与 `reference.docx` 齐全、`pandoc --version` ≥ 2.14（版本会打印出来）、fontconfig 找得到 Noto Sans CJK SC，再用五段内联 Python 现场造输入、调预置脚本、回读断言（中文 Markdown 含表格 / 代码块 / matplotlib 图 → docx；同一份 → pdf 与 html；`pdftool` 的合并 / 水印 / 压缩 / 转图 / 转 Markdown / 加密 PDF 退出码 3；`office2md`；`safe_unzip` 的 GBK 文件名修复与 `../evil` 被拒），最后打印 `pymupdf` / `pymupdf4llm` / `pymupdf-layout` / `onnxruntime` / `weasyprint` 等的实际版本，便于以后钉版本。自检的产物都写在自己的临时目录里，不会进 `/work/outputs/`。
 - **镜像内容变了就升 tag**（现行是 `gnk48-python-ds:v2`，下一次就是 `:v3`）并改 `.env` 里的 `MODAL_IMAGE_NAME`，不要原地覆盖已发布的 tag（升级到 v2：`uv run python scripts/build_modal_image.py --name gnk48-python-ds:v2`，再 `--check-only` 复验）；正在运行的沙箱不受影响，但新旧行为混用时很难排查。
+- **回退到 v1**：把 `.env` 里的 `MODAL_IMAGE_NAME` 改回 `gnk48-python-ds:v1`，并把 `CLOUD_FILE_DELIVERY_ENABLED` 设为 `false`（v1 里没有 pandoc 与 `/opt/delivery/`，提示词不换回旧版就会声称有这些能力），重启机器人。开关关闭后，提示词、CodeAgent 描述与文件清单块都逐字回到引入文件交付之前的样子。
 - 没有启动时孤儿清理（同一台机器上可能同时跑着另一个进程，启动时杀“看起来没人管”的沙箱会误杀它的沙箱）：进程被强杀时云端沙箱最多存活 `MODAL_MAX_LIFETIME_SECONDS`，用上面的脚本提前清理；第一周留意 Modal 控制台的用量。
 - **走系统代理的机器要额外装一个包**：Modal 的 gRPC 走代理时需要 `python-socks`，缺了它 SDK 会报 `ConnectionError: Could not connect to the Modal server.`（真因藏在异常链里，本项目的报错会附带打出来）。装法：`uv add 'modal[api-proxy-support]'`（等价于 `uv pip install 'python-socks[asyncio]'`），装进依赖而不是只装进虚拟环境——`uv sync` 会把只装进虚拟环境的包清掉。**没有系统代理的机器（机房里的 Linux，例如 Oracle 云主机）不需要这个包，Modal 会直接连。** 实在装不上、或你就是不想走系统代理，就在 `.env` 里设 `MODAL_DISABLE_API_PROXY=1` 改为直连——Modal 的 SDK 会自动读这个变量，机器人与脚本都生效。
 
@@ -815,7 +879,7 @@ uv run python tests/run_smoke.py
 测试包含以下 30 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
-3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
+3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。文件交付（PR 3）后 `skills_member/` 恰好是四个技能（`matplotlib-chart`、`data-analysis`、`file-delivery`、`pdf-toolbox`），新增两个的要点覆盖检查（`file-delivery` 的出文件边界 / 路径与命名 / mdconv / 回读校验 / 表格公式缓存值 / 批处理 / `write_file` 的覆盖行为 / 重发 / 汇报模板，`pdf-toolbox` 的子命令速查 / 水印 / 压缩 / 转图 / 加密与扫描件）；每个 `SKILL.md` 仍不超过 100 行。
 4. `tests/smoke_amap_contract.py`：高德地图 12 个本地工具契约与 Schema 快照测试（5 个场景）。
 5. `tests/smoke_amap_http.py`：高德工具 HTTP 异常与密钥脱敏测试（13 个场景）。
 6. `tests/smoke_chat_service.py`：以生产同款 `AsyncSqliteSaver` + `SessionStore` 驱动的服务层测试，覆盖多轮 HITL、发件箱图片连续性、并发忙提示、超时恢复、`/reset`、图片轮不提取记忆，以及重启恢复、多会话 `/new` `/sessions` `/switch`、崩溃遗留、事件日志镜像、嵌套 checkpoint 清理、`/reset` 保留日志与 `wake` 幂等消费，以及 `/stop`（O1 慢模型中止、O2 子专家工具中止与悬空 tool_calls 补 cancelled、O3 空闲 `/stop`、O4 忙提示与忙时 `/reset`、O5 授权恢复阶段被中止、O6 终止原语在 cancel 之后被触发）；多用户新增 P1–P14（owner 与 member 各用各的图、不同用户互不阻塞与同用户忙提示、会话 / `/switch` 越权与“不存在”不可区分、member 的 `/reset` 不碰沙箱、管理命令仅 owner 与封禁、`/whoami`、欢迎语只出现一次、member 并发上限、缺图失败即关闭、identity 校验、多用户崩溃遗留、启动提示、`wake` 设置请求上下文、`init_service` 编译双图与 `shutdown_service` 中止所有人并清空状态）与 Q1–Q4（member 的 `/stop` 只中止自己、宿主机 / 沙箱终止原语只有 owner 的 `/stop` 才触发、owner 的 `/stop` 不中止 member、`/block` 与关闭服务时中止所有人）；阶段 2 新增 R1–R7（替换 `modal_sandbox` 模块属性来观察钩子：member 的 `/reset` 终止当前会话的云端沙箱且不碰 Docker、member 的 `/stop` 只中断自己会话的云端命令且不走进程级终止原语、失败的回合中断 member 沙箱而 owner 不调用、`/block` 回收云端沙箱、关闭服务时 `shutdown_pool` 先于 MCP 且互不连累、启动横幅与 `/whoami`、启动提示文案）；定时任务新增 R8–R11（`init_service` 只在 `built.scheduled` 非空时才接入第三张图并打印横幅、`/tasks` 的权限与 `/block` 联动 / `/unblock` 不自动恢复、定时推送背景注入的边界与截断、经由真实的 `process_message → wake` 路径时 schedule 工具的推送目标取自请求上下文的平台原始 ID，P13 同时断言 `raw_id` 与 `is_scheduled`）（共 49 个场景）。
@@ -838,9 +902,9 @@ uv run python tests/run_smoke.py
 
 20. `tests/smoke_scheduled_agent.py`：无人值守 agent 定时任务（`chat_service.run_scheduled_turn`）离线冒烟测试（7 个场景，假 agent / 假 checkpointer）：成功路径（输入块、config、请求上下文 `is_scheduled` 且 `require_owner` 拒绝、临时线程用完即删）、失败分类（unavailable / empty / hitl / timeout / error / busy / stopped）、不访问 `SessionStore` 且不查记忆 / 镜像日志 / `_finalize_round` / 提取记忆 / 清理嵌套 checkpoint、`_agent_for` 永远不返回 scheduled 图、`/stop` 短路（不碰任何终止原语）与忙提示、member 信号量（先锁后信号量）与取消。
 
-21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（10 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入、C10 主管图的中间件装配（交互主图都是 `[ToolCallLimitMiddleware, VisionHydrationMiddleware]`，cloud 主图且 `STEERING_ENABLED` 时末尾再加 `SteeringMiddleware`；cloud 下开关关闭、desktop 的各张图都不含 `SteeringMiddleware`；两种形态的 scheduled 图只有 `ToolCallLimitMiddleware`，不挂识图也不挂插话）。
+21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（10 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入、C10 主管图的中间件装配（交互主图都是 `[ToolCallLimitMiddleware, VisionHydrationMiddleware]`，cloud 主图且 `STEERING_ENABLED` 时末尾再加 `SteeringMiddleware`；cloud 下开关关闭、desktop 的各张图都不含 `SteeringMiddleware`；两种形态的 scheduled 图只有 `ToolCallLimitMiddleware`，不挂识图也不挂插话）。文件交付（PR 3）新增：C5 里 `build_member_main_prompt(..., file_delivery=...)` 默认值与既有哈希基线、两个 `*_FILES` 常量去掉【文件交付】这一节后恰好等于对应的旧常量、新增文字里没有被禁词与带后缀的文件名；C6 里带 CodeAgent 的图在文件交付开启时改用 `*_FILES` 变体与 `CLOUD_CODE_DESCRIPTION`；C11 覆盖 CodeAgent 的 cloud 描述与提示词（默认参数逐字不变、其余旧句子按原顺序保留、数字随 `config` 现算）与 `orchestrator` 的选择（开关 × 定时任务 × 有无 CodeAgent 的全部组合，desktop 与开关关闭时与以前完全相同，CodeAgent 工具集仍恰为 8 个）。
 
-22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（没有模块级 `is_cloud_mode()` 调用或缓存，cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器）。
+22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（没有模块级 `is_cloud_mode()` 调用或缓存，cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器）。文件交付（PR 3）后，S3 里 cloud 的文件清单块在开关开启且有可读文件时多一段 `_CLOUD_FILE_RULES`（接在 `_MEMBER_RULES` 之后），关闭开关与 desktop 逐字不变。
 
 23. `tests/smoke_cloud_data.py`：云端数据工具（`scripts/rebuild_av_graph.py` 与 `scripts/verify_cloud_data.py`）的离线冒烟测试（7 个场景，自成一体：假 Neo4j driver、假 MySQL 连接、假 Milvus 客户端，不连任何真实库）：D1 `compute_graph_weights` 只执行两条原文 Cypher、`_compute_graph_weights` 只是委托，D2 `rebuild_graph_from_file` 的执行顺序、计数、driver 的开关与坏输入的报错（含脚本入口的退出码），D3 重建只写 Neo4j（Milvus、嵌入模型、BM25 文件换成绊线，执行过的语句里没有破坏性关键字），D4 校验脚本的纯函数（数量比较、只读授权判断、`work.jsonl` 计数、元数据路径解析），D5 校验脚本的流程（退出码、`--skip-*` 与 `--no-compare`、锁错误提示、Lite 目录不存在时不打开 Milvus、输出里没有密码），D6 静态检查（两个脚本与新函数里没有破坏性关键字，`--help` 正常且不 import 重依赖），D7 校验脚本的加固（非 Windows 上没修路径的 Lite 不打开、只给一条不提示锁的 FAIL 而其余项照常，知识库 0 条即使 `--no-compare` 也判 FAIL，没有可检查的行时「知识库元数据路径」一项不报 PASS）。
 
@@ -854,7 +918,7 @@ uv run python tests/run_smoke.py
 
 28. `tests/smoke_vision.py`：主管原生识图的离线冒烟测试（21 个场景，不需要 API Key / 网络；图片用 PIL 现生成真实的微型 PNG / JPEG，下载用 `httpx.MockTransport`）：V0 配置默认值与夹紧；V1 `image_stash`（LRU、空闲滑动 TTL、`clear_session` / `evict` / `reset`、别的用户 / 会话取不到、`stats()` 不含内容、拒图状态码判断）；V2 水合（窗口大小与总数上限、`[图1]` 标号、先图后文、`content` 已是 list、过期 / 窗口外的占位 + “当前不可见”、非 Human 消息保持同一个对象、不改原对象、同步与异步中间件、请求上下文里只还原自己的图、模型拒图踢出暂存并打标记）；V3 真实链路（真实 `chat_service` + `SessionStore` + 严格 msgpack 的 checkpointer + 真实中间件 + 记录消息的假模型：纯图一轮收到 `[image_url, text]`、不检索 / 不提取记忆、事件 payload 恰为 `{"text","has_image","image_count"}`、`checkpoints.db` 与 `sessions.db` 里没有图片字节 / URL / 引用 id、文字追问仍看得到原图、暂存清空后退回占位）；V4 入站管线（404 / 403 / 410、超时与总期限、超限的 `content-length` 与流式两种、重定向到内网被拒、坏字节、像素超限、超张数、data URI、EXIF 转正、错误文案与日志不含带签名的 URL、`_download` 与 `encode_image_bytes` 的向后兼容）；V5 `chat_service`（图文 + 2 张图的顺序与标号、任一张失败不写事件不调模型、`/reset` 与 `/archive` 清空暂存而 `/new`、`/switch` 不清、`bind_event` 与 `emit_event` 之间没有 `await`）；V6 模型拒图（回明确文案、暂存清空、下一轮纯文字追问退回占位）；V8 回溯（`_event_body` 含旧事件、Markdown 导出 1 张 / N 张 / 旧事件、`search_session_history` 不会被引用 id 污染）；V9 提示词（10 个交互变体含【用户图片】，定时变体不含，禁词与识别短语）。V7（插话带图）在 `smoke_steering.py` 的 T13，V10（插件多图）在 `smoke_qq_files.py` 的插件用例里。
 
-29. `tests/smoke_delivery_tools.py`：文件成果交付 PR 1 的离线冒烟测试（22 个场景，不联网、不构建镜像）：A 新增配置的默认值 / 夹紧 / 扩展名列表解析 / `file_delivery_active()` 随 `DEPLOY_MODE` 现读；B 镜像操作链（新增 apt / pip 包、每个资产逐个 `add_local_file(copy=True)`、生成 `reference.docx` 的命令、不含 LibreOffice / markitdown）、资产清单与 `deploy/sandbox/delivery/` 一一对应、镜像验收里五项功能自检的源码（能编译、不往 `/work/outputs` 写）；C `safe_unzip.py`（穿越 / 绝对路径 / 盘符 / 符号链接 / 特殊文件 / 重名、数量与体积上限、高重复小文件不被压缩比误杀而超过 10 MiB 的高压缩比才被拦、UTF-8 与 GBK 文件名修复、加密退出码 3、嵌套 zip 不展开、坏 CRC 条目）；D `pdftool.py`（页范围语法与越界提示、合并 / 抽页 / 删页 / 旋转 / 拆分、水印每页一张图且文字方向正确、压缩如实报告前后字节数、转图 ≤ 4 页与 > 4 页、加密退出码 3、扫描件退出码 4）；E `mdconv.py`（图片查找顺序 / 缺失与远程图片占位 / 围栏内不改写 / 宽图缩小、pandoc 端到端的 docx 与 HTML、PDF 管线用桩 WeasyPrint、后一种格式失败时不留半截文件）；F `reference.docx` 与 `office2md.py`；G 所有脚本顶层只 import 标准库、`--help` 离线可用。依赖 pandoc / pymupdf / python-docx / python-pptx 的用例在缺依赖时打印 `[SKIP]` 而不是失败；真实的 WeasyPrint 渲染与 pandoc 在镜像里的版本由 `scripts/build_modal_image.py` 的真机验收兜底。
+29. `tests/smoke_delivery_tools.py`：文件成果交付 PR 1 的离线冒烟测试（23 个场景，不联网、不构建镜像）：A 新增配置的默认值 / 夹紧 / 扩展名列表解析 / `file_delivery_active()` 随 `DEPLOY_MODE` 现读；B 镜像操作链（新增 apt / pip 包、每个资产逐个 `add_local_file(copy=True)`、生成 `reference.docx` 的命令、不含 LibreOffice / markitdown）、资产清单与 `deploy/sandbox/delivery/` 一一对应、镜像验收里五项功能自检的源码（能编译、不往 `/work/outputs` 写）；C `safe_unzip.py`（穿越 / 绝对路径 / 盘符 / 符号链接 / 特殊文件 / 重名、数量与体积上限、高重复小文件不被压缩比误杀而超过 10 MiB 的高压缩比才被拦、UTF-8 与 GBK 文件名修复、加密退出码 3、嵌套 zip 不展开、坏 CRC 条目）；D `pdftool.py`（页范围语法与越界提示、合并 / 抽页 / 删页 / 旋转 / 拆分、水印每页一张图且文字方向正确、压缩如实报告前后字节数、转图 ≤ 4 页与 > 4 页、加密退出码 3、扫描件退出码 4）；E `mdconv.py`（图片查找顺序 / 缺失与远程图片占位 / 围栏内不改写 / 宽图缩小、pandoc 端到端的 docx 与 HTML、PDF 管线用桩 WeasyPrint、后一种格式失败时不留半截文件）；F `reference.docx` 与 `office2md.py`；G 所有脚本顶层只 import 标准库、`--help` 离线可用。依赖 pandoc / pymupdf / python-docx / python-pptx 的用例在缺依赖时打印 `[SKIP]` 而不是失败；真实的 WeasyPrint 渲染与 pandoc 在镜像里的版本由 `scripts/build_modal_image.py` 的真机验收兜底。H1（PR 3）：`file-delivery` 与 `pdf-toolbox` 两个技能里写的脚本调用与实际参数一致——引用的脚本都在镜像资产清单里、pdftool 速查表每一行的 `--参数` 都是该子命令真有的、技能里出现的所有 `--参数` 都出现在某个脚本的 `--help` 里，以及写在技能里的默认值与分档（水印的透明度 / 角度 / 字号、压缩档位、转图 4 页与拆分 3 份的分界、`to-md` 默认写 `/work/tmp`、压缩没变小时 `smaller=false`、退出码 2 / 3 / 4、`--landscape` 对 docx 与 pdf 都生效）与脚本一致；脚本改了参数这里会变红，提醒同步技能。
 
 30. `tests/smoke_file_delivery.py`：文件成果交付 PR 2（采集 → 发件箱 → QQ 发送）的离线冒烟测试（26 个场景，自成一体：夹具照抄自 `smoke_modal.py` / `smoke_session_archive.py`，不 import 其他 smoke 模块；FakeModal + 假 bot / matcher / event，`asyncio.sleep` 换成记账的假实现，不连真实 Modal / QQ）：A 规则（`deliverable_skip_reason` 的白名单 / 静默忽略 / 说明三类结果与判定顺序、`DELIVERY_EXTRA_EXTS` / `DELIVERY_DENY_EXTS`、图片后缀永不当文件交付、`guess_mime`、`defang_file_names` 的边界与围栏、`file_delivery_active()` 的真值表）；B 采集（cloud 下顶层白名单文件按 mtime 升序交付、隐藏 / 私有 / 临时 / 空文件不产生任何输出、子目录文件合并成一条说明、不支持类型 / 超限 / 笼统文件名各有说明且超限文件不读字节、指纹增量与 touch 重发、单次扫描的数量与合计上限、读取失败与读到时已变大、审计只记数量与字节数、经路由层、desktop 与总开关关闭时逐字保持旧行为）；C 发件箱（`begin` 清空、同名覆盖移到末尾、没 `begin` 时空操作、`resume` 后可用、上下文隔离、`asyncio.to_thread` 共享）；D 工具层（`publish_files` 的每轮数量与合计上限、同名替换不重复计数、`_run_code` 的“已向用户交付 / 未能交付”文本与 desktop 文本不变）；E 中间件（`execute` 与 `/work/outputs/` 下的 `write_file` / `edit_file` 触发采集，`//work/outputs/x` 命中、`/work/outputs/../x` 不命中，异步入口，`[系统提示]` 行与省略、图片与文件同时、非 `ToolMessage` 结果原样、CodeAgent 工具集不变）；F 服务层（`_finalize_round` 带文件的回复与 `atomic_files=False`、事件载荷只多 `file_count` / `file_names`、无文件时载荷逐字不变、空文字兜底、`dataclasses.replace` 保留 `files` 与 `atomic_files`）；G 插件（发送顺序与 `msg_seq`、0.5 秒间隔、被动回复配额、部分 / 全部上传失败的降级与说明并入文字、仅 4xx（排除 401 / 408 / 429）且 zip 不超限时打成同名 zip 重试一次、发送阶段失败、`/export` 的原子路径不变、正文文件名脱敏）；H 端到端（真 `ModalSandbox` + 真中间件 + 真 `_finalize_round`）。变异自检（做过，都变红）：规则恒为可交付、`_targets_outputs` 恒真、同名不覆盖、`publish_files` 不限数量、指纹清空。
 
@@ -874,7 +938,7 @@ uv run python tests/run_smoke.py
 6. **历史会话记忆块不自动回溯清洗**: 会话历史里旧的 `<long_term_memory>` 块不会随记忆更新而清理。
 7. **相似度检索局限**: 相似度检索可能漏掉与当前问题无关的重要事实。
 8. **沙箱 /work 为临时内存文件系统**: 沙箱中的工作目录 `/work` 基于 256MB tmpfs 内存文件系统，机器人进程重启或会话空闲超过 `SANDBOX_IDLE_TTL_SECONDS` 触发清理重建后内容清空，非持久化存储。
-9. **沙箱产物导出目前仅支持图片**: 目前沙箱多模态解析仅自动识别并导出 `/work/outputs/` 下的有效图片（PNG/JPEG/WebP/GIF），非图片产物（CSV/JSON/HTML 等中间结果）v1 暂不导出。
+9. **owner 在 desktop 下的 Docker 沙箱，产物导出仍只支持图片**: 自动识别并导出 `/work/outputs/` 下的有效图片（PNG/JPEG/WebP/GIF），非图片产物（CSV/JSON/HTML 等）不导出。cloud 下的云端 CodeAgent 另有文件成果交付（见 2.16 与下面第 29–34 条）。
 10. **沙箱会话级单例模式**: 沙箱在单机器人进程中采用单例设计与固定容器标签（`gnk48.sandbox=1`）。若在同一宿主机上并发启动多个机器人实例，可能发生容器抢占或清理冲突（建议单实例运行）。
 11. **沙箱镜像更新需手动重新构建**: 修改 `deploy/sandbox/` 下的 Dockerfile 或配置文件后需手动执行 `docker build` 重新构建；运行中的常驻沙箱容器不会自动感知镜像变更，需重启机器人或待空闲 TTL 触发重建。
 12. **宿主机命令没有沙箱**: `run_host_command` 以机器人进程所属用户的权限运行，唯一防线是人工授权（注意避免“反射性回 Y”）、环境变量白名单和提示词约束。
@@ -894,6 +958,13 @@ uv run python tests/run_smoke.py
 26. **管理命令与普通命令共用用户锁**: owner 自己有任务在跑时，`/users`、`/label`、`/block`、`/unblock`、`/whoami` 也会得到忙提示，先 `/stop` 再发。
 27. **MediaAgent 的 SQL 仍用 `.env` 里的 MySQL 账号**: 虽然只放行单条 SELECT 并拒绝系统库 / 延迟与锁函数 / 加锁读，账号本身仍是你配置的那个（默认 `root`，启动会警告）；建议改用只读专用账号。SQL 校验按文本匹配，字符串字面量里恰好出现被拒绝的词也会被拒（宁可误拒）。
 28. **schema v3 单向**: 会话库升级后旧版代码打不开；升级前备份 `storage/sessions.db*`。
+29. **沙箱回收后旧文件不在了**: 云端沙箱闲置超过 `MODAL_IDLE_TIMEOUT_SECONDS`（默认 900 秒）会被回收，`/work` 里的文件随之丢失；用户事后说“改一下刚才的文件”时，系统如实说明文件已不在，需要重新生成或请用户重新发送。
+30. **聊天里直接发的图片不进沙箱**: 只有以文件形式上传的图片在 `/work/uploads/`，能嵌进文档；直接发在聊天里的图片只有主管能看到（见 2.15），沙箱里没有，需要时请用户以文件形式重发。
+31. **docx 的版式无法在沙箱里渲染校验**: 沙箱里没有办法把 Word 文档渲染出来看，只能做结构校验（段落、表格、图片数量），汇报里会如实说明；在 Word / 手机预览里的实际版式可能与预期有出入。
+32. **PDF 里的 emoji 可能变成方框**: 字体里没有对应的字形，技能要求正文避免 emoji；中文由镜像里的 Noto Sans CJK 负责，没有问题。
+33. **PDF 压缩不保证达标**: 只做结构优化与图片降采样，压缩后没有变小就不生成新文件，如实汇报前后大小；主要是矢量与文字的 PDF 基本压不动。
+34. **不支持的需求**: 生成 PPT、扫描件 OCR、PDF 无损转可编辑 Word / PPT、Word / PPT 转 PDF（镜像没有 LibreOffice）、旧版 `.doc` / `.ppt`、rar / 7z / tar，提示词与技能会让它说明边界并给替代方案。
+35. **文件交付的数量与体积有上限，且有两处只是保守假设**: 默认每轮 3 个文件、单个 5 MB、合计 15 MB（超出的不发，模型会被告知改打 zip 或压缩）；QQ 单聊被动回复的次数上限没有实测（默认按 4 次、1 条文字 + 3 个文件），8 MiB 上传失败的原因未定（只测了一次），见 2.16 的实测部分，可用 `QQ_PASSIVE_REPLY_LIMIT` 与 `DELIVERY_MAX_FILE_MB` 调。
 29. **云端沙箱的费用上限只能在 Modal 控制台设**: 应用层没有按用户的次数或额度限制，只有资源与并发护栏（每用户 2 个、全局 8 个、CPU / 内存上限、单次 exec 超时、熔断）；控制台里的预算上限与 $0 超额限制是代码之外的最后一道兜底。
 30. **进程被强杀时云端沙箱会残留**: 没走正常关闭流程（`kill -9`、断电）时，云端沙箱最多存活 `MODAL_MAX_LIFETIME_SECONDS`（默认 3600 秒），用 `scripts/manage_modal_sandboxes.py list / kill` 提前清理；没有启动时孤儿清理（会误杀同一台机器上另一个进程的沙箱）。
 31. **云端沙箱的 `/work` 会丢**: 闲置超过 `MODAL_IDLE_TIMEOUT_SECONDS` 被 Modal 回收、`/reset`、以及软杀失败回退为终止沙箱时，`/work` 里的文件都会丢失；下一次命令会惰性重建并提示。第一条代码请求有冷启动延迟。
