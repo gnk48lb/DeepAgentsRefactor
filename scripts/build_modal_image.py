@@ -21,6 +21,7 @@ bootstrap.apply()
 
 import argparse
 import io
+import re
 import sys
 from typing import Any, Optional
 
@@ -31,7 +32,8 @@ from app.infra import modal_image, modal_sandbox
 
 _IMPORT_CHECK = (
     "import pandas, numpy, matplotlib, scipy, seaborn, openpyxl, xlrd, tabulate, yaml, sympy, sklearn, "
-    "httpx, requests, bs4, lxml, PIL, pypdf, pdfplumber, docx, pptx, xlsxwriter, networkx, statsmodels"
+    "httpx, requests, bs4, lxml, PIL, pypdf, pdfplumber, docx, pptx, xlsxwriter, networkx, statsmodels, "
+    "pymupdf, pymupdf4llm, weasyprint"
 )
 _CLI_TOOLS = ("rg", "jq", "unzip", "zip", "file", "tree", "git", "curl", "wget", "pdftotext", "sqlite3", "dot", "timeout", "bash")
 
@@ -87,6 +89,249 @@ def _freeze_map(text: str) -> dict:
             name, _, version = line.strip().partition("==")
             result[_norm(name)] = version.strip()
     return result
+
+
+# ── 文件交付的功能自检 ──
+# 每一项都是一段在验收沙箱里用 `python -c` 跑的内联 Python：造输入、调 /opt/delivery/* 里的脚本、回读断言；
+# 通过时最后打印哨兵行 DELIVERY_CHECK_OK:<名字>（退出码 0 但没有哨兵也算失败）。
+# 路径用 @@D@@（脚本目录）与 @@W@@（工作根目录）占位，生成代码时替换，这样离线也能用别的目录把它们真跑一遍。
+_CHECK_PRELUDE = r'''
+import io, json, os, shutil, subprocess, sys, zipfile
+CHECK_NAME = "@@NAME@@"
+D, W = "@@D@@", "@@W@@"
+os.environ["DELIVERY_TMP_DIR"], os.environ["DELIVERY_OUT_DIR"] = W + "/tmp", W + "/outputs"
+CHECK = W + "/tmp/accept_" + CHECK_NAME
+shutil.rmtree(CHECK, ignore_errors=True)
+os.makedirs(CHECK)
+DETAIL = ""
+
+def tool(script, *args):
+    r = subprocess.run([sys.executable, D + "/" + script + ".py", *map(str, args)], capture_output=True, text=True, encoding="utf-8")
+    try:
+        data = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        data = {"ok": False, "error": (r.stdout + r.stderr)[-300:]}
+    return r.returncode, data
+'''
+
+_CHECK_POSTLUDE = r'''
+shutil.rmtree(CHECK, ignore_errors=True)
+print("DELIVERY_CHECK_OK:" + CHECK_NAME, DETAIL)
+'''
+
+# 中文 Markdown（表格 + 代码块 + 一张 matplotlib 图）：docx 与 pdf / html 两项共用
+_CHECK_DOC_SETUP = r'''
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(6, 3))
+ax.bar(["方案A", "方案B"], [100, 80])
+ax.set_title("成本对比 (-1.5)")
+fig.savefig(CHECK + "/chart.png", dpi=110)
+plt.close(fig)
+open(CHECK + "/report.md", "w", encoding="utf-8").write("""# 项目方案对比
+
+这是第一行中文，
+这是第二行中文，不应出现多余空格。
+
+| 方案 | 成本 | 周期 |
+|------|------|------|
+| A | 100 | 3 周 |
+| B | 80 | 5 周 |
+
+```python
+print("你好")
+```
+
+![成本对比图](chart.png)
+""")
+'''
+
+_CHECK_MD_DOCX = _CHECK_DOC_SETUP + r'''
+code, res = tool("mdconv", CHECK + "/report.md", "--to", "docx", "--out-dir", CHECK, "--name", "校验报告")
+assert code == 0 and res.get("ok"), res
+assert res["images_embedded"] == 1 and not res["images_missing"], res
+import docx
+document = docx.Document(CHECK + "/校验报告.docx")
+text = "\n".join(p.text for p in document.paragraphs)
+assert "项目方案对比" in text, text[:300]
+assert "这是第一行中文，这是第二行中文，不应出现多余空格。" in text, "中文硬换行被变成了空格或断开：" + text[:300]
+assert len(document.tables) >= 1 and document.tables[0].cell(1, 0).text == "A", "表格没有转出来"
+assert len(document.inline_shapes) >= 1, "没有内嵌图片"
+styles = [s for s in document.styles if s.name == "Table"]
+assert styles and "w:tblBorders" in styles[0].element.xml, "Table 样式没有边框定义"
+DETAIL = "docx %d 字节，表格 %d 个，图片 %d 张" % (os.path.getsize(CHECK + "/校验报告.docx"), len(document.tables), len(document.inline_shapes))
+'''
+
+_CHECK_MD_PDF_HTML = _CHECK_DOC_SETUP + r'''
+code, res = tool("mdconv", CHECK + "/report.md", "--to", "pdf", "--to", "html", "--out-dir", CHECK, "--name", "校验报告", "--toc")
+assert code == 0 and res.get("ok"), res
+pdf = [o for o in res["outputs"] if o["path"].endswith(".pdf")][0]
+assert pdf["pages"] >= 1, pdf
+assert pdf["bytes"] < 3 * 1024 * 1024, "PDF 体积 %d 字节，字体子集化可能没生效" % pdf["bytes"]
+import pymupdf
+with pymupdf.open(pdf["path"]) as doc:
+    page_text = "".join(page.get_text() for page in doc)
+assert "项目方案对比" in page_text and "成本" in page_text, "PDF 里抽不出中文文本：" + page_text[:200]
+html = open(CHECK + "/校验报告.html", encoding="utf-8").read()
+assert "data:image/" in html, "HTML 里没有内嵌图片"
+assert 'id="TOC"' in html and 'href="#' in html, "--toc 没有生成目录（pandoc 模板变量与版本不匹配？）"
+for bad in ('src="http', "src='http", 'href="http', "href='http", "<link", "@import", "<script"):
+    assert bad not in html, "HTML 含外部引用：" + bad
+DETAIL = "pdf %d 页 %d 字节，html %d 字节" % (pdf["pages"], pdf["bytes"], len(html.encode("utf-8")))
+'''
+
+_CHECK_PDFTOOL = r'''
+import pymupdf
+def make(path, pages, noisy=False):
+    doc = pymupdf.open()
+    for i in range(pages):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), "Page %d of %s sample text" % (i + 1, os.path.basename(path)), fontsize=14)
+        if noisy:
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.frombytes("RGB", (900, 900), os.urandom(900 * 900 * 3)).save(buf, "PNG")
+            page.insert_image(pymupdf.Rect(40, 150, 540, 650), stream=buf.getvalue())
+    doc.save(path)
+    doc.close()
+
+def pages_of(path):
+    with pymupdf.open(path) as d:
+        return d.page_count
+
+def images_per_page(path):
+    with pymupdf.open(path) as d:
+        return [len(p.get_images()) for p in d]
+
+a, b, heavy, six = (CHECK + "/" + n for n in ("a.pdf", "b.pdf", "heavy.pdf", "six.pdf"))
+make(a, 3); make(b, 2); make(heavy, 2, noisy=True); make(six, 6)
+out = CHECK + "/out"
+
+code, res = tool("pdftool", "merge", a, b, "--out-dir", out, "--name", "merged")
+assert code == 0 and pages_of(out + "/merged.pdf") == 5, ("merge", res)
+
+code, res = tool("pdftool", "watermark", a, "--text", "机密", "--out-dir", out, "--name", "wm")
+assert code == 0, ("watermark", res)
+assert images_per_page(out + "/wm.pdf") == [1, 1, 1], "每页应恰好多一张水印图"
+assert res["after"] < res["before"] + 100000, "水印让体积暴涨：%s" % res
+
+code, res = tool("pdftool", "compress", heavy, "--level", "3", "--out-dir", out, "--name", "small")
+assert code == 0 and res.get("smaller") and pages_of(out + "/small.pdf") == 2, ("compress", res)
+compress_detail = "%d→%d 字节" % (res["before"], res["after"])
+
+code, res = tool("pdftool", "to-images", a, "--out-dir", out + "/img3", "--dpi", "72")
+assert code == 0 and res["mode"] == "images" and len(res["outputs"]) == 3, ("to-images ≤4 页", res)
+code, res = tool("pdftool", "to-images", six, "--out-dir", out + "/img6", "--dpi", "72")
+assert code == 0 and res["mode"] == "zip" and len(zipfile.ZipFile(res["outputs"][0]["path"]).namelist()) == 6, ("to-images >4 页", res)
+
+code, res = tool("pdftool", "to-md", a, "--out-dir", out + "/md")
+assert code == 0 and "Page 1" in res["preview"], ("to-md", res)
+
+enc = CHECK + "/enc.pdf"
+doc = pymupdf.open(a)
+doc.save(enc, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="u", owner_pw="o")
+doc.close()
+code, res = tool("pdftool", "info", enc)
+assert code == 3 and "加密" in res["error"], ("加密 PDF 应退出码 3", code, res)
+DETAIL = "合并 / 水印 / 压缩（%s）/ 转图 / 转 Markdown / 加密 PDF 退出码 3" % compress_detail
+'''
+
+_CHECK_OFFICE2MD = r'''
+import docx
+from pptx import Presentation
+prs = Presentation()
+slide = prs.slides.add_slide(prs.slide_layouts[1])
+slide.shapes.title.text = "产品路线图"
+slide.placeholders[1].text_frame.text = "第一阶段：调研"
+prs.save(CHECK + "/deck.pptx")
+code, res = tool("office2md", CHECK + "/deck.pptx", "-o", CHECK + "/deck.md")
+assert code == 0, ("pptx", res)
+text = open(CHECK + "/deck.md", encoding="utf-8").read()
+assert "## 第 1 页：产品路线图" in text and "- 第一阶段：调研" in text, text
+
+document = docx.Document()
+document.add_heading("季度报告", 1)
+document.add_paragraph("正文一段。")
+document.save(CHECK + "/r.docx")
+code, res = tool("office2md", CHECK + "/r.docx", "-o", CHECK + "/r.md")
+assert code == 0, ("docx", res)
+text = open(CHECK + "/r.md", encoding="utf-8").read()
+assert "# 季度报告" in text and "正文一段。" in text, text
+
+open(CHECK + "/old.doc", "wb").write(b"x")
+code, res = tool("office2md", CHECK + "/old.doc")
+assert code == 2 and "旧版" in res["error"], ("旧版 .doc 应退出码 2", code, res)
+DETAIL = "pptx、docx 转 Markdown 正常，旧版 .doc 退出码 2"
+'''
+
+_CHECK_SAFE_UNZIP = r'''
+raw = "文档.txt".encode("gbk")
+placeholder = b"G" * len(raw)
+path = CHECK + "/gbk.zip"
+with zipfile.ZipFile(path, "w") as zf:
+    zf.writestr(placeholder.decode(), "gbk content")
+    zf.writestr("../evil.txt", "x")
+    zf.writestr("ok/a.txt", "a")
+data = open(path, "rb").read()
+assert data.count(placeholder) == 2, "造测试包失败"
+open(path, "wb").write(data.replace(placeholder, raw))      # 条目没有 UTF-8 标志位、名字字节是 GBK：Windows 中文版压缩软件的包
+dest = CHECK + "/unzipped"
+code, res = tool("safe_unzip", path, "-d", dest)
+assert code == 0 and res["fixed_names"] == 1, res
+assert os.path.isfile(dest + "/文档.txt"), os.listdir(dest)
+assert os.path.isfile(dest + "/ok/a.txt")
+assert [s["reason"] for s in res["skipped"] if s["name"] == "../evil.txt"] == ["路径含 .."], res["skipped"]
+assert not os.path.exists(CHECK + "/evil.txt"), "路径穿越的条目被写到了目录之外"
+DETAIL = "GBK 文件名已修回，../evil.txt 被拒"
+'''
+
+_DELIVERY_CHECKS = (
+    ("md_docx", "中文 Markdown（表格 / 代码块 / matplotlib 图）→ docx，回读文本、表格、图片与 Table 边框", _CHECK_MD_DOCX),
+    ("md_pdf_html", "同一份 Markdown → pdf（页数、中文可抽取、< 3 MB）与 html（含 data:image、无外链）", _CHECK_MD_PDF_HTML),
+    ("pdftool", "pdftool：合并 / 水印 / 压缩 / 转图（≤ 4 页与 > 4 页）/ 转 Markdown / 加密 PDF 退出码 3", _CHECK_PDFTOOL),
+    ("office2md", "office2md：pptx 与 docx 转 Markdown，旧版 .doc 退出码 2", _CHECK_OFFICE2MD),
+    ("safe_unzip", "safe_unzip：GBK 文件名修复与 ../evil 被拒", _CHECK_SAFE_UNZIP),
+)
+
+
+def delivery_check_code(name: str, delivery_dir: str = modal_image.DELIVERY_DIR, work: str = "/work") -> str:
+    """某一项功能自检的完整 Python 源码（delivery_dir 与 work 默认是镜像里的真实路径；离线测试用临时目录替换）。"""
+    body = next(code for key, _, code in _DELIVERY_CHECKS if key == name)
+    full = _CHECK_PRELUDE + body + _CHECK_POSTLUDE
+    return full.replace("@@NAME@@", name).replace("@@D@@", delivery_dir).replace("@@W@@", work)
+
+
+def _version_tuple(text: str) -> tuple:
+    match = re.search(r"(\d+(?:\.\d+)+)", text)
+    return tuple(int(p) for p in match.group(1).split(".")) if match else (0,)
+
+
+def _delivery_acceptance(sb: Any, c: "_Check", frozen: dict) -> None:
+    """文件交付：脚本与 reference.docx 齐全、pandoc 版本、中文字体、五项功能自检、关键库版本。"""
+    print("  —— 文件交付 ——")
+    expected = (*modal_image.DELIVERY_ASSETS, "reference.docx")
+    listing = f"for f in {' '.join(expected)}; do test -f {modal_image.DELIVERY_DIR}/$f || echo MISSING:$f; done"
+    code, out, _ = _run(sb, ("bash", "-c", listing))
+    c.expect(f"{modal_image.DELIVERY_DIR} 里的脚本、样式与 reference.docx 齐全", code == 0 and "MISSING" not in out, out.strip()[:200])
+
+    code, out, _ = _run(sb, ("pandoc", "--version"))
+    first = out.splitlines()[0] if out.strip() else ""
+    c.expect("pandoc 版本 ≥ 2.14", code == 0 and _version_tuple(first) >= (2, 14), first)
+    code, out, _ = _run(sb, ("fc-match", "Noto Sans CJK SC"))
+    c.expect("fontconfig 找得到 Noto Sans CJK SC", code == 0 and "Noto" in out and "CJK" in out, out.strip()[:120])
+
+    for name, label, _ in _DELIVERY_CHECKS:
+        code, out, err = _run(sb, ("python", "-c", delivery_check_code(name)), timeout=300)
+        sentinel = f"DELIVERY_CHECK_OK:{name}"
+        passed = code == 0 and sentinel in out
+        detail = out.split(sentinel, 1)[1].strip()[:150] if passed else (err.strip() or out.strip())[-300:]
+        c.expect(label, passed, detail)
+
+    for package in ("pymupdf", "pymupdf4llm", "weasyprint"):
+        c.expect(f"pip freeze 里有 {package}", package in frozen, frozen.get(package, "缺少"))
+    print("  —— 文件交付相关版本（写进 PR 说明 / 记下来以便以后钉版本）——")
+    print(f"     {first or 'pandoc 版本未取到'}")
+    for package in ("pymupdf", "pymupdf4llm", "pymupdf-layout", "onnxruntime", "weasyprint", "python-docx", "python-pptx", "pillow", "pypdf"):
+        print(f"     {package}=={frozen.get(package, '（未安装）')}")
 
 
 def _acceptance(modal: Any, app: Any, image_name: str) -> int:
@@ -166,6 +411,8 @@ def _acceptance(modal: Any, app: Any, image_name: str) -> int:
                 err = f"取回或校验 PNG 失败: {type(e).__name__}"
         c.expect("中文与负号出图（无 Glyph missing / findfont 噪声）", code == 0 and png_ok, (err.strip()[-200:] if not png_ok else ""))
         _run(sb, ("rm", "-f", "/work/outputs/selftest.png"))
+
+        _delivery_acceptance(sb, c, frozen)
 
         if config.MODAL_BLOCK_NETWORK:
             print("  ℹ️ MODAL_BLOCK_NETWORK=true，跳过公网检查")

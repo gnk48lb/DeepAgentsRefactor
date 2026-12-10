@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 from dotenv import load_dotenv
 
 # Project Root (absolute path string)
@@ -208,12 +209,12 @@ def _env_float(name: str, default: float) -> float:
 MODAL_DISABLED = os.getenv("MODAL_DISABLED", "false").strip().lower() in ("1", "true", "yes")
 MODAL_TOKENS_PRESENT = bool(os.getenv("MODAL_TOKEN_ID")) and bool(os.getenv("MODAL_TOKEN_SECRET"))
 MODAL_APP_NAME = (os.getenv("MODAL_APP_NAME") or "").strip() or "gnk48-code-sandbox"
-MODAL_IMAGE_NAME = (os.getenv("MODAL_IMAGE_NAME") or "").strip() or "gnk48-python-ds:v1"
-MODAL_CPU_LIMIT = _env_float("MODAL_CPU_LIMIT", 2.0)
+MODAL_IMAGE_NAME = (os.getenv("MODAL_IMAGE_NAME") or "").strip() or "gnk48-python-ds:v2"      # v2 带文件交付用的 pandoc / WeasyPrint / pymupdf 与 /opt/delivery 脚本
+MODAL_CPU_LIMIT = _env_float("MODAL_CPU_LIMIT", 4.0)
 MODAL_CPU_REQUEST = min(_env_float("MODAL_CPU_REQUEST", 0.25), MODAL_CPU_LIMIT)
-MODAL_MEMORY_MB_LIMIT = max(256, _env_int("MODAL_MEMORY_MB_LIMIT", 2048))                    # MiB，至少 256
+MODAL_MEMORY_MB_LIMIT = max(256, _env_int("MODAL_MEMORY_MB_LIMIT", 4096))                    # MiB，至少 256；WeasyPrint / 大表 / 高清渲染防 OOM（exit 137）
 MODAL_MEMORY_MB_REQUEST = min(_env_pos_int("MODAL_MEMORY_MB_REQUEST", 512), MODAL_MEMORY_MB_LIMIT)
-MODAL_IDLE_TIMEOUT_SECONDS = max(60, _env_int("MODAL_IDLE_TIMEOUT_SECONDS", 600))            # 空闲超时，至少 60
+MODAL_IDLE_TIMEOUT_SECONDS = max(60, _env_int("MODAL_IDLE_TIMEOUT_SECONDS", 900))            # 空闲超时，至少 60
 MODAL_EXEC_MAX_TIMEOUT_SECONDS = max(1, _env_int("MODAL_EXEC_MAX_TIMEOUT_SECONDS", 300))     # 单次 exec 上限
 MODAL_EXEC_TIMEOUT_SECONDS = min(max(1, _env_int("MODAL_EXEC_TIMEOUT_SECONDS", 120)), MODAL_EXEC_MAX_TIMEOUT_SECONDS)
 MODAL_MAX_LIFETIME_SECONDS = max(                                                            # 沙箱最长存活
@@ -290,6 +291,40 @@ QQ_INBOX_TTL_DAYS = max(0, _env_int("QQ_INBOX_TTL_DAYS", 7))                    
 QQ_FILE_INJECT_MAX_ITEMS = min(max(1, _env_int("QQ_FILE_INJECT_MAX_ITEMS", 10)), 50)          # 单次注入的清单最多列几个文件
 # 回执 / 清单里把文件名中的 "." 显示成 "[.]"，防止 QQ 把 a.py、README.md 之类当域名拒收（未经真机验证的防御假设）
 QQ_FILE_SAFE_NAMES = os.getenv("QQ_FILE_SAFE_NAMES", "true").strip().lower() in ("1", "true", "yes")
+
+
+# ── 文件成果交付（仅 cloud 形态生效：云端 CodeAgent 把 /work/outputs/ 顶层的成品文件经 QQ 私聊发给用户）──
+# 写法同上：非法值回落默认，越界值夹紧。desktop 形态下这些值都不起作用，行为与提示词保持原样。
+CLOUD_FILE_DELIVERY_ENABLED = (os.getenv("CLOUD_FILE_DELIVERY_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # 留空等于默认（开）
+# 单文件上限（MiB）。QQ 真机实测 2、5 MiB 上传与发送都成功，8 MiB 返回 HTTP 500 code=850012（原因未定，只测了一次），所以默认 5
+DELIVERY_MAX_FILE_MB = min(max(1, _env_int("DELIVERY_MAX_FILE_MB", 5)), 10)
+# 每轮最多交付几个文件：QQ 单聊被动回复对同一条入站消息有次数上限，文字消息先占 1 次，所以默认 3、至多 4
+DELIVERY_MAX_FILES_PER_TURN = min(max(1, _env_int("DELIVERY_MAX_FILES_PER_TURN", 3)), 4)
+DELIVERY_MAX_TOTAL_MB = min(max(2, _env_int("DELIVERY_MAX_TOTAL_MB", 15)), 30)                 # 每轮合计（MiB）
+# 单聊被动回复条数上限（含文字那一条）。取保守值：平台文档摘录写 5 次、开源实现按 4 次；实际不同就在 .env 里调
+QQ_PASSIVE_REPLY_LIMIT = min(max(2, _env_int("QQ_PASSIVE_REPLY_LIMIT", 4)), 5)
+
+
+def _env_ext_set(name: str) -> frozenset:
+    """逗号分隔的扩展名列表 -> 小写、带点的 frozenset；缺点自动补上，非法项（含路径符、多段后缀、过长）直接忽略。"""
+    result = set()
+    for part in os.getenv(name, "").split(","):
+        item = part.strip().lower()
+        if item and not item.startswith("."):
+            item = "." + item
+        if item and re.fullmatch(r"\.[a-z0-9][a-z0-9_+-]{0,15}", item):
+            result.add(item)
+    return frozenset(result)
+
+
+DELIVERY_EXTRA_EXTS = _env_ext_set("DELIVERY_EXTRA_EXTS")    # 加进可交付白名单
+DELIVERY_DENY_EXTS = _env_ext_set("DELIVERY_DENY_EXTS")      # 从白名单里剔除（真机发现某个后缀被 QQ 拒收时用）
+
+
+def file_delivery_active() -> bool:
+    """文件交付是否生效：cloud 形态且开关为真。每次读模块属性，不缓存（测试靠 monkeypatch DEPLOY_MODE 切换）。"""
+    return is_cloud_mode() and CLOUD_FILE_DELIVERY_ENABLED
+
 
 # ── 主管原生识图（见 app/services/image_intake.py、app/runtime/image_stash.py 与 README 2.15）──
 # 写法同上：非法值回落默认，越界值夹紧。图片只存在于进程内存（暂存），不进 sessions.db / checkpoints.db。
@@ -374,7 +409,7 @@ SUBAGENT_TOOL_LIMITS = {
     "KnowledgeAgent": 5,
     "MediaAgent": 7,
     "MapAgent": 7,
-    "CodeAgent": 15,
+    "CodeAgent": 20,
     "BrowserAgent": 6,
     "FileAgent": 20,
     "DesktopAgent": 20,

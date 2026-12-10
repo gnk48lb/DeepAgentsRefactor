@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import logging.handlers
+import re
 import os
 import shutil
 import socket
@@ -107,10 +108,10 @@ def test_b1_config_defaults():
     assert audit.replace("\\", "/").endswith("/storage/modal_audit.log"), audit
     assert c == {
         "MODAL_DISABLED": False, "MODAL_TOKENS_PRESENT": False,
-        "MODAL_APP_NAME": "gnk48-code-sandbox", "MODAL_IMAGE_NAME": "gnk48-python-ds:v1",
-        "MODAL_CPU_REQUEST": 0.25, "MODAL_CPU_LIMIT": 2.0,
-        "MODAL_MEMORY_MB_REQUEST": 512, "MODAL_MEMORY_MB_LIMIT": 2048,
-        "MODAL_IDLE_TIMEOUT_SECONDS": 600, "MODAL_MAX_LIFETIME_SECONDS": 3600,
+        "MODAL_APP_NAME": "gnk48-code-sandbox", "MODAL_IMAGE_NAME": "gnk48-python-ds:v2",
+        "MODAL_CPU_REQUEST": 0.25, "MODAL_CPU_LIMIT": 4.0,
+        "MODAL_MEMORY_MB_REQUEST": 512, "MODAL_MEMORY_MB_LIMIT": 4096,
+        "MODAL_IDLE_TIMEOUT_SECONDS": 900, "MODAL_MAX_LIFETIME_SECONDS": 3600,
         "MODAL_EXEC_TIMEOUT_SECONDS": 120, "MODAL_EXEC_MAX_TIMEOUT_SECONDS": 300,
         "MODAL_STARTUP_TIMEOUT_SECONDS": 120,
         "MODAL_MAX_SANDBOXES_PER_USER": 2, "MODAL_MAX_SANDBOXES_TOTAL": 8,
@@ -124,15 +125,15 @@ def test_b2_config_clamping():
     assert c["MODAL_CPU_LIMIT"] == 1.5 and c["MODAL_CPU_REQUEST"] == 1.5, c           # request 大于 limit → 夹到 limit
     for bad in ("abc", "nan", "inf", "-1", "0"):
         c = _config_probe({"MODAL_CPU_REQUEST": bad, "MODAL_CPU_LIMIT": bad})
-        assert (c["MODAL_CPU_REQUEST"], c["MODAL_CPU_LIMIT"]) == (0.25, 2.0), (bad, c)
+        assert (c["MODAL_CPU_REQUEST"], c["MODAL_CPU_LIMIT"]) == (0.25, 4.0), (bad, c)
 
     c = _config_probe({"MODAL_MEMORY_MB_LIMIT": "100", "MODAL_MEMORY_MB_REQUEST": "9999"})
     assert c["MODAL_MEMORY_MB_LIMIT"] == 256 and c["MODAL_MEMORY_MB_REQUEST"] == 256, c   # limit 至少 256，request 再夹到它
     c = _config_probe({"MODAL_MEMORY_MB_LIMIT": "x", "MODAL_MEMORY_MB_REQUEST": "-5"})
-    assert (c["MODAL_MEMORY_MB_REQUEST"], c["MODAL_MEMORY_MB_LIMIT"]) == (512, 2048), c
+    assert (c["MODAL_MEMORY_MB_REQUEST"], c["MODAL_MEMORY_MB_LIMIT"]) == (512, 4096), c
 
     assert _config_probe({"MODAL_IDLE_TIMEOUT_SECONDS": "5"})["MODAL_IDLE_TIMEOUT_SECONDS"] == 60
-    assert _config_probe({"MODAL_IDLE_TIMEOUT_SECONDS": "abc"})["MODAL_IDLE_TIMEOUT_SECONDS"] == 600
+    assert _config_probe({"MODAL_IDLE_TIMEOUT_SECONDS": "abc"})["MODAL_IDLE_TIMEOUT_SECONDS"] == 900
 
     c = _config_probe({"MODAL_EXEC_MAX_TIMEOUT_SECONDS": "400", "MODAL_MAX_LIFETIME_SECONDS": "100", "MODAL_EXEC_TIMEOUT_SECONDS": "9999"})
     assert c["MODAL_MAX_LIFETIME_SECONDS"] == 460, c                                # 至少 exec 上限 + 60
@@ -151,7 +152,7 @@ def test_b2_config_clamping():
     assert _config_probe({"MODAL_INTERRUPT_MODE": "bogus"})["MODAL_INTERRUPT_MODE"] == "soft"
 
     c = _config_probe({"MODAL_APP_NAME": "   ", "MODAL_IMAGE_NAME": "   "})
-    assert (c["MODAL_APP_NAME"], c["MODAL_IMAGE_NAME"]) == ("gnk48-code-sandbox", "gnk48-python-ds:v1"), c
+    assert (c["MODAL_APP_NAME"], c["MODAL_IMAGE_NAME"]) == ("gnk48-code-sandbox", "gnk48-python-ds:v2"), c
     c = _config_probe({"MODAL_APP_NAME": " my-app ", "MODAL_IMAGE_NAME": " x:v2 "})
     assert (c["MODAL_APP_NAME"], c["MODAL_IMAGE_NAME"]) == ("my-app", "x:v2"), c
 
@@ -1838,13 +1839,24 @@ def _raiser(exc: BaseException):
 def _install_good_image_rules(fake) -> None:
     """让验收沙箱里的每条命令都给出“镜像正常”的输出。"""
     from app.infra import modal_image
-    freeze = "\n".join([*modal_image.read_pinned_requirements(), "httpx==0.28.1", "Pillow==11.0.0"]) + "\n"
+    freeze = "\n".join([
+        *modal_image.read_pinned_requirements(), "httpx==0.28.1", "Pillow==11.0.0",
+        "PyMuPDF==1.28.2", "pymupdf4llm==1.28.2", "pymupdf_layout==1.28.2", "onnxruntime==1.23.2", "weasyprint==70.0",
+        "python-docx==1.2.0", "python-pptx==1.0.2", "pypdf==6.1.0",
+    ]) + "\n"
 
     def selftest(sandbox, inner):
         sandbox.filesystem.put("/work/outputs/selftest.png", _png(16, 16))
         return Out()
 
+    def delivery_check(sandbox, inner):
+        name = re.search(r'CHECK_NAME = "(\w+)"', inner[2]).group(1)
+        return Out(stdout=f"DELIVERY_CHECK_OK:{name} 离线桩\n".encode())
+
     for matcher, behavior in (
+        (("pandoc", "--version"), Out(stdout=b"pandoc 3.1.11.1\nFeatures: +server +lua\n")),
+        (("fc-match", "Noto Sans CJK SC"), Out(stdout=b'NotoSansCJK-Regular.ttc: "Noto Sans CJK SC" "Regular"\n')),
+        (lambda inner: inner[:2] == ["python", "-c"] and "DELIVERY_CHECK_OK" in inner[2], Call(delivery_check)),
         (("python", "--version"), Out(stdout=b"Python 3.13.1\n")),
         (("python3", "--version"), Out(stdout=b"Python 3.13.1\n")),
         (("id", "-u"), Out(stdout=b"0\n")),
@@ -1867,10 +1879,14 @@ def test_m_image_definition_and_scripts():
     # —— 常量 ——
     assert modal_image.IMAGE_PYTHON_VERSION == "3.13"
     assert modal_image.APT_PACKAGES == ("fonts-noto-cjk", "ripgrep", "jq", "unzip", "zip", "file", "tree", "procps", "git", "curl",
-                                        "wget", "ca-certificates", "build-essential", "poppler-utils", "sqlite3", "graphviz")
+                                        "wget", "ca-certificates", "build-essential", "poppler-utils", "sqlite3", "graphviz",
+                                        "pandoc", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fontconfig", "shared-mime-info")
     assert modal_image.APT_OPTIONAL == ("ffmpeg", "nodejs", "npm")
     assert modal_image.PIP_EXTRA == ("httpx", "requests", "beautifulsoup4", "lxml", "pillow", "pypdf", "pdfplumber",
-                                     "python-docx", "python-pptx", "xlsxwriter", "networkx", "statsmodels")
+                                     "python-docx", "python-pptx", "xlsxwriter", "networkx", "statsmodels",
+                                     "pymupdf>=1.27,<2", "pymupdf4llm>=1.27,<2", "weasyprint>=70,<71")
+    assert modal_image.DELIVERY_DIR == "/opt/delivery"
+    assert modal_image.DELIVERY_ASSETS == ("doc.css", "pdf.css", "make_reference_docx.py", "mdconv.py", "pdftool.py", "office2md.py", "safe_unzip.py")
     assert modal_image.IMAGE_ENV == {
         "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "LANG": "C.UTF-8",
         "MPLBACKEND": "Agg", "MATPLOTLIBRC": "/opt/mplrc", "MPLCONFIGDIR": "/opt/mplcache", "HOME": "/work",
@@ -1895,19 +1911,24 @@ def test_m_image_definition_and_scripts():
     # —— build_image 的操作链：顺序与内容 ——
     with _Env() as e:
         img = modal_image.build_image(e.fake)
-        assert img.op_names() == ["debian_slim", "apt_install", "pip_install", "add_local_file", "env", "run_commands", "workdir"], img.op_names()
-        ops = {op: (args, kwargs) for op, args, kwargs in img.ops}
+        n_assets = len(modal_image.DELIVERY_ASSETS)
+        assert img.op_names() == ["debian_slim", "apt_install", "pip_install", *["add_local_file"] * (1 + n_assets), "env", "run_commands", "workdir"], img.op_names()
+        ops = {op: (args, kwargs) for op, args, kwargs in img.ops if op != "add_local_file"}
+        adds = [(args, kwargs) for op, args, kwargs in img.ops if op == "add_local_file"]
         assert ops["debian_slim"] == ((), {"python_version": "3.13", "force_build": False})
         assert ops["apt_install"][0] == modal_image.APT_PACKAGES
         assert ops["pip_install"][0] == (*real_lines, *modal_image.PIP_EXTRA), "固定版本与额外库在同一层，让 pip 一次解析"
-        local, remote = ops["add_local_file"][0]
+        local, remote = adds[0][0]
         assert local.replace("\\", "/").endswith("deploy/sandbox/matplotlibrc") and remote == "/opt/mplrc/matplotlibrc"
-        assert ops["add_local_file"][1] == {"copy": True}, "必须 copy=True，否则文件不会被烘进发布的镜像"
+        assert all(kwargs == {"copy": True} for _, kwargs in adds), "必须 copy=True，否则文件不会被烘进发布的镜像"
+        assert [args[1] for args, _ in adds[1:]] == [f"/opt/delivery/{n}" for n in modal_image.DELIVERY_ASSETS]
         assert ops["env"][0] == (modal_image.IMAGE_ENV,) and ops["workdir"][0] == ("/work",)
         commands = ops["run_commands"][0]
         assert commands[0].startswith("mkdir -p /work/outputs /opt/mplrc /opt/mplcache")
         assert any("ln -s" in c and "python3" in c for c in commands), "防御性保证 python3 存在"
         assert any("MPLCONFIGDIR=/opt/mplcache python -c 'import matplotlib.pyplot'" in c for c in commands)
+        assert "python /opt/delivery/make_reference_docx.py /opt/delivery/reference.docx" in commands and "mkdir -p /opt/delivery /work/tmp" in commands
+        assert commands.index("rm -f /tmp/selftest.png") < commands.index("mkdir -p /opt/delivery /work/tmp") < commands.index("fc-cache -f"), "新增命令放在现有命令之后"
         piped = next(c for c in commands if "base64 -d" in c)
         assert base64.b64decode(_re.search(r"echo (\S+) \|", piped).group(1)).decode("utf-8") == modal_image.FONT_SELFCHECK_PY
         assert not any(op in ("user", "run_as") for op in img.op_names()) and not any("useradd" in c or "USER" in c for c in commands)
@@ -1941,6 +1962,11 @@ def test_m_image_definition_and_scripts():
         assert len(e.fake.build_calls) == 1 and e.fake.build_calls[0].built_in_output, "build 要在 enable_output() 里"
         assert e.fake.publish_calls == [config.MODAL_IMAGE_NAME] and config.MODAL_IMAGE_NAME in e.fake.published
         assert "镜像已发布并通过验收" in out and "MODAL_IMAGE_NAME" in out and "✅" in out and "❌" not in out, out
+        for needle in ("文件交付", "pandoc 版本 ≥ 2.14", "pandoc 3.1.11.1", "fontconfig 找得到 Noto Sans CJK SC", "pymupdf==1.28.2",
+                       "weasyprint==70.0", "pymupdf4llm==1.28.2", "pip freeze 里有 weasyprint", "脚本、样式与 reference.docx 齐全"):
+            assert needle in out, (needle, out)
+        ran = [c for c in e.fake.created[0].exec_calls if c.inner[:2] == ("python", "-c") and "DELIVERY_CHECK_OK" in c.inner[2]]
+        assert len(ran) == 5 and all("/opt/delivery" in c.inner[2] and "/work/outputs" not in c.inner[2] for c in ran), "五项功能自检都跑了，且不往交付箱写东西"
         assert e.fake.live() == [], "验收用的临时沙箱必须被终止"
         sandbox = e.fake.created[0]
         assert sandbox.kwargs["timeout"] == 600 and sandbox.kwargs["idle_timeout"] == 120 and sandbox.kwargs["tags"]["role"] == "image-check"
@@ -1992,6 +2018,17 @@ def test_m_image_definition_and_scripts():
         ("echo $MPLBACKEND", Out(stdout=b"TkAgg\n")),
         ("selftest.png", Out(exit=1, stderr=b"Glyph missing")),
         ("selftest.png", Call(lambda sb, inner: (sb.filesystem.put("/work/outputs/selftest.png", b"not a png"), Out())[1])),
+        (("pandoc", "--version"), Out(stdout=b"pandoc 2.9.2.1\n")),
+        (("pandoc", "--version"), Out(exit=127, stderr=b"pandoc: command not found")),
+        (("fc-match", "Noto Sans CJK SC"), Out(stdout=b'DejaVuSans.ttf: "DejaVu Sans" "Book"\n')),
+        ("test -f /opt/delivery", Out(stdout=b"MISSING:reference.docx\n")),
+        ("import pandas", Out(exit=1, stderr=b"ImportError: libpango-1.0.so.0: cannot open shared object file")),
+        (("pip", "freeze"), Out(stdout=("\n".join(modal_image.read_pinned_requirements()) + "\n").encode())),    # 缺 pymupdf / weasyprint
+        *[
+            (lambda inner, n=name: inner[:2] == ["python", "-c"] and f'CHECK_NAME = "{n}"' in inner[2], behavior)
+            for name, _, _ in build._DELIVERY_CHECKS
+            for behavior in (Out(exit=1, stderr="AssertionError: 表格没有转出来".encode()), Out(stdout=b"all good but no sentinel\n"))
+        ],
     )
     for matcher, behavior in failing:
         with _Env(MODAL_TOKENS_PRESENT=True) as e:
@@ -2164,7 +2201,7 @@ def test_p_prompt_and_description_facts():
             assert needle in prompt, (needle, prompt)
         assert "闲置约 25 分钟" in code_agent.build_member_description()
     defaults = code_tools.member_execute_python_description()
-    assert "默认 120 秒、上限 300 秒" in defaults and "约 2 GiB" in defaults and "闲置约 10 分钟" in defaults, defaults
+    assert "默认 120 秒、上限 300 秒" in defaults and "约 4 GiB" in defaults and "闲置约 15 分钟" in defaults, defaults
 
     prompt = code_agent.build_member_prompt()
     assert prompt.startswith(WORKER_BASE_PROMPT) and prompt.count("你是 CodeAgent") == 1

@@ -1,0 +1,51 @@
+/* 只用于 PDF（mdconv.py 叠加在 doc.css 之后交给 WeasyPrint）。 */
+
+@page {
+  size: A4;
+  margin: 18mm;
+  @bottom-center {
+    content: counter(page) " / " counter(pages);
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+    font-size: 9pt;
+    color: #6b7280;
+  }
+}
+
+/* --landscape：整份文档用横向页面（列很多的宽表格） */
+@page landscape {
+  size: A4 landscape;
+  margin: 18mm;
+  @bottom-center {
+    content: counter(page) " / " counter(pages);
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+    font-size: 9pt;
+    color: #6b7280;
+  }
+}
+
+body.landscape {
+  page: landscape;
+}
+
+/* 页边距已经由 @page 给了，body 不再留白 */
+body {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  font-size: 10.5pt;
+}
+
+/* 表头在每一页重复；行与图片不跨页拆开 */
+thead {
+  display: table-header-group;
+}
+
+tr, img, figure {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+pre {
+  white-space: pre-wrap;
+  word-break: break-all;
+}

@@ -84,10 +84,10 @@ L0 Config & Utils    (app/config.py, app/utils/*)
 **member 的云端 CodeAgent（阶段 2）**
 - **编译期门控**：member 图是否带 CodeAgent 由静态函数 `modal_sandbox.member_code_status()` 决定，不联网，依次检查：`MODAL_DISABLED` 总开关、`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` 是否都配了、`modal` 包是否已装、版本是否 ≥ 1.6。任何一项不满足，member 图与阶段 1 完全一致（3 个专家，没有任何代码能力）。它的语义是“可以编译进图”，不是“现在一定能用”：令牌是否有效、镜像是否已发布、Modal 是否可达，要到第一次真的创建沙箱时才知道，那时的失败只会让 member 收到“云端代码沙箱暂时不可用，请稍后再试”，不影响机器人的其他功能。启动时会打印“member 云端 CodeAgent：已启用 / 未启用（原因）”，`/whoami` 也会显示。
 - **永不回退 Docker**：member 路径上任何情况下都不会触达本机 Docker 沙箱（`get_sandbox` 等）与宿主机命令；`ModalRoutedSandbox` 在没有请求上下文、owner、非法 user_id、空 session_id 时一律拒绝。
-- **每个 (用户, 会话) 一个沙箱**，第一次真的要执行时才惰性创建。`/new`、`/switch` 不动它（切走再切回来文件还在）；`/reset` 终止当前会话的沙箱；闲置超过 `MODAL_IDLE_TIMEOUT_SECONDS`（默认 600 秒）由 Modal 自己回收，回收后下一次命令会惰性重建并提示“/work 里之前的文件已不存在”；owner 执行 `/block` 时回收该用户的全部沙箱；关闭服务时全部终止。沙箱最长存活 `MODAL_MAX_LIFETIME_SECONDS`（默认 3600 秒）。
-- **资源与并发护栏**（应用层只有这些，没有按用户的次数或额度）：CPU `(0.25, 2.0)`、内存 `(512, 2048)` MiB；每用户同时最多 2 个沙箱、全局最多 8 个（满了先按 LRU 回收空闲的，全部在忙才拒绝）；单次 exec 默认 120 秒、上限 300 秒（容器里的 `timeout -k 3` 是主超时，客户端 deadline 只是兜底）；创建沙箱整体超时 120 秒；连续 3 次创建失败后 60 秒内直接拒绝新的创建（熔断）。回合上限 `AGENT_TURN_TIMEOUT_SECONDS` 不变。**费用上限要在 Modal 控制台设**（预算上限与 $0 超额限制），那是代码之外的最后一道兜底。
+- **每个 (用户, 会话) 一个沙箱**，第一次真的要执行时才惰性创建。`/new`、`/switch` 不动它（切走再切回来文件还在）；`/reset` 终止当前会话的沙箱；闲置超过 `MODAL_IDLE_TIMEOUT_SECONDS`（默认 900 秒）由 Modal 自己回收，回收后下一次命令会惰性重建并提示“/work 里之前的文件已不存在”；owner 执行 `/block` 时回收该用户的全部沙箱；关闭服务时全部终止。沙箱最长存活 `MODAL_MAX_LIFETIME_SECONDS`（默认 3600 秒）。
+- **资源与并发护栏**（应用层只有这些，没有按用户的次数或额度）：CPU `(0.25, 4.0)`、内存 `(512, 4096)` MiB（内存留足是为了 WeasyPrint 渲染 PDF、大表、高清渲染不被 OOM 杀掉，exit 137）；每用户同时最多 2 个沙箱、全局最多 8 个（满了先按 LRU 回收空闲的，全部在忙才拒绝）；单次 exec 默认 120 秒、上限 300 秒（容器里的 `timeout -k 3` 是主超时，客户端 deadline 只是兜底）；创建沙箱整体超时 120 秒；连续 3 次创建失败后 60 秒内直接拒绝新的创建（熔断）。回合上限 `AGENT_TURN_TIMEOUT_SECONDS` 不变。**费用上限要在 Modal 控制台设**（预算上限与 $0 超额限制），那是代码之外的最后一道兜底。
 - **网络与凭证**：沙箱默认可联网（`MODAL_BLOCK_NETWORK=true` 可断网）；不挂 Secret、Volume、端口、PTY；传给沙箱的环境变量只有 `PYTHONUNBUFFERED`、`PYTHONIOENCODING`、`LANG`、`HOME` 四项白名单。Modal 令牌只存在宿主机 `.env`，由 SDK 自己从环境变量读取，`config` 里只有一个布尔值 `MODAL_TOKENS_PRESENT`，不进沙箱、日志、异常文本与审计日志（所有异常文本先脱敏）。
-- **命名镜像**：`gnk48-python-ds:v1`（`MODAL_IMAGE_NAME`），由 `scripts/build_modal_image.py` 手动构建并发布一次，运行时只做 `Image.from_name`，绝不在运行时构建；依赖版本与 Docker 镜像共用 `deploy/sandbox/requirements.txt`。
+- **命名镜像**：`gnk48-python-ds:v2`（`MODAL_IMAGE_NAME`），由 `scripts/build_modal_image.py` 手动构建并发布一次，运行时只做 `Image.from_name`，绝不在运行时构建；依赖版本与 Docker 镜像共用 `deploy/sandbox/requirements.txt`。v2 在 v1 之上为“文件成果交付”（见 `.env.example` 里的 `CLOUD_FILE_DELIVERY_ENABLED` 一组，仅 cloud 生效）多装了 pandoc、WeasyPrint 的系统库、`pymupdf` / `pymupdf4llm` / `weasyprint`，并把 `deploy/sandbox/delivery/` 下的 7 个文件（`mdconv.py` Markdown→Word / HTML / PDF、`pdftool.py` PDF 工具箱、`office2md.py`、`safe_unzip.py`、两份 CSS、`make_reference_docx.py`）经 `add_local_file(copy=True)` 烘进 `/opt/delivery/`，构建期再用 `make_reference_docx.py` 现场生成 `reference.docx`（不进二进制文件）。不装 LibreOffice，所以没有 Word / PPT 转 PDF。采集与发送链路、提示词和技能随后续提交接入；回退到 v1 只需把 `MODAL_IMAGE_NAME` 改回 `:v1`。
 - **`/skills/` 对 member 只读**：member 的 CodeAgent 有 `write_file` / `edit_file`，如果 `/skills/` 路由到可写的真实目录，member 就能改写 owner 的 Agent 之后会读的技能文件。所以 member 的技能目录物理分离为 `skills_member/`，并用 `ReadOnlyFilesystemBackend` 包装（写 / 改 / 删 / 上传一律返回只读错误，路径穿越被挡住）；owner 的 `skills/` 不被 member 图引用。
 - **产物**：沿用 `/work/outputs/` 的约定，图片自动发给用户，非图片产物不导出，没有 QQ 文件上传到沙箱。
 - **`/stop`**：member 的 `/stop` 只中断自己这个会话里正在跑的命令（默认“软杀”：只杀沙箱里我们自己起的命令进程、保留 `/work`，失败自动回退为终止沙箱；`MODAL_INTERRUPT_MODE=terminate` 可改为直接终止），不会触发宿主机 / Docker 的进程级终止原语，也不影响 owner 与其他 member。
@@ -179,7 +179,7 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - **硬停止**：模型无视软停止继续要工具时，在第 N+2 次模型调用后强制结束，`task` 返回 `Model call limits exceeded`。
 - **实现方式**：声明式专家与 FileAgent 用 langchain 的 `ToolCallLimitMiddleware` + `ModelCallLimitMiddleware`；DesktopAgent 是手写子图，按已执行的工具步数手动计数，超限直接返回确定性汇报（不再调用模型）。
 - **FileAgent 与 HITL**：授权恢复后计数重新开始；超预算被拦下的写入类调用不再弹授权。
-- **预算配置与调优**：未登记专家默认 10 步；`FileAgent` 拥有 20 步预算（涉及富文档转换、分页读取与复杂目录操作）；`CodeAgent` 在升级为沙箱工作台后预算提升至 15 步（支持“写文件 → 运行 → 读结果 → 微调代码 → 再次运行”等多步自动化流水线）。预算是“止损阈值”而不是常规用量，日志里出现 `Tool call limit exceeded` / `Model call limits exceeded` 说明某个专家触顶，可按真实用量微调 `SUBAGENT_TOOL_LIMITS`。
+- **预算配置与调优**：未登记专家默认 10 步；`FileAgent` 拥有 20 步预算（涉及富文档转换、分页读取与复杂目录操作）；`CodeAgent` 在升级为沙箱工作台后预算提升至 15 步（支持“写文件 → 运行 → 读结果 → 微调代码 → 再次运行”等多步自动化流水线），文件交付（先读技能、再生成文档、转换、回读校验）又把它提到 20 步。预算是“止损阈值”而不是常规用量，日志里出现 `Tool call limit exceeded` / `Model call limits exceeded` 说明某个专家触顶，可按真实用量微调 `SUBAGENT_TOOL_LIMITS`。
 
 ### 2.9 代码沙箱设计取舍与演进路径
 系统在代码沙箱的设计上遵循严格的权责分离、纵深防御与平滑演进原则：
@@ -520,8 +520,15 @@ DeepAgentsRefactor/
 │   │   ├── rollback.sh       # 把代码回退到 last_good_commit 或指定提交
 │   │   ├── backup.sh         # 冷备份 storage/，只保留最新 N 个
 │   │   └── expected_counts.json # 迁到云主机后 verify_cloud_data.py 比较的期望数量（2026-11-26 Windows 本机快照）
-│   └── sandbox/              # Docker 沙箱镜像定义
-│       └── Dockerfile
+│   └── sandbox/              # Docker 沙箱镜像定义（Modal 镜像也从这里取依赖版本与 matplotlibrc）
+│       ├── Dockerfile
+│       └── delivery/         # 文件交付的预置脚本与样式，经 add_local_file 烘进 Modal 镜像的 /opt/delivery/（仅标准库 + 镜像已装库；成功时 stdout 只有一行 JSON）
+│           ├── mdconv.py     # Markdown → docx / 单文件离线 HTML / PDF（pandoc + WeasyPrint）
+│           ├── pdftool.py    # PDF 工具箱：info / merge / split / extract / delete / rotate / watermark / compress / to-images / to-md
+│           ├── office2md.py  # docx / pptx → Markdown
+│           ├── safe_unzip.py # 防穿越 / 符号链接 / 压缩炸弹的 zip 解压，修复中文文件名乱码
+│           ├── make_reference_docx.py  # 构建期生成 pandoc 的 reference.docx
+│           └── doc.css / pdf.css       # HTML 与 PDF 共用的样式 / 仅 PDF 的分页与页脚
 ├── mcp_servers/              # 独立 MCP 服务实现
 │   └── windows_desktop.py
 ├── plugins/                  # NoneBot2 插件层
@@ -567,6 +574,7 @@ DeepAgentsRefactor/
 │   ├── smoke_markitdown_e2e.py # MarkItDown 端到端离线冒烟测试
 │   ├── smoke_memory.py       # 长期记忆两阶段召回对账、版本化与按用户隔离离线冒烟测试
 │   ├── smoke_modal.py        # Modal 云端沙箱离线冒烟测试（配置与门控、池与熔断、执行 / 中止语义、路由与隔离、镜像与管理脚本、member CodeAgent 越权尝试）
+│   ├── smoke_delivery_tools.py  # 文件交付 PR 1：新增配置、镜像操作链与资产清单、deploy/sandbox/delivery/ 里五个脚本（缺依赖的用例打印 SKIP）
 │   ├── smoke_multiuser.py    # 多用户：身份与上下文、会话库 v2 迁移与隔离、回溯工具隔离、上下文传播、纵深防御离线冒烟测试
 │   ├── smoke_orchestrator.py # 主管编排（owner / member 双图）与专家装配冒烟测试
 │   ├── smoke_scheduled_agent.py # 无人值守 agent 定时任务（run_scheduled_turn）离线冒烟测试：假 agent / 假 checkpointer
@@ -610,7 +618,7 @@ uv sync
 - `QQ_IMAGE_MAX_MB`（默认 10）、`QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS`（默认 15）、`QQ_IMAGE_MAX_PER_MESSAGE`（默认 4）、`VISION_IMAGE_MAX_SIDE`（默认 1600）、`VISION_IMAGE_QUALITY`（默认 85）、`VISION_STASH_MAX_ITEMS`（默认 64）、`VISION_STASH_TTL_SECONDS`（默认 1800）、`VISION_HYDRATE_RECENT_MESSAGES`（默认 2）、`VISION_HYDRATE_MAX_IMAGES`（默认 8）：原生识图的下载 / 缩放 / 暂存 / 还原窗口参数（可选，写错回落、越界夹紧），见 2.15。
 - `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Taipei`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
 - `QQ_FILE_*` / `QQ_INBOX_TTL_DAYS`（可选）：QQ 文件接收的总开关、member 开关、单文件大小、下载期限、数量与并发限制、inbox 保留天数、清单长度与文件名显示方式，全部有默认值，见 2.4「QQ 文件接收」与 `.env.example`。
-- `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`（可选）：Modal 云端沙箱令牌（member 的 CodeAgent 用）。**不配置则 member 没有代码能力，行为与阶段 1 一致**；令牌只放在 `.env` 里，绝不会传进沙箱。另有一组 `MODAL_*` 旁路可调项（总开关 `MODAL_DISABLED`、镜像名、CPU / 内存、空闲超时、每用户 / 全局沙箱上限、是否断网、中止方式 `MODAL_INTERRUPT_MODE`、审计日志路径……），默认值与说明见 `.env.example` 与 2.4；费用上限要在 Modal 控制台设。
+- `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`（可选）：Modal 云端沙箱令牌（member 的 CodeAgent 用）。**不配置则 member 没有代码能力，行为与阶段 1 一致**；令牌只放在 `.env` 里，绝不会传进沙箱。另有一组 `MODAL_*` 旁路可调项（总开关 `MODAL_DISABLED`、镜像名、CPU / 内存、空闲超时、每用户 / 全局沙箱上限、是否断网、中止方式 `MODAL_INTERRUPT_MODE`、审计日志路径……），默认值与说明见 `.env.example` 与 2.4；费用上限要在 Modal 控制台设。文件成果交付的配置（仅 `DEPLOY_MODE=cloud` 生效）：`CLOUD_FILE_DELIVERY_ENABLED`、`DELIVERY_MAX_FILE_MB`（默认 5）、`DELIVERY_MAX_FILES_PER_TURN`（默认 3）、`DELIVERY_MAX_TOTAL_MB`（默认 15）、`QQ_PASSIVE_REPLY_LIMIT`（默认 4）、`DELIVERY_EXTRA_EXTS` / `DELIVERY_DENY_EXTS`，写错的值回落默认或夹紧；调用方用 `config.file_delivery_active()` 判断是否生效（每次现读，不缓存）。
 
 #### LLM 角色与 Magpie 网关
 
@@ -744,8 +752,8 @@ uv run python scripts/manage_modal_sandboxes.py kill --user <list 里显示的�
 # 真机验收与实测（只由你运行；不带 --live 什么都不做；--slow 多等几分钟测空闲回收）
 uv run python tests/live_modal.py --live
 ```
-- 镜像验收会在一个临时沙箱里（创建参数与运行时一致，结束后一定终止）逐项检查：Python 版本、root 与 `/work`、全部库可导入、`pip freeze` 与 `deploy/sandbox/requirements.txt` 的固定版本一致、命令行工具齐全、matplotlib 环境变量、中文与负号出图、公网（仅 `MODAL_BLOCK_NETWORK` 为假时，失败只警告）。
-- **镜像内容变了就升 tag**（如 `gnk48-python-ds:v2`）并改 `.env` 里的 `MODAL_IMAGE_NAME`，不要原地覆盖 `:v1`；正在运行的沙箱不受影响，但新旧行为混用时很难排查。
+- 镜像验收会在一个临时沙箱里（创建参数与运行时一致，结束后一定终止）逐项检查：Python 版本、root 与 `/work`、全部库可导入（含 `pymupdf`、`pymupdf4llm`、`weasyprint`）、`pip freeze` 与 `deploy/sandbox/requirements.txt` 的固定版本一致、命令行工具齐全、matplotlib 环境变量、中文与负号出图、公网（仅 `MODAL_BLOCK_NETWORK` 为假时，失败只警告）。文件交付另有一段：`/opt/delivery/` 里的脚本与 `reference.docx` 齐全、`pandoc --version` ≥ 2.14（版本会打印出来）、fontconfig 找得到 Noto Sans CJK SC，再用五段内联 Python 现场造输入、调预置脚本、回读断言（中文 Markdown 含表格 / 代码块 / matplotlib 图 → docx；同一份 → pdf 与 html；`pdftool` 的合并 / 水印 / 压缩 / 转图 / 转 Markdown / 加密 PDF 退出码 3；`office2md`；`safe_unzip` 的 GBK 文件名修复与 `../evil` 被拒），最后打印 `pymupdf` / `pymupdf4llm` / `pymupdf-layout` / `onnxruntime` / `weasyprint` 等的实际版本，便于以后钉版本。自检的产物都写在自己的临时目录里，不会进 `/work/outputs/`。
+- **镜像内容变了就升 tag**（现行是 `gnk48-python-ds:v2`，下一次就是 `:v3`）并改 `.env` 里的 `MODAL_IMAGE_NAME`，不要原地覆盖已发布的 tag（升级到 v2：`uv run python scripts/build_modal_image.py --name gnk48-python-ds:v2`，再 `--check-only` 复验）；正在运行的沙箱不受影响，但新旧行为混用时很难排查。
 - 没有启动时孤儿清理（同一台机器上可能同时跑着另一个进程，启动时杀“看起来没人管”的沙箱会误杀它的沙箱）：进程被强杀时云端沙箱最多存活 `MODAL_MAX_LIFETIME_SECONDS`，用上面的脚本提前清理；第一周留意 Modal 控制台的用量。
 - **走系统代理的机器要额外装一个包**：Modal 的 gRPC 走代理时需要 `python-socks`，缺了它 SDK 会报 `ConnectionError: Could not connect to the Modal server.`（真因藏在异常链里，本项目的报错会附带打出来）。装法：`uv add 'modal[api-proxy-support]'`（等价于 `uv pip install 'python-socks[asyncio]'`），装进依赖而不是只装进虚拟环境——`uv sync` 会把只装进虚拟环境的包清掉。**没有系统代理的机器（机房里的 Linux，例如 Oracle 云主机）不需要这个包，Modal 会直接连。** 实在装不上、或你就是不想走系统代理，就在 `.env` 里设 `MODAL_DISABLE_API_PROXY=1` 改为直连——Modal 的 SDK 会自动读这个变量，机器人与脚本都生效。
 
@@ -802,7 +810,7 @@ uv run python tests/live_modal.py --live
 uv run python tests/run_smoke.py
 ```
 
-测试包含以下 28 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
+测试包含以下 29 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
 3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
@@ -820,7 +828,7 @@ uv run python tests/run_smoke.py
 15. `tests/smoke_host_shell.py`：宿主机命令运行器测试（环境变量白名单、编码回退、免授权精确匹配、基础运行、子进程环境与 stdin、超时杀进程树、脱离孙进程不挂住、截断与洪泛硬上限、审计日志，仅 Windows 的专项用例，以及 H11 `kill_all_running`（`/stop` 终止在跑命令、之后新命令不受影响），共 11 个场景）。
 16. `tests/smoke_multiuser.py`：多用户改造离线冒烟测试（25 个场景）：身份与请求上下文（平台 id 格式 / 末尾换行 / 冒充 `owner`、`cli-`，`require_*` 失败即关闭）、会话库 v1 迁移到当前 schema（v3；数据归 owner、指针迁移、幂等、中途失败整体回滚）与用户隔离、users 表、回溯工具只读自己的会话、请求上下文穿过 `task` 子专家 / 线程池 / `asyncio.to_thread` 且并发互不串、`run_host_command` / `convert_to_markdown` / `execute_complex_browser_action` / DesktopAgent 工具节点在 member 与无上下文时一律拒绝、LLM 指标记录带 `user` 字段、QQ 插件只放行好友私聊（群 @ / 频道 / 频道私信忽略且日志限频，openid 格式不合法忽略，owner 的 openid 归一为 owner）；定时任务新增 8.8 / 8.9：`_qq_push` 不带 `msg_id`、抹掉链接、错误码与异常分类、日志里 openid 只显示前 8 位，调度器在插件里于 `init_service` 之后启动、先于 `shutdown_service` 停止且开关关闭 / 初始化失败 / 启停抛异常时都不影响主流程。
 
-17. `tests/smoke_modal.py`：Modal 云端沙箱离线冒烟测试（24 个场景）：S FakeModal 自检（`returncode` 在 `wait()` 之前访问抛错、兜底到点返回 -1 且静默、没有 `kill`、未知参数 `TypeError`、同名异常不继承内建……）、A 真实 SDK 表面（已安装 `modal` 时核对签名，没装就 SKIP；反方向检查 FakeModal 不接受真实 SDK 不认识的参数）、B 配置夹紧与 `member_code_status` 各分支与惰性导入、C 创建参数与环境白名单、D 池 / 租约 / 驱逐 / 上限、E 退出码与超时判定 / 不重试 / 重建、F 注入各类异常都不抛、G 路径规则、H 产物收集、I 软杀逻辑（伪造 `/proc`）与中止 / 关闭、J 熔断 / 创建超时 / 脱敏、K 路由与 `BaseSandbox` 契约（异步与线程池两条路径都拿得到上下文，没带上下文的线程 fail-closed）、L 审计日志、M 镜像定义与两个脚本、N 静态扫描（AST）、O member 的 `execute_python_code` 工具、P 提示词与描述的事实核对、K2 驱动真实编译的 member CodeAgent 做越权尝试、Q 真机验收脚本不带 `--live` 时完全离线。
+17. `tests/smoke_modal.py`：Modal 云端沙箱离线冒烟测试（24 个场景）：S FakeModal 自检（`returncode` 在 `wait()` 之前访问抛错、兜底到点返回 -1 且静默、没有 `kill`、未知参数 `TypeError`、同名异常不继承内建……）、A 真实 SDK 表面（已安装 `modal` 时核对签名，没装就 SKIP；反方向检查 FakeModal 不接受真实 SDK 不认识的参数）、B 配置夹紧与 `member_code_status` 各分支与惰性导入、C 创建参数与环境白名单、D 池 / 租约 / 驱逐 / 上限、E 退出码与超时判定 / 不重试 / 重建、F 注入各类异常都不抛、G 路径规则、H 产物收集、I 软杀逻辑（伪造 `/proc`）与中止 / 关闭、J 熔断 / 创建超时 / 脱敏、K 路由与 `BaseSandbox` 契约（异步与线程池两条路径都拿得到上下文，没带上下文的线程 fail-closed）、L 审计日志、M 镜像定义与两个脚本（含文件交付的验收规则：pandoc 版本、字体、五项功能自检的成功与逐项失败）、N 静态扫描（AST）、O member 的 `execute_python_code` 工具、P 提示词与描述的事实核对、K2 驱动真实编译的 member CodeAgent 做越权尝试、Q 真机验收脚本不带 `--live` 时完全离线。
 
 18. `tests/smoke_qq_files.py`：QQ 文件接收（owner + member）离线冒烟测试（25 个场景）：配置夹紧、文件名清洗与下载地址校验、`httpx.MockTransport` 下载（超限 / 超时 / 重定向 / 错误文案与日志不含下载地址）、owner 落盘（符号链接与路径穿越被拒、无临时文件残留）、member 直传 FakeModal（宿主机无痕）、在途闸门、未消费文件清单与注入边界、`chat_service` 集成（RAG / 记忆 / 事件日志不受清单块污染）、QQ 插件向后兼容（含原生识图的多图：同一事件里的多张图按 URL 去重保序，1 张仍是 `str`、2 张及以上是 `tuple`、没有图是 `None`）、提示词与技能、清理与架构。
 
@@ -843,6 +851,8 @@ uv run python tests/run_smoke.py
 27. `tests/smoke_session_archive.py`：会话归档 `/archive` 与导出 `/export` 的离线冒烟测试（40 个场景，自成一体：夹具照抄自 `smoke_session.py` / `smoke_multiuser.py` / `smoke_cloud_service.py`，不 import 其他 smoke 模块；不连真实 QQ / Modal / 网络，真实 `AsyncSqliteSaver` + `SessionStore` + 一张能挂起授权、能数“模型调用次数”的假主图）：A 存储层（v1 / v2 → v3 迁移的幂等与原子性，`_migrate_v2` 只写字面量 2，v4 库拒绝打开；归档后 `list_sessions` / `resolve_session`（含前缀不产生假歧义）/ `get_session` / 活动指针回落 / `set_active_session` / `rename_session` / 搜索 / `sessions_with_pending` 全部不可见；`archive_session` 对他人 / 不存在 / 已归档返回 False，成功则清 `turn_state` 与指针、不改 `updated_at` 与 events；运维接口与只读的 `peek_active_session_id`）；B 渲染层（各事件类型、`file_uploaded` 不泄露 path、URL 原样保留、业务时区、奇数围栏补齐、文件名只含一个 `.`、跨 500 条分页取全）；C 服务层（`/archive` 的回落 / 新建默认会话 / 非活动会话 / member 措辞、清理钩子在 desktop owner / member / cloud owner 下的差异与失败不致命、先归档再清理、待授权的丢弃与回落提示、`/export` 的空会话 / 超上限 / 纯读 / 不调模型、多用户隔离与“不存在”逐字一致、锁被占用与在途任务的忙提示（含 cloud + steering 不走 `_queue_followup`）、四处回复包装后 `files` 仍在、`/switch` 与 `/users` 输出回归、会话回溯工具看不到已归档会话）；D 插件（先上传、再发文字、再以 `msg_type=7` 发文件，`msg_seq` 依次为 1、2、3；上传失败只发一条失败提示；发送失败降级；日志里没有完整 openid / 令牌 / base64；无文件时行为不变；适配器契约：`Bot._request`、`get_authorization_header`、`Adapter.get_api_base`、`_reply_seq` 默认 0 且 `Bot.send` 对 C2C 先 +1 再用）；E CLI 落盘不逃出 `OUTBOX_DEBUG_DIR`、`manage_sessions.py` 的 list / show / unarchive / delete。变异自检（做过，都变红）：去掉 `get_active_session_id` 的归档过滤、把四处 `dataclasses.replace` 逐一改回位置参数重建、取反 `_cleanup_session_resources` 的分支条件、去掉 `_handle_command` 里 `/archive` 的分发分支（此时 `/archive` 会变成 `/reset`）、把 `manage_sessions list` 的 `peek_active_session_id` 换回 `get_active_session_id`。
 
 28. `tests/smoke_vision.py`：主管原生识图的离线冒烟测试（21 个场景，不需要 API Key / 网络；图片用 PIL 现生成真实的微型 PNG / JPEG，下载用 `httpx.MockTransport`）：V0 配置默认值与夹紧；V1 `image_stash`（LRU、空闲滑动 TTL、`clear_session` / `evict` / `reset`、别的用户 / 会话取不到、`stats()` 不含内容、拒图状态码判断）；V2 水合（窗口大小与总数上限、`[图1]` 标号、先图后文、`content` 已是 list、过期 / 窗口外的占位 + “当前不可见”、非 Human 消息保持同一个对象、不改原对象、同步与异步中间件、请求上下文里只还原自己的图、模型拒图踢出暂存并打标记）；V3 真实链路（真实 `chat_service` + `SessionStore` + 严格 msgpack 的 checkpointer + 真实中间件 + 记录消息的假模型：纯图一轮收到 `[image_url, text]`、不检索 / 不提取记忆、事件 payload 恰为 `{"text","has_image","image_count"}`、`checkpoints.db` 与 `sessions.db` 里没有图片字节 / URL / 引用 id、文字追问仍看得到原图、暂存清空后退回占位）；V4 入站管线（404 / 403 / 410、超时与总期限、超限的 `content-length` 与流式两种、重定向到内网被拒、坏字节、像素超限、超张数、data URI、EXIF 转正、错误文案与日志不含带签名的 URL、`_download` 与 `encode_image_bytes` 的向后兼容）；V5 `chat_service`（图文 + 2 张图的顺序与标号、任一张失败不写事件不调模型、`/reset` 与 `/archive` 清空暂存而 `/new`、`/switch` 不清、`bind_event` 与 `emit_event` 之间没有 `await`）；V6 模型拒图（回明确文案、暂存清空、下一轮纯文字追问退回占位）；V8 回溯（`_event_body` 含旧事件、Markdown 导出 1 张 / N 张 / 旧事件、`search_session_history` 不会被引用 id 污染）；V9 提示词（10 个交互变体含【用户图片】，定时变体不含，禁词与识别短语）。V7（插话带图）在 `smoke_steering.py` 的 T13，V10（插件多图）在 `smoke_qq_files.py` 的插件用例里。
+
+29. `tests/smoke_delivery_tools.py`：文件成果交付 PR 1 的离线冒烟测试（22 个场景，不联网、不构建镜像）：A 新增配置的默认值 / 夹紧 / 扩展名列表解析 / `file_delivery_active()` 随 `DEPLOY_MODE` 现读；B 镜像操作链（新增 apt / pip 包、每个资产逐个 `add_local_file(copy=True)`、生成 `reference.docx` 的命令、不含 LibreOffice / markitdown）、资产清单与 `deploy/sandbox/delivery/` 一一对应、镜像验收里五项功能自检的源码（能编译、不往 `/work/outputs` 写）；C `safe_unzip.py`（穿越 / 绝对路径 / 盘符 / 符号链接 / 特殊文件 / 重名、数量与体积上限、高重复小文件不被压缩比误杀而超过 10 MiB 的高压缩比才被拦、UTF-8 与 GBK 文件名修复、加密退出码 3、嵌套 zip 不展开、坏 CRC 条目）；D `pdftool.py`（页范围语法与越界提示、合并 / 抽页 / 删页 / 旋转 / 拆分、水印每页一张图且文字方向正确、压缩如实报告前后字节数、转图 ≤ 4 页与 > 4 页、加密退出码 3、扫描件退出码 4）；E `mdconv.py`（图片查找顺序 / 缺失与远程图片占位 / 围栏内不改写 / 宽图缩小、pandoc 端到端的 docx 与 HTML、PDF 管线用桩 WeasyPrint、后一种格式失败时不留半截文件）；F `reference.docx` 与 `office2md.py`；G 所有脚本顶层只 import 标准库、`--help` 离线可用。依赖 pandoc / pymupdf / python-docx / python-pptx 的用例在缺依赖时打印 `[SKIP]` 而不是失败；真实的 WeasyPrint 渲染与 pandoc 在镜像里的版本由 `scripts/build_modal_image.py` 的真机验收兜底。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 

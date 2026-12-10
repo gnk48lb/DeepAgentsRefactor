@@ -1,0 +1,166 @@
+/* 文档样式：HTML 与 PDF 共用（mdconv.py 把它内联进成品，成品里没有任何外链）。
+   字体名取镜像里 fonts-noto-cjk 实际装的那几个，后面给真实回退链，缺字体时也不至于整页方框。 */
+
+html {
+  font-size: 16px;
+}
+
+body {
+  font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.7;
+  color: #1f2937;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 24px;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 1.4em 0 0.6em;
+  color: #111827;
+}
+
+h1 { font-size: 1.9em; border-bottom: 2px solid #e5e7eb; padding-bottom: 0.3em; }
+h2 { font-size: 1.5em; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.25em; }
+h3 { font-size: 1.25em; }
+h4 { font-size: 1.1em; }
+
+/* 标题不要孤零零留在页尾 */
+h1, h2, h3 {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+p, li {
+  orphans: 3;
+  widows: 3;
+}
+
+p {
+  margin: 0.6em 0;
+}
+
+a {
+  color: #1d4ed8;
+  text-decoration: none;
+}
+
+ul, ol {
+  padding-left: 1.6em;
+}
+
+li > p {
+  margin: 0.2em 0;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid #d1d5db;
+  margin: 1.5em 0;
+}
+
+blockquote {
+  margin: 1em 0;
+  padding: 0.2em 1em;
+  border-left: 4px solid #d1d5db;
+  color: #4b5563;
+  background: #f9fafb;
+}
+
+/* 表格：细边框、表头浅灰底、斑马纹 */
+table {
+  border-collapse: collapse;
+  width: auto;
+  max-width: 100%;
+  margin: 1em 0;
+  font-size: 0.95em;
+}
+
+th, td {
+  border: 1px solid #d1d5db;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th, th {
+  background: #f3f4f6;
+  font-weight: 700;
+}
+
+tbody tr:nth-child(even) td {
+  background: #fafafa;
+}
+
+/* 代码：自动换行，不撑破版面 */
+code, pre {
+  font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", "Menlo", "Consolas", monospace;
+  font-size: 0.9em;
+}
+
+code {
+  background: #f3f4f6;
+  border-radius: 3px;
+  padding: 0.1em 0.35em;
+}
+
+pre {
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  padding: 0.8em 1em;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+figure {
+  margin: 1em 0;
+  text-align: center;
+}
+
+figcaption {
+  font-size: 0.9em;
+  color: #6b7280;
+}
+
+/* 目录（--toc） */
+nav#TOC {
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  padding: 0.5em 1em;
+  margin: 1em 0 1.5em;
+}
+
+nav#TOC ul {
+  list-style: none;
+  padding-left: 1.2em;
+}
+
+nav#TOC > ul {
+  padding-left: 0;
+}
+
+header .title {
+  border-bottom: 0;
+  text-align: center;
+}
+
+.missing-image {
+  color: #9ca3af;
+  font-style: italic;
+}
