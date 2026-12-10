@@ -441,9 +441,10 @@ DeepAgentsRefactor/
 │   │   ├── images.py         # 图像压缩、MIME 类型推导与 Base64 编码
 │   │   ├── context.py        # 请求上下文（RequestContext，基于 contextvars）与 require_owner 门控（只用标准库）
 │   │   ├── identity.py       # 用户身份：平台 openid / CLI 名字 -> 内部 user_id，validate_user_id 白名单
-│   │   └── schedule_time.py  # 定时任务的时间解析与计算：业务时区、in_minutes / run_at / cron 校验（cronsim）、next_fire、describe（只用标准库与 cronsim）
+│   │   ├── schedule_time.py  # 定时任务的时间解析与计算：业务时区、in_minutes / run_at / cron 校验（cronsim）、next_fire、describe（只用标准库与 cronsim）
+│   │   └── delivery.py       # 文件成果交付（cloud）：/work/outputs/ 里哪些文件可以交给用户的判定规则（白名单、静默忽略、说明、大小与笼统文件名），调用时现读 config
 │   ├── runtime/              # L1: 运行时公共辅助
-│   │   ├── outbox.py         # 多模态消息发件箱旁路
+│   │   ├── outbox.py         # 多模态消息发件箱旁路（图片发件箱 + cloud 的文件发件箱，同名后者覆盖）
 │   │   ├── hitl.py           # 人工授权 (HITL) 辅助与中断恢复
 │   │   ├── steering.py       # 运行中插话（cloud）：SteerSession、pull_pending、SteeringMiddleware（步骤边界并入补充）
 │   │   ├── image_stash.py    # 用户图片的进程内暂存（LRU + 空闲滑动 TTL）、水合窗口规则与 VisionHydrationMiddleware（发给模型的瞬间还原图片，图状态里只有文字占位）
@@ -575,6 +576,7 @@ DeepAgentsRefactor/
 │   ├── smoke_memory.py       # 长期记忆两阶段召回对账、版本化与按用户隔离离线冒烟测试
 │   ├── smoke_modal.py        # Modal 云端沙箱离线冒烟测试（配置与门控、池与熔断、执行 / 中止语义、路由与隔离、镜像与管理脚本、member CodeAgent 越权尝试）
 │   ├── smoke_delivery_tools.py  # 文件交付 PR 1：新增配置、镜像操作链与资产清单、deploy/sandbox/delivery/ 里五个脚本（缺依赖的用例打印 SKIP）
+│   ├── smoke_file_delivery.py   # 文件交付 PR 2：沙箱采集、文件发件箱、工具层与中间件、chat_service 回复、QQ 插件发送链路（离线）
 │   ├── smoke_multiuser.py    # 多用户：身份与上下文、会话库 v2 迁移与隔离、回溯工具隔离、上下文传播、纵深防御离线冒烟测试
 │   ├── smoke_orchestrator.py # 主管编排（owner / member 双图）与专家装配冒烟测试
 │   ├── smoke_scheduled_agent.py # 无人值守 agent 定时任务（run_scheduled_turn）离线冒烟测试：假 agent / 假 checkpointer
@@ -810,7 +812,7 @@ uv run python tests/live_modal.py --live
 uv run python tests/run_smoke.py
 ```
 
-测试包含以下 29 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
+测试包含以下 30 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
 2. `tests/smoke_file_agent.py`：FileAgent 离线冒烟测试（含 MarkItDown 路径安全拦截、越界隔离、HITL 恢复映射以及 `run_host_command` 的工具白名单、免授权、批准/拒绝、绕过变体与授权提示内容等 23 个场景；`run_host_command` / `convert_to_markdown` 现在有 `require_owner()` 门控，场景运行器里统一套 `owner_context()`，断言不变）。
 3. `tests/smoke_skills.py`：Skills 规范与 Backend 虚拟路由冒烟测试；阶段 2 新增 member 的 `skills_member/` 规范与禁用词检查、`ReadOnlyFilesystemBackend`（写 / 改 / 删 / 上传全部返回只读错误且磁盘上没有任何变化、读类方法仍可用）与经 `CompositeBackend` 的路径穿越检查。
@@ -853,6 +855,8 @@ uv run python tests/run_smoke.py
 28. `tests/smoke_vision.py`：主管原生识图的离线冒烟测试（21 个场景，不需要 API Key / 网络；图片用 PIL 现生成真实的微型 PNG / JPEG，下载用 `httpx.MockTransport`）：V0 配置默认值与夹紧；V1 `image_stash`（LRU、空闲滑动 TTL、`clear_session` / `evict` / `reset`、别的用户 / 会话取不到、`stats()` 不含内容、拒图状态码判断）；V2 水合（窗口大小与总数上限、`[图1]` 标号、先图后文、`content` 已是 list、过期 / 窗口外的占位 + “当前不可见”、非 Human 消息保持同一个对象、不改原对象、同步与异步中间件、请求上下文里只还原自己的图、模型拒图踢出暂存并打标记）；V3 真实链路（真实 `chat_service` + `SessionStore` + 严格 msgpack 的 checkpointer + 真实中间件 + 记录消息的假模型：纯图一轮收到 `[image_url, text]`、不检索 / 不提取记忆、事件 payload 恰为 `{"text","has_image","image_count"}`、`checkpoints.db` 与 `sessions.db` 里没有图片字节 / URL / 引用 id、文字追问仍看得到原图、暂存清空后退回占位）；V4 入站管线（404 / 403 / 410、超时与总期限、超限的 `content-length` 与流式两种、重定向到内网被拒、坏字节、像素超限、超张数、data URI、EXIF 转正、错误文案与日志不含带签名的 URL、`_download` 与 `encode_image_bytes` 的向后兼容）；V5 `chat_service`（图文 + 2 张图的顺序与标号、任一张失败不写事件不调模型、`/reset` 与 `/archive` 清空暂存而 `/new`、`/switch` 不清、`bind_event` 与 `emit_event` 之间没有 `await`）；V6 模型拒图（回明确文案、暂存清空、下一轮纯文字追问退回占位）；V8 回溯（`_event_body` 含旧事件、Markdown 导出 1 张 / N 张 / 旧事件、`search_session_history` 不会被引用 id 污染）；V9 提示词（10 个交互变体含【用户图片】，定时变体不含，禁词与识别短语）。V7（插话带图）在 `smoke_steering.py` 的 T13，V10（插件多图）在 `smoke_qq_files.py` 的插件用例里。
 
 29. `tests/smoke_delivery_tools.py`：文件成果交付 PR 1 的离线冒烟测试（22 个场景，不联网、不构建镜像）：A 新增配置的默认值 / 夹紧 / 扩展名列表解析 / `file_delivery_active()` 随 `DEPLOY_MODE` 现读；B 镜像操作链（新增 apt / pip 包、每个资产逐个 `add_local_file(copy=True)`、生成 `reference.docx` 的命令、不含 LibreOffice / markitdown）、资产清单与 `deploy/sandbox/delivery/` 一一对应、镜像验收里五项功能自检的源码（能编译、不往 `/work/outputs` 写）；C `safe_unzip.py`（穿越 / 绝对路径 / 盘符 / 符号链接 / 特殊文件 / 重名、数量与体积上限、高重复小文件不被压缩比误杀而超过 10 MiB 的高压缩比才被拦、UTF-8 与 GBK 文件名修复、加密退出码 3、嵌套 zip 不展开、坏 CRC 条目）；D `pdftool.py`（页范围语法与越界提示、合并 / 抽页 / 删页 / 旋转 / 拆分、水印每页一张图且文字方向正确、压缩如实报告前后字节数、转图 ≤ 4 页与 > 4 页、加密退出码 3、扫描件退出码 4）；E `mdconv.py`（图片查找顺序 / 缺失与远程图片占位 / 围栏内不改写 / 宽图缩小、pandoc 端到端的 docx 与 HTML、PDF 管线用桩 WeasyPrint、后一种格式失败时不留半截文件）；F `reference.docx` 与 `office2md.py`；G 所有脚本顶层只 import 标准库、`--help` 离线可用。依赖 pandoc / pymupdf / python-docx / python-pptx 的用例在缺依赖时打印 `[SKIP]` 而不是失败；真实的 WeasyPrint 渲染与 pandoc 在镜像里的版本由 `scripts/build_modal_image.py` 的真机验收兜底。
+
+30. `tests/smoke_file_delivery.py`：文件成果交付 PR 2（采集 → 发件箱 → QQ 发送）的离线冒烟测试（26 个场景，自成一体：夹具照抄自 `smoke_modal.py` / `smoke_session_archive.py`，不 import 其他 smoke 模块；FakeModal + 假 bot / matcher / event，`asyncio.sleep` 换成记账的假实现，不连真实 Modal / QQ）：A 规则（`deliverable_skip_reason` 的白名单 / 静默忽略 / 说明三类结果与判定顺序、`DELIVERY_EXTRA_EXTS` / `DELIVERY_DENY_EXTS`、图片后缀永不当文件交付、`guess_mime`、`defang_file_names` 的边界与围栏、`file_delivery_active()` 的真值表）；B 采集（cloud 下顶层白名单文件按 mtime 升序交付、隐藏 / 私有 / 临时 / 空文件不产生任何输出、子目录文件合并成一条说明、不支持类型 / 超限 / 笼统文件名各有说明且超限文件不读字节、指纹增量与 touch 重发、单次扫描的数量与合计上限、读取失败与读到时已变大、审计只记数量与字节数、经路由层、desktop 与总开关关闭时逐字保持旧行为）；C 发件箱（`begin` 清空、同名覆盖移到末尾、没 `begin` 时空操作、`resume` 后可用、上下文隔离、`asyncio.to_thread` 共享）；D 工具层（`publish_files` 的每轮数量与合计上限、同名替换不重复计数、`_run_code` 的“已向用户交付 / 未能交付”文本与 desktop 文本不变）；E 中间件（`execute` 与 `/work/outputs/` 下的 `write_file` / `edit_file` 触发采集，`//work/outputs/x` 命中、`/work/outputs/../x` 不命中，异步入口，`[系统提示]` 行与省略、图片与文件同时、非 `ToolMessage` 结果原样、CodeAgent 工具集不变）；F 服务层（`_finalize_round` 带文件的回复与 `atomic_files=False`、事件载荷只多 `file_count` / `file_names`、无文件时载荷逐字不变、空文字兜底、`dataclasses.replace` 保留 `files` 与 `atomic_files`）；G 插件（发送顺序与 `msg_seq`、0.5 秒间隔、被动回复配额、部分 / 全部上传失败的降级与说明并入文字、仅 4xx（排除 401 / 408 / 429）且 zip 不超限时打成同名 zip 重试一次、发送阶段失败、`/export` 的原子路径不变、正文文件名脱敏）；H 端到端（真 `ModalSandbox` + 真中间件 + 真 `_finalize_round`）。变异自检（做过，都变红）：规则恒为可交付、`_targets_outputs` 恒真、同名不覆盖、`publish_files` 不限数量、指纹清空。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 

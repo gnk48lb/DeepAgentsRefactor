@@ -45,10 +45,12 @@ from app import config
 from app.infra.sandbox import (
     OutputsResult,
     RunResult,
+    SandboxFile,
     SandboxImage,
     SandboxUnavailable,
     StreamingBuffer,
 )
+from app.utils import delivery as file_rules
 from app.utils.context import get_request_context
 from app.utils.identity import OWNER_USER_ID, validate_user_id
 
@@ -853,12 +855,14 @@ class ModalSandbox:
 
             images: list[SandboxImage] = []
             other_files: list[tuple[str, int]] = []
+            files: list[SandboxFile] = []
             work_listing: list[str] = []
             if run.alive and self._sb is not None:
                 try:
                     outputs = self.collect_new_outputs()
                     images.extend(outputs.images)
                     other_files.extend(outputs.other_files)
+                    files.extend(outputs.files)
                     notes.extend(outputs.notes)
                 except Exception as e:
                     notes.append(f"产物提取异常: {_safe_text(e)}")
@@ -888,6 +892,7 @@ class ModalSandbox:
                 other_files=other_files,
                 work_listing=work_listing,
                 notes=notes,
+                files=files,
             )
 
     def execute(self, command: str, *, timeout: Optional[int] = None) -> ExecuteResponse:
@@ -1058,14 +1063,29 @@ class ModalSandbox:
                 if self._seen_outputs.get(norm_rel) != (size, mtime):
                     new_or_modified.append((norm_rel, size, mtime))
 
+            deliver = config.file_delivery_active()                  # 调用时现读：cloud 且开关为真才交付非图片文件
+            candidates: list[tuple[str, int, float]] = []            # 可交付的非图片文件（稍后统一按 mtime 取）
+            subdir_skipped: list[str] = []
             for norm_rel, size, mtime in new_or_modified:
                 self._seen_outputs[norm_rel] = (size, mtime)       # 因超限被跳过的文件也记为已见
                 basename = posixpath.basename(norm_rel)
                 ext = posixpath.splitext(basename)[1].lower()
                 if ext not in _IMAGE_EXTS:
-                    other_files.append((basename, size))
-                    notes.append(f"非图片产物未导出：{basename} ({size} 字节)")
-                    continue
+                    if not deliver:
+                        other_files.append((basename, size))
+                        notes.append(f"非图片产物未导出：{basename} ({size} 字节)")
+                        continue
+                    # 图片分支（含子目录里的图片）照旧；非图片只让顶层、白名单内的文件进入“交付”
+                    verdict = file_rules.deliverable_skip_reason(norm_rel, size)
+                    if verdict is None:
+                        candidates.append((norm_rel, size, mtime))
+                    elif verdict[0] == "note":
+                        other_files.append((norm_rel, size))
+                        if "/" in norm_rel:
+                            subdir_skipped.append(norm_rel)          # 子目录里的文件：一次调用里合并成一条说明
+                        else:
+                            notes.append(verdict[1])
+                    continue                                          # silent：不产生任何输出
                 if size > config.SANDBOX_MAX_IMAGE_MB * 1024 * 1024:
                     notes.append(
                         f"图片 {basename} 大小 ({size} 字节) 超过 {config.SANDBOX_MAX_IMAGE_MB}MB 上限，已跳过：{basename}，需要时请重新生成"
@@ -1093,7 +1113,49 @@ class ModalSandbox:
                     notes.append(f"图片 {basename} 解析校验失败，已跳过: {_safe_text(e)}")
                     continue
                 images.append(SandboxImage(name=basename, data=data))
-            return OutputsResult(images=images, other_files=other_files, notes=notes)
+            if subdir_skipped:
+                shown = "、".join(subdir_skipped[:5]) + (f" 等 {len(subdir_skipped)} 个" if len(subdir_skipped) > 5 else "")
+                notes.append(f"只交付 /work/outputs/ 顶层的文件，这些在子目录里、没有交付：{shown}；请把成品放到顶层（或打成一个 zip）")
+            files = self._read_deliverables(sb, candidates, other_files, notes) if candidates else []
+            return OutputsResult(images=images, other_files=other_files, notes=notes, files=files)
+
+    def _read_deliverables(
+        self, sb: Any, candidates: list[tuple[str, int, float]], other_files: list[tuple[str, int]], notes: list[str]
+    ) -> list[SandboxFile]:
+        """读出可交付文件的字节：按 mtime 升序，单次扫描内最多 DELIVERY_MAX_FILES_PER_TURN 个、累计不超过 DELIVERY_MAX_TOTAL_MB；
+        超出的不读字节，只写说明（让模型打成一个 zip）。只在持有 self._lock 时调用。审计只记数量与字节数，不记文件名与内容。"""
+        max_files = config.DELIVERY_MAX_FILES_PER_TURN
+        max_total = config.DELIVERY_MAX_TOTAL_MB * 1024 * 1024
+        max_single = config.DELIVERY_MAX_FILE_MB * 1024 * 1024
+        files: list[SandboxFile] = []
+        over: list[tuple[str, int]] = []
+        total = 0
+        for rel, size, _mtime in sorted(candidates, key=lambda c: c[2]):
+            if len(files) >= max_files or total + size > max_total:
+                over.append((rel, size))
+                continue
+            try:
+                data = bytes(sb.filesystem.read_bytes(f"/work/outputs/{rel}"))
+            except Exception as e:
+                other_files.append((rel, size))
+                notes.append(f"读取 {rel} 失败，没有交付: {_safe_text(e)}")
+                continue
+            if len(data) > max_single:                               # 列表之后又被写大了
+                other_files.append((rel, len(data)))
+                notes.append(f"{rel} 超过单文件上限 {config.DELIVERY_MAX_FILE_MB} MB，没有交付；请压缩或拆分")
+                continue
+            files.append(SandboxFile(name=rel, data=data, size=len(data)))
+            total += len(data)
+        if over:
+            other_files.extend(over)
+            names = "、".join(rel for rel, _ in over[:5]) + (f" 等 {len(over)} 个" if len(over) > 5 else "")
+            notes.append(
+                f"本次新增文件过多（单次最多 {max_files} 个、合计不超过 {config.DELIVERY_MAX_TOTAL_MB} MB），没有交付：{names}；"
+                "请把它们打成一个 zip 再交付"
+            )
+        if files:
+            _audit("deliver", self._user_id, self._session_id, files=len(files), bytes=total)
+        return files
 
     # ── 中止与关闭（不取 _lock）──────────────────────────────────────────────
 

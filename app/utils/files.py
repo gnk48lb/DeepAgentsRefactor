@@ -1,14 +1,15 @@
-"""QQ 上传文件的纯函数工具：文件名清洗、下载地址校验、附件提取 (所在层: L0，只依赖标准库)
+"""QQ 上传 / 交付文件的纯函数工具：文件名清洗、下载地址校验、附件提取、交付文件的 MIME 与文件名脱敏 (所在层: L0，只依赖标准库)
 
 全部是纯函数 / 数据类，不做网络、不碰磁盘；除 validate_session_subdir（按约定抛 ValueError）外永不抛异常。
 下载地址是带签名的凭证：这里的函数既不打印也不把它放进任何异常文本。
 """
 
 import ipaddress
+import mimetypes
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
 
@@ -225,3 +226,56 @@ def incoming_files_from_attachments(attachments: Any, segments: Any) -> list[Inc
     except Exception:
         pass
     return found
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 文件成果交付（仅 cloud）的纯数据与纯函数：扩展名白名单、MIME、正文里的文件名脱敏
+# 会读 config 的判定函数（deliverable_exts / deliverable_skip_reason）在 app/utils/delivery.py：
+# 这个文件由 tests/smoke_qq_files.py 钉成“只依赖标准库”。
+# ══════════════════════════════════════════════════════════════════════════════
+
+DELIVERABLE_EXTS = frozenset({
+    ".md", ".markdown", ".txt", ".log", ".html", ".htm", ".docx", ".pdf", ".xlsx", ".csv", ".tsv", ".zip",
+    ".json", ".jsonl", ".yaml", ".yml", ".xml", ".toml", ".ini", ".sql", ".py", ".js", ".ts", ".sh", ".bat", ".ps1",
+    ".css", ".java", ".go", ".rs", ".c", ".cpp", ".h", ".svg", ".ipynb", ".tex",
+})
+# 图片走原有的图片管线（缩到长边 <= 1600px 再发），不当文件交付
+IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_MIME_BY_SUFFIX = {
+    ".md": "text/markdown; charset=utf-8", ".markdown": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".csv": "text/csv; charset=utf-8",
+    ".json": "application/json", ".pdf": "application/pdf", ".zip": "application/zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".py": "text/x-python; charset=utf-8",
+}
+
+
+def guess_mime(name: Any) -> str:
+    """按扩展名猜 MIME：常见几种固定写死（不受系统注册表影响），其余交给 mimetypes，认不出就是 octet-stream。"""
+    _, suffix = split_suffix(name)
+    return _MIME_BY_SUFFIX.get(suffix) or mimetypes.guess_type(f"x{suffix}")[0] or "application/octet-stream"
+
+
+_NAME_BEFORE = r"(?<![A-Za-z0-9_./\\:@-])"        # 前面不是这些：避免命中路径 / 邮箱 / 更长文件名的一部分
+_NAME_AFTER = r"(?![A-Za-z0-9_])"                   # 后面不是字母数字下划线（不能用 \w：中文紧挨着文件名时必须还能命中）
+
+
+def defang_file_names(text: str, names: Iterable[str]) -> str:
+    """把正文里出现的这些文件名（精确匹配，不按后缀通配）里的 "." 显示成 "[.]"，防止 QQ 把 report.pdf 之类当域名拒收。
+    ``` 围栏里的内容原样保留。调用方负责先过 URL 脱敏（URL 里的文件名在那一步已经没了）。"""
+    wanted = sorted({n for n in names if isinstance(n, str) and "." in n}, key=len, reverse=True)
+    if not text or not wanted:
+        return text
+    pattern = re.compile(_NAME_BEFORE + "(?:" + "|".join(re.escape(n) for n in wanted) + ")" + _NAME_AFTER)
+    out: list[str] = []
+    in_fence = False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            out.append(line)
+        elif in_fence:
+            out.append(line)
+        else:
+            out.append(pattern.sub(lambda m: receipt_name(m.group(0), safe=True), line))
+    return "".join(out)

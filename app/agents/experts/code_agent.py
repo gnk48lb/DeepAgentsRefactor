@@ -7,6 +7,7 @@ SkillsMiddleware 与 SandboxOutputsMiddleware（产物统一提取与多模态�
 """
 
 import asyncio
+import posixpath
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,47 +63,109 @@ CODE_AGENT_PROMPT = PROMPT
 SANDBOX_FS_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute"]
 
 
+_OUTPUTS_PREFIX = "/work/outputs/"
+_FILE_WRITE_TOOLS = ("write_file", "edit_file")
+_MAX_NOTICE_REASONS = 8                  # 一次最多给模型列几条“没交付”的原因，别把结果刷满
+
+
+def _targets_outputs(tool_call: Any) -> bool:
+    """write_file / edit_file 的目标是否在 /work/outputs/ 下（参数名是 file_path，已核对 deepagents 0.7.x）。
+    先折叠开头多余的斜杠再规范化：posixpath.normpath 会保留恰好两个开头的斜杠，//work/outputs/x 要能命中；
+    /work/outputs/../x 规范化后是 /work/x，不命中。"""
+    try:
+        path = (tool_call.get("args") or {}).get("file_path")
+        if not isinstance(path, str) or not path:
+            return False
+        return posixpath.normpath("/" + path.lstrip("/")).startswith(_OUTPUTS_PREFIX)
+    except Exception:
+        return False
+
+
 class SandboxOutputsMiddleware(AgentMiddleware):
-    """拦截 execute 工具调用，统一扫描 /work/outputs 产物并推送到图片发件箱与模型多模态 blocks。"""
+    """拦截 execute 工具调用，统一扫描 /work/outputs 产物并推送到图片发件箱与模型多模态 blocks。
+
+    cloud 且文件交付开启时：write_file / edit_file 的目标在 /work/outputs/ 下也触发扫描（否则用 write_file 写进去的
+    长脚本 / Markdown 永远采不到），并且成品文件经 code_tools.publish_files 进文件发件箱；“已交付 / 没交付及原因”以
+    [系统提示] 行追加在工具结果后面（没有图片时也追加）——模型必须在收尾前就看到这些，才能改名 / 压缩 / 打包后重来。"""
 
     def __init__(self, sandbox_instance: Any):
         super().__init__()
         self.sandbox = sandbox_instance
 
+    @staticmethod
+    def _file_notice(outputs: Any, fail_notes: list[str]) -> list[str]:
+        """cloud 文件交付的 [系统提示] 行：先把采到的文件推进发件箱（受每轮上限约束），再汇总原因。"""
+        delivered, failed = code_tools.publish_files(outputs.files) if outputs.files else ([], [])
+        lines: list[str] = []
+        if delivered:
+            lines.append(
+                f"[系统提示] 已向用户交付文件：{'、'.join(delivered)}（同名文件每个版本只发一次；要重发已发过的文件，先 touch 一下它）"
+            )
+        reasons = [*outputs.notes, *fail_notes, *failed]
+        lines.extend(f"[系统提示] {reason}" for reason in reasons[:_MAX_NOTICE_REASONS])
+        if len(reasons) > _MAX_NOTICE_REASONS:
+            lines.append(f"[系统提示] 另有 {len(reasons) - _MAX_NOTICE_REASONS} 条类似说明已省略")
+        return lines
+
+    @staticmethod
+    def _append_notice(result: Any, text: str) -> Any:
+        """只追加文字说明（没有图片的情况）。内容既不是 str 也不是 list（例如返回的是 Command）时不改，交付照常已经发生。"""
+        content = getattr(result, "content", None)
+        if isinstance(content, str):
+            new_content: Any = content + "\n" + text
+        elif isinstance(content, list):
+            new_content = [*content, {"type": "text", "text": text}]
+        else:
+            return result
+        return result.model_copy(update={"content": new_content})
+
     def _process_outputs(self, result: Any) -> Any:
         try:
             if hasattr(self.sandbox, "collect_new_outputs"):
                 outputs = self.sandbox.collect_new_outputs()
-                if outputs.images or outputs.notes or outputs.other_files:
+                deliver = config.file_delivery_active()
+                files = getattr(outputs, "files", None) if deliver else None
+                if outputs.images or outputs.notes or outputs.other_files or files:
                     sent_names, model_blocks, fail_notes = code_tools.publish_images(
                         outputs.images, outputs.notes
                     )
+                    file_lines = self._file_notice(outputs, fail_notes) if deliver else []
                     if isinstance(result, ToolMessage) and (sent_names or model_blocks):
                         orig_text = result.content if isinstance(result.content, str) else ""
                         notice = (
                             f"\n[系统提示] 已向用户发送 {len(sent_names)} 张图片（{', '.join(sent_names)}）；"
                             f"附带的是缩略预览，仅供你检查"
                         )
+                        if file_lines:
+                            notice += "\n" + "\n".join(file_lines)
                         new_content: list[dict[str, Any]] = [
                             {"type": "text", "text": orig_text + notice},
                             *model_blocks,
                         ]
                         return result.model_copy(update={"content": new_content})
+                    if isinstance(result, ToolMessage) and file_lines:
+                        return self._append_notice(result, "\n".join(file_lines))
         except Exception as e:
             print(f"[-] SandboxOutputsMiddleware warning: {e}")
         return result
 
+    @staticmethod
+    def _should_collect(request: Any) -> bool:
+        tool_call = getattr(request, "tool_call", {}) or {}
+        name = tool_call.get("name")
+        if name == "execute":
+            return True
+        return name in _FILE_WRITE_TOOLS and config.file_delivery_active() and _targets_outputs(tool_call)
+
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         result = handler(request)
-        tool_name = getattr(request, "tool_call", {}).get("name")
-        if tool_name == "execute":
+        if self._should_collect(request):
             result = self._process_outputs(result)
         return result
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         result = await handler(request)
-        tool_name = getattr(request, "tool_call", {}).get("name")
-        if tool_name == "execute":
+        if self._should_collect(request):
             # 异步执行产物收集，防止阻塞事件循环
             result = await asyncio.to_thread(self._process_outputs, result)
         return result

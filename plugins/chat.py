@@ -1,6 +1,9 @@
+import asyncio
 import base64
+import io
 import time
 import traceback
+import zipfile
 from typing import Optional
 from nonebot import on_message, get_driver
 from nonebot.adapters.qq import Bot as QQBot
@@ -14,7 +17,7 @@ from nonebot.exception import FinishedException
 
 from app import config
 from app.services import chat_service, scheduler_service
-from app.utils.files import incoming_files_from_attachments
+from app.utils.files import defang_file_names, incoming_files_from_attachments
 from app.utils.identity import resolve_platform_user
 from app.utils.text import URL_REGEX, defang_urls
 
@@ -124,8 +127,16 @@ async def _qq_push(openid: str, text: str) -> None:
 _FILE_UPLOAD_TIMEOUT_SECONDS = 60.0
 _EXPORT_FAILED_TEXT = "导出文件发送失败，请稍后重试。"      # 文字里不要出现文件名：.md 是合法顶级域名，可能被当成域名而整条被拒
 
+# ── 对话里的文件交付（cloud：CodeAgent 把成品文件发给用户；ChatReply.atomic_files 为 False）──
+# 被动回复对同一条入站消息有次数上限（平台文档摘录写 5 次、开源实现按 4 次，取保守的 config.QQ_PASSIVE_REPLY_LIMIT，默认 4），
+# 其中 1 次被文字消息占用，所以最多发 QQ_PASSIVE_REPLY_LIMIT - 1 个文件。
+_DELIVERY_UPLOAD_TIMEOUT_SECONDS = 90.0      # 真机实测 5 MiB 上传约 5 秒、耗时随体积近似线性；90 秒绰绰有余
+_FILE_SEND_INTERVAL_SECONDS = 0.5            # 相邻两条消息的间隔：真机 burst 探针用的就是 0.5 s，1 条文字 + 3 个文件全部成功
+_DELIVERY_FAILED_HINT = "有文件没能发送成功，可以稍后让我重新发送。"      # 文字里不得出现任何带后缀的文件名（原因同 _EXPORT_FAILED_TEXT）
+_ZIP_RETRY_SKIP_STATUS = frozenset({401, 408, 429})      # 鉴权 / 超时 / 限频：打成 zip 也没用
 
-async def _upload_c2c_file(bot: QQBot, openid: str, file) -> str:
+
+async def _upload_c2c_file(bot: QQBot, openid: str, file, *, timeout: float = _FILE_UPLOAD_TIMEOUT_SECONDS) -> str:
     """把一个 chat_service.OutgoingFile 上传成 QQ 富媒体，返回 file_info；失败抛异常（适配器的 ActionFailed 等原样向上）。"""
     request = Request(
         "POST",
@@ -136,7 +147,7 @@ async def _upload_c2c_file(bot: QQBot, openid: str, file) -> str:
             "file_name": file.filename,
             "srv_send_msg": False,
         },
-        timeout=_FILE_UPLOAD_TIMEOUT_SECONDS,
+        timeout=timeout,
     )
     resp = await bot._request(request)
     file_info = resp.get("file_info") if isinstance(resp, dict) else None
@@ -153,22 +164,125 @@ def _next_reply_seq(event) -> int:
     return seq
 
 
-def _log_file_error(openid: str, stage: str, exc: BaseException) -> None:
+def _log_file_error(openid: str, stage: str, exc: BaseException, *, label: str = "导出文件") -> None:
     """日志里 openid 只显示前 8 位；绝不打印令牌、base64 或文件正文：非 ActionFailed 的异常只记类型名。"""
     tag = openid[:8]
     if isinstance(exc, qq_exc.ActionFailed):
         message = " ".join(str(getattr(exc, "message", "") or "").replace(openid, tag).split())[:_PUSH_LOG_MESSAGE_CHARS]
-        print(f"[plugins.chat] 导出文件{stage}失败 openid={tag} status={exc.status_code} code={exc.code} message={message!r}")
+        print(f"[plugins.chat] {label}{stage}失败 openid={tag} status={exc.status_code} code={exc.code} message={message!r}")
     else:
-        print(f"[plugins.chat] 导出文件{stage}失败 openid={tag} {type(exc).__name__}")
+        print(f"[plugins.chat] {label}{stage}失败 openid={tag} {type(exc).__name__}")
 
 
-async def _send_reply_with_files(matcher: Matcher, event: C2CMessageCreateEvent, bot: Optional[QQBot], files: list, out_msg: Message) -> None:
+def _defang_file_names(text: str, files: list) -> str:
+    """把本条回复已交付的文件名脱敏（"." 显示成 "[.]"）：只做这几个精确文件名，不按后缀通配（见 app.utils.files.defang_file_names）。"""
+    return defang_file_names(text, [getattr(f, "filename", "") for f in files])
+
+
+def _zip_retryable(exc: BaseException, file) -> bool:
+    """上传失败后值得“打成同名 zip 再试一次”吗（对应：扩展名被平台拒收）：只有 4xx 的 ActionFailed（排除 401 / 408 / 429），
+    且原文件不是 zip。5xx（真机实测 8 MiB 的 850012）、超时、网络错误重试既无效又白等 8 - 10 秒，一律不重试。
+    HTTP 状态码是 ActionFailed.status_code（response.status_code）；e.code 是响应体里的业务码，不是它。"""
+    return (
+        isinstance(exc, qq_exc.ActionFailed)
+        and 400 <= exc.status_code < 500
+        and exc.status_code not in _ZIP_RETRY_SKIP_STATUS
+        and not file.filename.lower().endswith(".zip")
+    )
+
+
+def _zipped(file) -> chat_service.OutgoingFile:
+    """内存里把文件打成同名 .zip（标准库 zipfile）。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(file.filename, file.data)
+    stem = file.filename.rsplit(".", 1)[0] if "." in file.filename else file.filename
+    return chat_service.OutgoingFile(f"{stem}.zip", buf.getvalue(), "application/zip")
+
+
+async def _upload_for_delivery(bot: QQBot, openid: str, file) -> Optional[str]:
+    """上传一个待交付的文件：成功返回 file_info；失败返回 None（已记日志）。"""
+    try:
+        return await _upload_c2c_file(bot, openid, file, timeout=_DELIVERY_UPLOAD_TIMEOUT_SECONDS)
+    except Exception as e:
+        _log_file_error(openid, "上传", e, label="交付文件")
+        if not _zip_retryable(e, file):
+            return None
+    packed = _zipped(file)
+    if len(packed.data) > config.DELIVERY_MAX_FILE_MB * 1024 * 1024:
+        print(f"[plugins.chat] 交付文件打成 zip 后仍超过单文件上限，不重试 openid={openid[:8]}")
+        return None
+    print(f"[plugins.chat] 交付文件上传被平台拒收，改用 zip 重试一次 openid={openid[:8]}")
+    try:
+        return await _upload_c2c_file(bot, openid, packed, timeout=_DELIVERY_UPLOAD_TIMEOUT_SECONDS)
+    except Exception as e:
+        _log_file_error(openid, "zip 重试上传", e, label="交付文件")
+        return None
+
+
+async def _send_delivered_files(matcher: Matcher, event: C2CMessageCreateEvent, bot: Optional[QQBot], files: list, out_msg: Message) -> None:
+    """对话里交付成品文件（atomic_files=False）：能发几个发几个，失败降级、保文字；以 matcher.finish() 收尾。
+
+    1. 只处理前 QQ_PASSIVE_REPLY_LIMIT - 1 个文件（文字消息占 1 次被动回复），多出的计入“没发出”；
+    2. 先预上传全部文件（90 秒超时；仅 4xx 且打包后不超限时 zip 重试一次）；
+    3. 上传结果已知，失败 / 没发出的说明直接并进文字消息，不额外占一条被动回复；
+    4. 先发文字（+ 图）一条，再逐个 msg_type=7 发文件，msg_seq 接着同一个计数，相邻两条间隔 0.5 秒；
+       发送阶段个别失败只记日志，被动回复次数还有余量时才补一条通用提示。bot 取不到（None）视为全部上传失败。
+    """
+    openid = event.author.id
+    limit = config.QQ_PASSIVE_REPLY_LIMIT
+    sendable = list(files[: max(0, limit - 1)])
+    dropped = len(files) - len(sendable)
+    infos: list[str] = []
+    failed = 0
+    if bot is None:
+        print(f"[plugins.chat] 交付文件无法发送：取不到 QQ bot openid={openid[:8]}")
+        failed = len(sendable)
+    else:
+        for file in sendable:
+            info = await _upload_for_delivery(bot, openid, file)
+            if info is None:
+                failed += 1
+            else:
+                infos.append(info)
+    hints = []
+    if failed:
+        hints.append(_DELIVERY_FAILED_HINT)
+    if dropped:
+        hints.append(f"另有 {dropped} 个文件超出单次回复能发送的数量，没有发出，可以让我分批再发。")
+    msg = out_msg
+    if hints:
+        msg = out_msg + MessageSegment.text(("\n\n" if len(out_msg) else "") + "\n".join(hints))
+    await matcher.send(msg)
+    used = 1
+    send_failed = False
+    for info in infos:
+        await asyncio.sleep(_FILE_SEND_INTERVAL_SECONDS)
+        used += 1
+        try:
+            await bot.post_c2c_messages(
+                openid=openid, msg_type=7, media=Media(file_info=info), msg_id=event.id, msg_seq=_next_reply_seq(event)
+            )
+        except Exception as e:
+            send_failed = True
+            _log_file_error(openid, "发送", e, label="交付文件")
+    if send_failed and not failed and used < limit:
+        await matcher.send(_DELIVERY_FAILED_HINT)
+    await matcher.finish()
+
+
+async def _send_reply_with_files(
+    matcher: Matcher, event: C2CMessageCreateEvent, bot: Optional[QQBot], files: list, out_msg: Message, *, atomic: bool = True
+) -> None:
     """回复里带文件时的发送流程；以 matcher.finish() 收尾（抛 FinishedException，调用方照常向外抛）。
 
-    先把所有文件上传拿到 file_info：任一失败只发一条失败提示，不发那条“已导出”的文字；全部成功才先发文字（占 msg_seq 1），
+    atomic=True（/export）：先把所有文件上传拿到 file_info：任一失败只发一条失败提示，不发那条“已导出”的文字；全部成功才先发文字（占 msg_seq 1），
     再逐个用 msg_type=7 发文件，某个文件发送异常则降级为一条失败提示。bot 取不到（None）视为全部上传失败。
+    atomic=False（对话里交付的成品）：见 _send_delivered_files。
     """
+    if not atomic:
+        await _send_delivered_files(matcher, event, bot, files, out_msg)
+        return
     openid = event.author.id
     infos: list[str] = []
     ok = bot is not None
@@ -284,14 +398,18 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: Optional[QQBot
             if len(reply_text) > config.QQ_MAX_REPLY_CHARS:
                 reply_text = reply_text[:config.QQ_MAX_REPLY_CHARS] + "\n（内容过长已截断）"
             sanitize = defang_urls if reply.awaiting_approval else _strip_urls
-            out_msg += MessageSegment.text(sanitize(reply_text))
+            text = sanitize(reply_text)
+            # 对话里交付的文件（不是 /export 的原子回复）：把本条回复已交付的文件名脱敏，正文里的 xx.pdf 可能被当成域名而整条被拒
+            if reply.files and not getattr(reply, "atomic_files", True) and config.QQ_FILE_SAFE_NAMES:
+                text = _defang_file_names(text, reply.files)
+            out_msg += MessageSegment.text(text)
         for img_item in reply.images:
             url = img_item.get("image_url", {}).get("url", "")
             if url:
                 out_msg += _make_image_segment(url)
 
         if reply.files:
-            await _send_reply_with_files(matcher, event, bot, reply.files, out_msg)
+            await _send_reply_with_files(matcher, event, bot, reply.files, out_msg, atomic=getattr(reply, "atomic_files", True))
             return                                  # 真实的 matcher.finish 一定抛 FinishedException，走不到这里；防止重复发送
         await matcher.finish(out_msg)
 

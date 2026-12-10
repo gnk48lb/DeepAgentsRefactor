@@ -45,11 +45,20 @@ class SandboxImage:
 
 
 @dataclass
+class SandboxFile:
+    """沙箱里准备交付给用户的文件（只有 cloud 的文件交付会产生）：name 是 /work/outputs/ 顶层的文件名。"""
+    name: str
+    data: bytes
+    size: int
+
+
+@dataclass
 class OutputsResult:
     """沙箱产物扫描与提取结果。"""
     images: list[SandboxImage] = field(default_factory=list)
     other_files: list[tuple[str, int]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    files: list[SandboxFile] = field(default_factory=list)       # 末尾追加：现有的构造点不受影响
 
 
 @dataclass
@@ -64,6 +73,7 @@ class RunResult:
     other_files: list[tuple[str, int]] = field(default_factory=list)
     work_listing: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    files: list[SandboxFile] = field(default_factory=list)       # 末尾追加：同上
 
 
 class StreamingBuffer:

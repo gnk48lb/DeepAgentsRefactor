@@ -70,6 +70,8 @@ class ChatReply:
     images: list                  # [{"type": "image_url", "image_url": {"url": "data:image/..."}}]
     awaiting_approval: bool = False
     files: list = field(default_factory=list)      # [OutgoingFile]；改写回复文字时一律用 dataclasses.replace，别按位置重建，否则文件会悄悄丢掉
+    # True：全部文件上传成功才发（/export 的语义，默认）；False：对话里交付的成品，能发几个发几个，失败的降级成一句提示（只有 _finalize_round 会设成 False）
+    atomic_files: bool = True
 
 
 # ── 全局状态：两张编译好的主图 + 每用户一把锁；会话状态全部在 SessionStore / checkpoint 里 ──
@@ -1669,12 +1671,18 @@ async def _finalize_round(
                 final_text = t
                 break
 
+    # cloud 的文件交付：本轮 CodeAgent 交付的成品文件（没有文件时 round_files 是 []，下面的行为与以前逐字相同）
+    round_files = outbox.current_files()
     if not final_text:
-        final_text = "（没有生成回复）"
+        final_text = f"已为你生成 {len(round_files)} 个文件。" if round_files else "（没有生成回复）"
 
     round_images = outbox.current()
-    # 图片字节永远不进事件日志，只记张数
-    store.emit_event(session_id, "assistant_message", {"text": final_text, "image_count": len(round_images)})
+    # 图片 / 文件字节永远不进事件日志，只记张数与文件名
+    payload = {"text": final_text, "image_count": len(round_images)}
+    if round_files:
+        payload["file_count"] = len(round_files)
+        payload["file_names"] = [f["name"] for f in round_files]
+    store.emit_event(session_id, "assistant_message", payload)
     store.clear_turn_state(session_id)
 
     try:
@@ -1690,6 +1698,14 @@ async def _finalize_round(
         await checkpointer.prune_nested_checkpoints(_checkpointer, session_id)
 
     cli_logger.log_turn_end(final_text, len(round_images), False, time.perf_counter() - turn_start)
+    if round_files:
+        return ChatReply(
+            text=final_text,
+            images=round_images,
+            awaiting_approval=False,
+            files=[OutgoingFile(f["name"], f["data"], f["mime"]) for f in round_files],
+            atomic_files=False,
+        )
     return ChatReply(
         text=final_text,
         images=round_images,

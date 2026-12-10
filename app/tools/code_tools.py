@@ -1,7 +1,7 @@
 """安全沙箱 Python 代码执行工具 (所在层: L3)
 
 本模块将 L1 沙箱返回的底层数据类转为上层可消费格式：
-  1. 将高清图（长边 ≤ 1600px）通过 outbox 推送给终端用户。
+  1. 将高清图（长边 ≤ 1600px）通过 outbox 推送给终端用户；cloud 下成品文件也经 outbox 交付（publish_files，每轮数量 / 总量上限在这里算）。
   2. 将自检缩略图（长边 ≤ 768px）通过多模态 content 列表回传给模型。
   3. 将 stdout、stderr、执行状态、超时告警、工作区只读提示及 /work 现有文件统一格式化为文本。
   4. 绝不向外抛出异常，所有错误均转为对模型和用户友好的说明文本。
@@ -15,6 +15,7 @@ from app import config
 from app.infra import modal_sandbox, sandbox
 from app.infra.sandbox import SandboxUnavailable
 from app.runtime import outbox
+from app.utils.files import format_file_size, guess_mime, sanitize_filename
 from app.utils.images import encode_image_bytes
 
 
@@ -60,6 +61,31 @@ def publish_images(
     return sent_image_names, model_blocks, fail_notes
 
 
+def publish_files(files: list) -> tuple[list[str], list[str]]:
+    """把沙箱采集到的成品文件推进文件发件箱（用户版），先过本轮的数量与总量上限。
+
+    上限按“本轮”算：outbox 里已有的不同文件名数与总字节（同名替换不重复计）。超限的不推送，写进失败说明让模型改打 zip 或下一轮再发。
+    返回: (已交付的“名称 (大小)”列表, 失败说明列表)。不记录文件内容。"""
+    delivered: list[str] = []
+    failed: list[str] = []
+    existing = {f["name"]: len(f["data"]) for f in outbox.current_files()}
+    max_files = config.DELIVERY_MAX_FILES_PER_TURN
+    max_total = config.DELIVERY_MAX_TOTAL_MB * 1024 * 1024
+    for item in files:
+        name = sanitize_filename(item.name)
+        size = len(item.data)
+        if name not in existing and len(existing) >= max_files:
+            failed.append(f"{name}：本轮已交付 {len(existing)} 个文件，达到每轮上限 {max_files} 个，没有交付；请把它们打成一个 zip，或下一轮再发")
+            continue
+        if sum(v for k, v in existing.items() if k != name) + size > max_total:
+            failed.append(f"{name}：本轮交付的文件合计会超过 {config.DELIVERY_MAX_TOTAL_MB} MB，没有交付；请压缩或拆分")
+            continue
+        outbox.push_file({"name": name, "data": item.data, "mime": guess_mime(name)})
+        existing[name] = size
+        delivered.append(f"{name} ({format_file_size(size)})")
+    return delivered, failed
+
+
 def _run_code(get_sandbox: typing.Callable[[], typing.Any], code: str, *, workspace_hint: bool) -> typing.Any:
     """执行代码并把结果格式化成文本 / 多模态列表（owner 的 Docker 版与 member 的云端版共用）。
 
@@ -101,13 +127,24 @@ def _run_code(get_sandbox: typing.Callable[[], typing.Any], code: str, *, worksp
     sent_image_names, model_image_blocks, fail_notes = publish_images(res.images, res.notes)
     all_notes.extend(fail_notes)
 
+    # 成品文件（仅 cloud）：非 cloud 下 res.files 永远为空，下面的输出与改动前逐字相同
+    deliver = config.file_delivery_active()
+    delivered_files: list[str] = []
+    if deliver and getattr(res, "files", None):
+        delivered_files, file_fail_notes = publish_files(res.files)
+        all_notes.extend(file_fail_notes)
+
     if sent_image_names:
         sections.append(f"已向用户发送 {len(sent_image_names)} 张图片（{', '.join(sent_image_names)}）")
 
-    # 未导出的非图片产物
+    if delivered_files:
+        sections.append(f"已向用户交付文件：{'、'.join(delivered_files)}")
+
+    # 未导出的非图片产物（cloud 下只列没能交付的）
     if res.other_files:
         items = [f"{name} ({size} 字节)" for name, size in res.other_files]
-        sections.append(f"未导出的非图片产物: {', '.join(items)}")
+        label = "未能交付的文件" if deliver else "未导出的非图片产物"
+        sections.append(f"{label}: {', '.join(items)}")
 
     # /work 顶层现有文件
     if res.work_listing:
