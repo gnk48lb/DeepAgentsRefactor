@@ -1432,8 +1432,7 @@ def test_15_cleanup():
 # 17 架构
 # ═════════════════════════════════════════════════════════════════════
 def test_17_architecture():
-    res = subprocess.run([sys.executable, "tests/smoke_architecture.py"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    assert res.returncode == 0, (res.stdout + res.stderr)[-1500:]
+    # 整套分层/导入规则由 smoke_architecture.py 自己跑（共享道），这里不再嵌套起子进程重跑，只保留本特性独有的断言。
     src = Path(ROOT / "tests" / "smoke_architecture.py").read_text(encoding="utf-8")
     assert "import app.utils.files" in src and "import app.services.file_staging" in src, "F 的导入列表里要有新模块"
     # L0 的 files.py 只依赖标准库
