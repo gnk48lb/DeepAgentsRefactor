@@ -63,3 +63,16 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
+[dependency-groups]
+test = ["pytest", "pytest-asyncio", "pytest-xdist", "pytest-cov", "pytest-timeout"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["smoke_*.py", "test_*.py"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+timeout = 120
+addopts = "-ra"
+
+
