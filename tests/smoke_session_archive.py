@@ -844,7 +844,7 @@ def _run(coro_fn):
     return lambda: asyncio.run(coro_fn())
 
 
-async def sc_c1_archive_active_with_fallback():
+async def test_c1_archive_active_with_fallback():
     """/archive（无参数）归档活动会话：回落到最近的未归档会话；之后 /sessions 序号收缩，/switch /export /archive 都说没找到；
     checkpoint 被删、事件日志仍在；全程不调用模型。"""
     async with _Svc() as v:
@@ -884,7 +884,7 @@ async def sc_c1_archive_active_with_fallback():
         assert len(v.model_calls) == calls_before
 
 
-async def sc_c2_archive_only_session_creates_default():
+async def test_c2_archive_only_session_creates_default():
     """用户只有一个会话时归档它：自动新建一个空的默认会话并成为活动会话。"""
     async with _Svc() as v:
         await _say(ID, "唯一的会话")
@@ -903,7 +903,7 @@ async def sc_c2_archive_only_session_creates_default():
         assert len(v.snapshot(s)[0]) == n_old and v.store.get_session(new).turns == 1
 
 
-async def sc_c3_archive_inactive_member_wording():
+async def test_c3_archive_inactive_member_wording():
     """member 归档非活动会话（按序号 / 按完整 id）：活动会话不变；回复多一句“记录不会被彻底删除…”；owner 的回复里没有这一句。"""
     async with _Svc() as v:
         await _say(MEMBER, "m1话题")
@@ -929,7 +929,7 @@ async def sc_c3_archive_inactive_member_wording():
         assert PERMANENT_NOTE in r.text and MEMBER_NOTE not in r.text and "联系管理员" not in r.text, r.text
 
 
-async def sc_c4_usage_for_extra_arguments():
+async def test_c4_usage_for_extra_arguments():
     """多余参数回用法提示，且不归档、不导出任何东西。"""
     async with _Svc() as v:
         await _say(ID, "话题")
@@ -942,7 +942,7 @@ async def sc_c4_usage_for_extra_arguments():
         assert len(await v.messages(s)) == 2
 
 
-async def sc_c5a_cleanup_desktop_owner():
+async def test_c5a_cleanup_desktop_owner():
     """desktop 下的 owner：只清该会话的宿主机 inbox，不重置 Docker 沙箱，不调 Modal。"""
     async with _Svc() as v:
         await _say(ID, "旧话题")
@@ -962,7 +962,7 @@ async def sc_c5a_cleanup_desktop_owner():
         assert v.calls("docker.reset_sandbox") == [] and v.calls("modal.reset_session") == []
 
 
-async def sc_c5b_cleanup_member():
+async def test_c5b_cleanup_member():
     """member：只终止该 (用户, 会话) 的云端沙箱（恰好一次、不在事件循环线程里），不碰 Docker 与 inbox。"""
     async with _Svc() as v:
         await _say(MEMBER, "话题一")
@@ -976,7 +976,7 @@ async def sc_c5b_cleanup_member():
         assert [e[1:] for e in v.calls("checkpoint.delete")] == [(s1, True)]
 
 
-async def sc_c5c_cleanup_cloud_owner():
+async def test_c5c_cleanup_cloud_owner():
     """cloud 下的 owner 与 member 同走云端沙箱：键是 ('owner', 会话)，不碰 Docker 与宿主机 inbox。"""
     async with _Svc(cloud=True) as v:
         await _say(ID, "话题一")
@@ -989,7 +989,7 @@ async def sc_c5c_cleanup_cloud_owner():
         assert v.calls("docker.reset_sandbox") == [] and v.calls("inbox.clear") == []
 
 
-async def sc_c5d_cleanup_failures_are_non_fatal():
+async def test_c5d_cleanup_failures_are_non_fatal():
     """清理的每一步独立 try/except：失败只打印警告，归档结果与回复不变。"""
     async with _Svc() as v:
         await _say(ID, "话题一")
@@ -1017,7 +1017,7 @@ async def sc_c5d_cleanup_failures_are_non_fatal():
         assert v.store.get_session(s1, include_archived=True).is_archived
 
 
-async def sc_c6_pending_approval():
+async def test_c6_pending_approval():
     """被归档会话自己有待授权操作：说明“已随归档丢弃”；自动回落到的会话有待授权操作：附授权提示并 awaiting=True，回复 Y 照常恢复。"""
     async with _Svc() as v:
         # a) 归档带着待授权的活动会话
@@ -1057,7 +1057,7 @@ async def sc_c6_pending_approval():
         assert r.text == "授权结果=Y" and not r.awaiting_approval, r.text
 
 
-async def sc_c7_export():
+async def test_c7_export():
     """/export：空会话 / 正常会话 / 超过上限 / 非活动会话；纯读（不写事件、不改 updated_at、不动活动会话）；全程不调用模型。"""
     async with _Svc() as v:
         r = await _say(ID, "/export")
@@ -1116,7 +1116,7 @@ async def sc_c7_export():
             config.SESSION_EXPORT_MAX_BYTES = old
 
 
-async def sc_c8_isolation_between_users():
+async def test_c8_isolation_between_users():
     """member A 用序号 / 前缀 / 完整 id 都归档、导出不了 B 或 owner 的会话；回复与“不存在”逐字一致（除去回显）。"""
     async with _Svc() as v:
         await _say(MEMBER, "A的话题")
@@ -1155,7 +1155,7 @@ async def _wait_running(uid):
     raise AssertionError("在途的那一轮没有按预期开始")
 
 
-async def sc_c9a_busy_lock_held():
+async def test_c9a_busy_lock_held():
     """用户锁被占用时 /archive、/export 回忙提示，没有任何副作用。"""
     async with _Svc() as v:
         await _say(ID, "话题")
@@ -1173,7 +1173,7 @@ async def sc_c9a_busy_lock_held():
         assert PERMANENT_NOTE in (await _say(ID, "/archive")).text, "锁释放后照常执行"
 
 
-async def sc_c9b_busy_in_flight_turn_unaffected():
+async def test_c9b_busy_in_flight_turn_unaffected():
     """有一轮在途时 /archive、/export 回忙提示（不走 /reset 的“先强杀在途任务”），在途那一轮照常完成。"""
     async with _Svc() as v:
         await _say(ID, "先聊一句")
@@ -1191,7 +1191,7 @@ async def sc_c9b_busy_in_flight_turn_unaffected():
         assert not any(e.type == "turn_failed" for e in v.store.get_events(s, limit=100))
 
 
-async def sc_c9c_busy_cloud_steering_does_not_queue():
+async def test_c9c_busy_cloud_steering_does_not_queue():
     """cloud + steering 开启时，普通消息会站在锁外排队，而 /archive、/export 是斜杠命令：回忙提示，不进 _queue_followup。"""
     queued: list = []
 
@@ -1218,7 +1218,7 @@ async def sc_c9c_busy_cloud_steering_does_not_queue():
         assert not v.store.get_session(s).is_archived and v.log == []
 
 
-async def sc_c10a_reply_wrappers_keep_files():
+async def test_c10a_reply_wrappers_keep_files():
     """ChatReply 经欢迎语前缀 / 文件门控说明前缀 / 文件错误前缀 / 忙时 /reset 前缀包装后，files 仍在（四处都用 dataclasses.replace）。"""
     payload = cs.OutgoingFile("x.md", b"# x\n")
     expected = [payload]
@@ -1268,7 +1268,7 @@ async def sc_c10a_reply_wrappers_keep_files():
         assert [e[:2] for e in v.calls("modal.interrupt")] == [("modal.interrupt", MEMBER.user_id)]
 
 
-async def sc_c10b_switch_output_unchanged():
+async def test_c10b_switch_output_unchanged():
     """/switch 重构成共用解析函数后，它的所有输出与改动前逐字一致。"""
     async with _Svc() as v:
         await _say(ID, "话一")
@@ -1300,7 +1300,7 @@ async def sc_c10b_switch_output_unchanged():
         assert (await _say(ID, "/switch 1")).text == "已切换到会话 ab02bbbb「ab02bbbb」（0轮）。"
 
 
-async def sc_c10c_users_listing():
+async def test_c10c_users_listing():
     """/users：没有已归档会话时输出与改动前逐字一致；有则按未归档计数并追加“（另有 N 个已归档）”（在 [已封禁] 之前）。"""
     async with _Svc() as v:
         await _say(ID, "owner话题")
@@ -1794,23 +1794,23 @@ SCENARIOS = [
     ("B4 渲染：奇数围栏补齐", test_b4_unbalanced_code_fence_is_closed),
     ("B5 导出文件名", test_b5_export_filename),
     ("B6 跨页取全可导出事件", test_b6_collect_export_events_pages),
-    ("C1 /archive 活动会话：回落、不可见、checkpoint 被删、事件保留", _run(sc_c1_archive_active_with_fallback)),
-    ("C2 /archive 唯一会话：自动新建默认会话", _run(sc_c2_archive_only_session_creates_default)),
-    ("C3 /archive 非活动会话（序号 / 完整 id）与 member 措辞", _run(sc_c3_archive_inactive_member_wording)),
-    ("C4 多余参数回用法提示", _run(sc_c4_usage_for_extra_arguments)),
-    ("C5a 清理钩子：desktop owner 只清 inbox", _run(sc_c5a_cleanup_desktop_owner)),
-    ("C5b 清理钩子：member 只终止云端沙箱", _run(sc_c5b_cleanup_member)),
-    ("C5c 清理钩子：cloud 下的 owner 同 member", _run(sc_c5c_cleanup_cloud_owner)),
-    ("C5d 清理钩子：失败不改变归档结果", _run(sc_c5d_cleanup_failures_are_non_fatal)),
-    ("C6 待授权：被归档会话丢弃、回落会话附提示", _run(sc_c6_pending_approval)),
-    ("C7 /export：空会话 / 正常 / 超上限 / 纯读 / 不调模型", _run(sc_c7_export)),
-    ("C8 多用户隔离：越权与“不存在”逐字一致", _run(sc_c8_isolation_between_users)),
-    ("C9a 忙时：锁被占用回忙提示、无副作用", _run(sc_c9a_busy_lock_held)),
-    ("C9b 忙时：在途任务不受影响", _run(sc_c9b_busy_in_flight_turn_unaffected)),
-    ("C9c 忙时：cloud + steering 不走 _queue_followup", _run(sc_c9c_busy_cloud_steering_does_not_queue)),
-    ("C10a 回复包装后 files 仍在（欢迎语 / 门控 / 错误 / 忙时 /reset）", _run(sc_c10a_reply_wrappers_keep_files)),
-    ("C10b /switch 输出逐字不变", _run(sc_c10b_switch_output_unchanged)),
-    ("C10c /users 输出", _run(sc_c10c_users_listing)),
+    ("C1 /archive 活动会话：回落、不可见、checkpoint 被删、事件保留", _run(test_c1_archive_active_with_fallback)),
+    ("C2 /archive 唯一会话：自动新建默认会话", _run(test_c2_archive_only_session_creates_default)),
+    ("C3 /archive 非活动会话（序号 / 完整 id）与 member 措辞", _run(test_c3_archive_inactive_member_wording)),
+    ("C4 多余参数回用法提示", _run(test_c4_usage_for_extra_arguments)),
+    ("C5a 清理钩子：desktop owner 只清 inbox", _run(test_c5a_cleanup_desktop_owner)),
+    ("C5b 清理钩子：member 只终止云端沙箱", _run(test_c5b_cleanup_member)),
+    ("C5c 清理钩子：cloud 下的 owner 同 member", _run(test_c5c_cleanup_cloud_owner)),
+    ("C5d 清理钩子：失败不改变归档结果", _run(test_c5d_cleanup_failures_are_non_fatal)),
+    ("C6 待授权：被归档会话丢弃、回落会话附提示", _run(test_c6_pending_approval)),
+    ("C7 /export：空会话 / 正常 / 超上限 / 纯读 / 不调模型", _run(test_c7_export)),
+    ("C8 多用户隔离：越权与“不存在”逐字一致", _run(test_c8_isolation_between_users)),
+    ("C9a 忙时：锁被占用回忙提示、无副作用", _run(test_c9a_busy_lock_held)),
+    ("C9b 忙时：在途任务不受影响", _run(test_c9b_busy_in_flight_turn_unaffected)),
+    ("C9c 忙时：cloud + steering 不走 _queue_followup", _run(test_c9c_busy_cloud_steering_does_not_queue)),
+    ("C10a 回复包装后 files 仍在（欢迎语 / 门控 / 错误 / 忙时 /reset）", _run(test_c10a_reply_wrappers_keep_files)),
+    ("C10b /switch 输出逐字不变", _run(test_c10b_switch_output_unchanged)),
+    ("C10c /users 输出", _run(test_c10c_users_listing)),
     ("C11 会话回溯工具看不到已归档会话", test_c11_session_tools_do_not_see_archived),
     ("D1 插件：先上传、再发文字、再以 msg_type=7 发文件（msg_seq 依次）", test_d1_files_uploaded_then_text_then_media),
     ("D2 插件：上传失败只发一条失败提示", test_d2_upload_failure_sends_only_failure_notice),
