@@ -337,6 +337,27 @@ def _print_summary_table(results: list[RunResult], total_elapsed: float) -> None
     print("=" * 82)
 
 
+_SKIP_LINE_RE = re.compile(r"^SKIPPED \[(\d+)\] (.+)$")
+_CONFTEST_LOC_RE = re.compile(r"^tests[/\\]conftest\.py:\d+:\s*")
+
+
+def _print_skip_list(results: list[RunResult]) -> None:
+    """汇总表后输出去重累加的跳过清单（仅剥离 conftest 兼容层位置前缀）。"""
+    counts: dict[str, int] = {}
+    for res in results:
+        for line in res.output.splitlines():
+            m = _SKIP_LINE_RE.match(line)
+            if not m:
+                continue
+            reason = _CONFTEST_LOC_RE.sub("", m.group(2))
+            counts[reason] = counts.get(reason, 0) + int(m.group(1))
+    if not counts:
+        return
+    print("跳过清单：")
+    for reason, count in counts.items():
+        print(f"  [{count}] {reason}")
+
+
 def run_suites(lane: str, workers: int, jobs: int, shuffle_seed: int | None) -> int:
     """按配置依次执行共享道与隔离道，并打印汇总表。"""
     smoke_files, plain_files = _discover_test_files()
@@ -373,6 +394,7 @@ def run_suites(lane: str, workers: int, jobs: int, shuffle_seed: int | None) -> 
 
     total_elapsed = time.monotonic() - wall_start
     _print_summary_table(results, total_elapsed)
+    _print_skip_list(results)
 
     if not results:
         print("错误：未执行任何测试。", file=sys.stderr)

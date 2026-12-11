@@ -85,5 +85,5 @@ def pytest_runtest_call(item):
         return (yield)
     except Exception as exc:
         if type(exc).__name__ == "Skip":
-            pytest.skip(str(exc))
+            pytest.skip(f"{item.nodeid} — {exc}")
         raise
