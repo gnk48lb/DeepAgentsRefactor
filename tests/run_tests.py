@@ -1,0 +1,423 @@
+"""统一 pytest 测试入口（纯标准库 + _lanes，不依赖 app.*）。
+
+用法示例：
+  uv run --group test python tests/run_tests.py                     # 共享道 + 隔离道全量运行
+  uv run --group test python tests/run_tests.py --check-collection  # 逐文件收集对账（不跑测试）
+  uv run --group test python tests/run_tests.py --lane shared --shuffle-files
+  uv run --group test python tests/run_tests.py --lane isolated --jobs 4
+"""
+import argparse
+import concurrent.futures
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import random
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+import _lanes  # noqa: E402
+
+SHARED_TIMEOUT_SECONDS = 1200
+ISOLATED_TIMEOUT_SECONDS = 600
+COLLECTION_TIMEOUT_SECONDS = 120
+DEFAULT_WORKERS = min(4, os.cpu_count() or 1)
+_AUTO_SEED = object()
+
+_PROCS_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[subprocess.Popen] = set()
+_PRINT_LOCK = threading.Lock()
+_CANCEL_EVENT = threading.Event()
+
+
+@dataclass
+class RunResult:
+    """单次 pytest 子进程执行结果。"""
+
+    name: str
+    lane: str
+    returncode: int
+    passed: int
+    failed: int
+    skipped: int
+    errors: int
+    elapsed: float
+    timed_out: bool
+    output: str
+
+    @property
+    def ok(self) -> bool:
+        # pytest 退出码 5（未收集到用例）、超时、崩溃均视为失败
+        return (not self.timed_out) and self.returncode == 0
+
+
+def _child_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
+def _discover_test_files() -> tuple[list[str], list[str]]:
+    """发现 tests/ 下排除 IGNORED 后的 smoke_*.py 与 test_*.py（返回相对 tests/ 的 POSIX 路径）。"""
+    ignored = set(_lanes.IGNORED)
+    smoke_files: list[str] = []
+    plain_files: list[str] = []
+    for path in sorted(TESTS_DIR.rglob("*.py")):
+        rel = path.relative_to(TESTS_DIR).as_posix()
+        if rel in ignored:
+            continue
+        name = path.name
+        if name.startswith("smoke_"):
+            smoke_files.append(rel)
+        elif name.startswith("test_"):
+            plain_files.append(rel)
+    return smoke_files, plain_files
+
+
+def _terminate_proc_tree(proc: subprocess.Popen) -> None:
+    """跨平台终止子进程及其派生的 xdist / 测试子进程树。"""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=3)
+            return
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def _terminate_all_active() -> None:
+    _CANCEL_EVENT.set()
+    with _PROCS_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    for proc in procs:
+        _terminate_proc_tree(proc)
+
+
+def _run_pytest_subprocess(args: list[str], timeout_seconds: int) -> tuple[int, str, float, bool]:
+    """执行一次 pytest 子进程并整块捕获合并输出；支持总超时与 Ctrl-C 进程树清理。"""
+    if _CANCEL_EVENT.is_set():
+        return 130, "已取消执行\n", 0.0, False
+
+    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
+    popen_kwargs: dict = {
+        "cwd": str(ROOT),
+        "env": _child_env(),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+
+    start = time.monotonic()
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    with _PROCS_LOCK:
+        _ACTIVE_PROCS.add(proc)
+
+    timed_out = False
+    output = ""
+    try:
+        output, _ = proc.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _terminate_proc_tree(proc)
+        try:
+            rest, _ = proc.communicate(timeout=5)
+            output = rest or ""
+        except subprocess.TimeoutExpired:
+            output = ""
+    finally:
+        with _PROCS_LOCK:
+            _ACTIVE_PROCS.discard(proc)
+
+    elapsed = time.monotonic() - start
+    rc = proc.returncode if proc.returncode is not None else 1
+    if timed_out:
+        output = f"{output}\n[TIMEOUT] 超过总超时限制 {timeout_seconds}s，已终止子进程。\n"
+        rc = 124
+    return rc, output, elapsed, timed_out
+
+
+def _parse_pytest_summary(output: str) -> tuple[int, int, int, int]:
+    """从 pytest 末尾摘要行提取 (passed, failed, skipped, errors)。"""
+    matches = re.findall(
+        r"^=+\s+(.+?)\s+in\s+[\d.]+s(?:\s+\([^)]+\))?\s+=+$",
+        output,
+        flags=re.MULTILINE,
+    )
+    if not matches:
+        return 0, 0, 0, 0
+    summary = matches[-1]
+
+    def _extract(pattern: str) -> int:
+        m = re.search(pattern, summary)
+        return int(m.group(1)) if m else 0
+
+    return (
+        _extract(r"(\d+)\s+passed"),
+        _extract(r"(\d+)\s+failed"),
+        _extract(r"(\d+)\s+skipped"),
+        _extract(r"(\d+)\s+errors?"),
+    )
+
+
+def _run_and_parse(name: str, lane: str, args: list[str], timeout_seconds: int) -> RunResult:
+    rc, output, elapsed, timed_out = _run_pytest_subprocess(args, timeout_seconds)
+    passed, failed, skipped, errors = _parse_pytest_summary(output)
+    return RunResult(
+        name=name,
+        lane=lane,
+        returncode=rc,
+        passed=passed,
+        failed=failed,
+        skipped=skipped,
+        errors=errors,
+        elapsed=elapsed,
+        timed_out=timed_out,
+        output=output,
+    )
+
+
+def _collect_single_file(rel: str) -> tuple[str, int, int, str]:
+    """对单个测试文件执行 pytest --collect-only -q，返回 (rel, returncode, count, output)。"""
+    rc, output, _elapsed, timed_out = _run_pytest_subprocess(
+        ["--collect-only", "-q", f"tests/{rel}"],
+        COLLECTION_TIMEOUT_SECONDS,
+    )
+    if timed_out:
+        return rel, rc, 0, output
+    if rc == 5:
+        return rel, rc, 0, output
+    m = re.search(r"(\d+)\s+tests?\s+collected", output)
+    if m:
+        return rel, rc, int(m.group(1)), output
+    nodes = [ln for ln in output.splitlines() if "::" in ln and ln.strip().startswith("tests/")]
+    return rel, rc, len(nodes), output
+
+
+def _run_pool(fn, items: list[str], jobs: int) -> list:
+    """用线程池并发执行 fn，并在 Ctrl-C / 异常时先终止全部子进程再等待线程收敛。"""
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
+    try:
+        future_map = {executor.submit(fn, item): item for item in items}
+        done_map: dict = {}
+        for fut in concurrent.futures.as_completed(future_map):
+            item = future_map[fut]
+            done_map[item] = fut.result()
+        return [done_map[item] for item in items if item in done_map]
+    except BaseException:
+        _terminate_all_active()
+        executor.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        executor.shutdown(wait=True)
+
+
+def run_check_collection(jobs: int) -> int:
+    """执行 --check-collection：校验全部 smoke_*.py 与 test_*.py 的用例收集数。"""
+    smoke_files, plain_files = _discover_test_files()
+    smoke_set = set(smoke_files)
+    expected = _lanes.EXPECTED_CASES
+
+    problems: list[str] = []
+    unknown_smokes = sorted(f for f in smoke_files if f not in expected)
+    missing_smokes = sorted(f for f in expected if f not in smoke_set)
+    if unknown_smokes:
+        problems.append(f"存在未登记在 EXPECTED_CASES 的 smoke_*.py: {unknown_smokes}")
+    if missing_smokes:
+        problems.append(f"EXPECTED_CASES 中存在磁盘缺失文件: {missing_smokes}")
+
+    targets = sorted((smoke_set & set(expected)) | set(plain_files))
+    collected_results = _run_pool(_collect_single_file, targets, jobs)
+
+    print("收集对账结果:")
+    total_got = 0
+    smoke_got = 0
+    for rel, rc, got, output in collected_results:
+        if rel in expected:
+            exp = expected[rel]
+            smoke_got += got
+            total_got += got
+            status = "OK"
+            if rc not in (0, 5):
+                status = f"ERR(rc={rc})"
+                problems.append(f"{rel}: 收集失败 (rc={rc})\n{output.strip()}")
+            elif got == 0 or got < exp:
+                status = f"少于期望(期望 {exp}, 实际 {got})"
+                problems.append(f"{rel}: 收集少于期望或为 0 (期望 {exp}, 实际 {got})")
+            elif got > exp:
+                status = f"多于期望(期望 {exp}, 实际 {got}) — 请更新快照并写明原因"
+                problems.append(f"{rel}: 收集多于期望 (期望 {exp}, 实际 {got})，请更新快照并写明原因")
+            print(f"  {rel:<28} 期望={exp:>3}  实际={got:>3}  [{status}]")
+        else:
+            total_got += got
+            if rc != 0 or got < 1:
+                status = f"ERR(rc={rc}, got={got})"
+                problems.append(f"{rel}: test_*.py 至少应收集到 1 个用例 (rc={rc}, 实际 {got})\n{output.strip()}")
+            else:
+                status = "OK"
+            print(f"  {rel:<28} 期望>= 1  实际={got:>3}  [{status}]")
+
+    expected_total = sum(expected.values())
+    print(f"\n对账汇总: smoke 文件 {len(expected)} 个, smoke 用例 实际={smoke_got} / 期望={expected_total}, "
+          f"test_*.py {len(plain_files)} 个, 合计={total_got}")
+
+    if problems:
+        print("\n对账失败项:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print("收集对账全部一致。")
+    return 0
+
+
+def _print_result_block(res: RunResult) -> None:
+    status = "TIMEOUT" if res.timed_out else ("PASS" if res.ok else f"FAIL(rc={res.returncode})")
+    header = (
+        f"=== [{res.lane}] {res.name} | {status} | "
+        f"passed={res.passed} failed={res.failed} skipped={res.skipped} errors={res.errors} "
+        f"耗时={res.elapsed:.2f}s ==="
+    )
+    with _PRINT_LOCK:
+        print(header, flush=True)
+        if res.output:
+            print(res.output.rstrip(), flush=True)
+        print("", flush=True)
+
+
+def _print_summary_table(results: list[RunResult], total_elapsed: float) -> None:
+    print("=" * 82)
+    print(f"{'目标':<34} {'状态':<12} {'通过':>6} {'失败':>6} {'跳过':>6} {'耗时':>10}")
+    print("-" * 82)
+    sum_p = sum_f = sum_s = 0
+    for r in results:
+        status = "TIMEOUT" if r.timed_out else ("PASS" if r.ok else f"FAIL({r.returncode})")
+        fail_cnt = r.failed + r.errors
+        sum_p += r.passed
+        sum_f += fail_cnt
+        sum_s += r.skipped
+        print(f"{r.name:<34} {status:<12} {r.passed:>6} {fail_cnt:>6} {r.skipped:>6} {r.elapsed:>9.2f}s")
+    print("-" * 82)
+    print(f"{'合计':<34} {'':<12} {sum_p:>6} {sum_f:>6} {sum_s:>6} {total_elapsed:>9.2f}s")
+    print("=" * 82)
+
+
+def run_suites(lane: str, workers: int, jobs: int, shuffle_seed: int | None) -> int:
+    """按配置依次执行共享道与隔离道，并打印汇总表。"""
+    smoke_files, plain_files = _discover_test_files()
+    isolated_set = set(_lanes.ISOLATED)
+    all_files = smoke_files + plain_files
+    shared_files = [f for f in all_files if f not in isolated_set]
+
+    results: list[RunResult] = []
+    wall_start = time.monotonic()
+
+    if lane in ("shared", "all"):
+        if shuffle_seed is not None:
+            random.Random(shuffle_seed).shuffle(shared_files)
+            print(f"[共享道] 文件顺序已打乱 (SEED={shuffle_seed})", flush=True)
+        if shared_files:
+            shared_args = [f"tests/{f}" for f in shared_files]
+            if workers > 0:
+                shared_args = ["-n", str(workers), "--dist", "loadfile", *shared_args]
+            print(f"[共享道] 开始运行 {len(shared_files)} 个文件 (workers={workers})...", flush=True)
+            res = _run_and_parse(f"shared ({len(shared_files)} files)", "共享道", shared_args, SHARED_TIMEOUT_SECONDS)
+            _print_result_block(res)
+            results.append(res)
+
+    if lane in ("isolated", "all") and not _CANCEL_EVENT.is_set():
+        isolated_targets = [f for f in _lanes.ISOLATED if f not in set(_lanes.IGNORED)]
+        print(f"[隔离道] 开始运行 {len(isolated_targets)} 个文件 (jobs={jobs})...", flush=True)
+
+        def _run_isolated(rel: str) -> RunResult:
+            res = _run_and_parse(rel, "隔离道", [f"tests/{rel}"], ISOLATED_TIMEOUT_SECONDS)
+            _print_result_block(res)
+            return res
+
+        results.extend(_run_pool(_run_isolated, isolated_targets, jobs))
+
+    total_elapsed = time.monotonic() - wall_start
+    _print_summary_table(results, total_elapsed)
+
+    if not results:
+        print("错误：未执行任何测试。", file=sys.stderr)
+        return 1
+    return 0 if all(r.ok for r in results) else 1
+
+
+def _parse_shuffle_seed(raw: str | object | None) -> int | None:
+    if raw is None:
+        return None
+    if raw is _AUTO_SEED:
+        return random.SystemRandom().randrange(1, 2**31)
+    try:
+        return int(str(raw))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"--shuffle-files 需要整数 SEED，收到: {raw!r}") from exc
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="统一 pytest 测试入口（共享道 + 隔离道）")
+    parser.add_argument("--lane", choices=("shared", "isolated", "all"), default="all", help="只跑指定道或全部（默认 all）")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"共享道 xdist worker 数，0 表示关闭（默认 {DEFAULT_WORKERS}）")
+    parser.add_argument("--jobs", type=int, default=DEFAULT_WORKERS, help=f"隔离道与对账并发度（默认 {DEFAULT_WORKERS}）")
+    parser.add_argument("--shuffle-files", nargs="?", const=_AUTO_SEED, default=None, metavar="SEED", help="打乱共享道文件顺序（可选指定整数 SEED）")
+    parser.add_argument("--check-collection", action="store_true", help="仅做逐文件收集对账，不执行测试")
+
+    args = parser.parse_args(argv)
+    if args.workers < 0:
+        parser.error("--workers 不能为负数")
+    if args.jobs < 1:
+        parser.error("--jobs 至少为 1")
+    try:
+        shuffle_seed = _parse_shuffle_seed(args.shuffle_files)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
+
+    try:
+        if args.check_collection:
+            return run_check_collection(args.jobs)
+        return run_suites(args.lane, args.workers, args.jobs, shuffle_seed)
+    except KeyboardInterrupt:
+        print("\n收到中断信号，正在终止全部测试子进程...", file=sys.stderr, flush=True)
+        _terminate_all_active()
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
