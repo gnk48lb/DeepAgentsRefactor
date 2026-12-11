@@ -75,4 +75,13 @@ asyncio_default_test_loop_scope = "function"
 timeout = 300
 addopts = "-ra"
 
+[tool.coverage.run]
+source = ["app", "plugins"]
+
+[tool.coverage.report]
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]
+
 

@@ -39,6 +39,7 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 ```bash
 uv sync --locked --group test                                     # 按 uv.lock 同步依赖（含测试组）
 uv run --group test python tests/run_tests.py                     # 一键跑全部离线测试（共享道 + 隔离道）
+uv run --group test python tests/run_tests.py --cov               # 带覆盖率的全量运行：打印汇总、生成 htmlcov/（不是门禁，用来规划重构）
 uv run --group test pytest tests/smoke_scheduler.py -k a1         # 只跑一个文件 / 一个用例；任何测试文件同理
 uv run --group test python tests/run_tests.py --check-collection  # 逐文件核对用例收集数，防止静默漏收集
 uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py mcp_servers
@@ -50,6 +51,7 @@ uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py 
 - `tests/conftest.py` 会在 import 任何 `app.*` 之前把测试环境钉死（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、占位 key、`*_PROVIDER=magpie`），本机 `.env` 不会影响结果。但测试里**起子进程**时，想让某个变量"没有"，要把它置成空串 `""` 而不是 `pop`——子进程里的 `load_dotenv()` 会把缺失的变量从 `.env` 补回来。
 - `tests/live_*.py` 不在一键运行里，需要 `--live` 且有真实副作用（发 QQ 消息、花 Modal 费用、连 Docker），只由用户本人运行。
 - 开发机是 Windows（Defender 实时扫描会让冷导入很慢，全量要几分钟），CI 是 Linux。单用例超时上限是 `pyproject.toml` 里的 `timeout`（现为 300 秒），不要因为个别用例慢就随手改它。Windows 下直接跑 pytest 建议先 `$env:PYTHONUTF8 = "1"`。
+- 覆盖率口径是语句覆盖，数据来自全部 pytest 调用的合并；测试里另起子进程跑的检查不计入。`--cov` 会让共享道慢约三成，日常不要带。
 
 ## 4. 约定
 
@@ -72,6 +74,8 @@ uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py 
 ## 6. 大文件提醒
 
 `app/services/chat_service.py` 与 `app/infra/modal_sandbox.py` 都超过 1500 行，`app/infra/sandbox.py` 约 1000 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。
+
+做较大的结构调整（拆文件、挪函数）之前，先跑一次 `run_tests.py --cov`，看目标文件的覆盖率和"未覆盖最多的函数"：覆盖低的部分先补测试再动；动完用对应测试文件保持绿，收尾再跑一次 `--cov`，对应目录的覆盖率不应下降。
 
 ## 7. 工作方式
 

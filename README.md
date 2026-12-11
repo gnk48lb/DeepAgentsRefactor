@@ -892,6 +892,9 @@ uv run --group test python tests/run_tests.py --check-collection
 # 全量运行（先多 worker 并发共享道，再逐个独立进程运行隔离道）
 uv run --group test python tests/run_tests.py
 
+# 带覆盖率统计的全量运行（生成 htmlcov/index.html 与 .coverage，并打印覆盖率汇总）
+uv run --group test python tests/run_tests.py --cov
+
 # 跑共享道中的单个测试或关键字过滤
 uv run --group test python -m pytest tests/smoke_scheduler.py -k a1
 
@@ -902,6 +905,7 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 - **双车道机制**：测试分为共享道与隔离道，清单维护在 `tests/_lanes.py`。默认直接执行 `pytest` 只收集并运行共享道；隔离道文件会在导入阶段替换全局模块或改写配置，需各自单独起进程，全量请统一使用 `tests/run_tests.py`。
 - **离线环境隔离**：`tests/conftest.py` 会在导入任何 `app.*` 之前钉死离线默认环境变量（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、占位 key 等），本机 `.env` 不会影响测试结果。
 - **Windows 编码提示**：Windows PowerShell 下直接调用 `pytest` 建议先设置 `$env:PYTHONUTF8 = "1"`，避免控制台默认代码页（如 GBK）引发中文符号编码异常；`tests/run_tests.py` 内部已自动为子进程注入 `PYTHONUTF8=1`。
+- **覆盖率参考（非门禁）**：运行 `uv run --group test python tests/run_tests.py --cov` 会合并全部 pytest 调用的覆盖率数据，打印覆盖率汇总（总计、按目录、未覆盖语句最多的文件与函数、从未被执行的文件），并生成 `htmlcov/index.html` 与 `.coverage`；口径为 `app/` 与 `plugins/` 的语句覆盖（不含测试里另起子进程跑的检查），仅用于本地规划重构与补齐测试，不作为门禁也不进 CI。
 
 测试包含以下 30 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。

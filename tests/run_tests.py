@@ -2,6 +2,7 @@
 
 用法示例：
   uv run --group test python tests/run_tests.py                     # 共享道 + 隔离道全量运行
+  uv run --group test python tests/run_tests.py --cov               # 带覆盖率的全量运行
   uv run --group test python tests/run_tests.py --check-collection  # 逐文件收集对账（不跑测试）
   uv run --group test python tests/run_tests.py --lane shared --shuffle-files
   uv run --group test python tests/run_tests.py --lane isolated --jobs 4
@@ -9,10 +10,12 @@
 import argparse
 import concurrent.futures
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import random
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -36,6 +39,10 @@ ISOLATED_TIMEOUT_SECONDS = 600
 COLLECTION_TIMEOUT_SECONDS = 120
 DEFAULT_WORKERS = min(4, os.cpu_count() or 1)
 _AUTO_SEED = object()
+
+# 覆盖率：每个 pytest 调用各写各的数据文件（隔离道并发时不能共用一个 .coverage），跑完再合并。
+COV_PARTS_DIR = ROOT / ".coverage_parts"
+_COV_ENABLED = False
 
 _PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: set[subprocess.Popen] = set()
@@ -64,9 +71,12 @@ class RunResult:
         return (not self.timed_out) and self.returncode == 0
 
 
-def _child_env() -> dict[str, str]:
+def _child_env(cov_name: str | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
+    if _COV_ENABLED and cov_name:
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", cov_name).strip("_")
+        env["COVERAGE_FILE"] = str(COV_PARTS_DIR / f".coverage.{safe}")
     return env
 
 
@@ -125,15 +135,17 @@ def _terminate_all_active() -> None:
         _terminate_proc_tree(proc)
 
 
-def _run_pytest_subprocess(args: list[str], timeout_seconds: int) -> tuple[int, str, float, bool]:
+def _run_pytest_subprocess(args: list[str], timeout_seconds: int, cov_name: str | None = None) -> tuple[int, str, float, bool]:
     """执行一次 pytest 子进程并整块捕获合并输出；支持总超时与 Ctrl-C 进程树清理。"""
     if _CANCEL_EVENT.is_set():
         return 130, "已取消执行\n", 0.0, False
 
     cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
+    if _COV_ENABLED and cov_name:
+        cmd += ["--cov", "--cov-report="]
     popen_kwargs: dict = {
         "cwd": str(ROOT),
-        "env": _child_env(),
+        "env": _child_env(cov_name),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
@@ -197,7 +209,7 @@ def _parse_pytest_summary(output: str) -> tuple[int, int, int, int]:
 
 
 def _run_and_parse(name: str, lane: str, args: list[str], timeout_seconds: int) -> RunResult:
-    rc, output, elapsed, timed_out = _run_pytest_subprocess(args, timeout_seconds)
+    rc, output, elapsed, timed_out = _run_pytest_subprocess(args, timeout_seconds, cov_name=name)
     passed, failed, skipped, errors = _parse_pytest_summary(output)
     return RunResult(
         name=name,
@@ -358,6 +370,88 @@ def _print_skip_list(results: list[RunResult]) -> None:
         print(f"  [{count}] {reason}")
 
 
+def _print_coverage_report() -> None:
+    """合并各 pytest 调用的覆盖率数据并打印汇总（总计 / 按目录 / 未覆盖最多的文件与函数 / 从未被执行的文件），同时生成 htmlcov/。
+
+    口径固定为"语句覆盖"：即使以后在配置里打开 branch，这里的数字也不变（分支信息只出现在 htmlcov/ 里）。
+    """
+    parts = sorted(COV_PARTS_DIR.glob(".coverage.*"))
+    if not parts:
+        print("覆盖率：没有生成任何数据文件，已跳过。", file=sys.stderr)
+        return
+    env = _child_env()
+    env["COVERAGE_FILE"] = str(ROOT / ".coverage")
+
+    def cov(*cov_args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "coverage", *cov_args],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    (ROOT / ".coverage").unlink(missing_ok=True)
+    r = cov("combine", *[str(p) for p in parts])
+    if r.returncode != 0:
+        print(f"覆盖率：合并数据失败\n{r.stdout}{r.stderr}", file=sys.stderr)
+        return
+    json_path = COV_PARTS_DIR / "coverage.json"
+    r = cov("json", "-o", str(json_path), "-q")
+    if r.returncode != 0 or not json_path.exists():
+        print(f"覆盖率：生成 JSON 失败\n{r.stdout}{r.stderr}", file=sys.stderr)
+        return
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    cov("html", "-d", str(ROOT / "htmlcov"), "-q")
+
+    def miss_of(sm: dict) -> int:
+        m = sm["missing_lines"]
+        return len(m) if isinstance(m, list) else m
+
+    def pct_of(sm: dict) -> float:
+        return sm.get("percent_statements_covered", sm["percent_covered"])
+
+    files = {k.replace("\\", "/"): v["summary"] for k, v in data["files"].items()}
+    by_dir: dict[str, list[int]] = {}
+    for name, sm in files.items():
+        segs = name.split("/")
+        key = "/".join(segs[:2]) if len(segs) > 2 else segs[0] + "/(根)"
+        agg = by_dir.setdefault(key, [0, 0])
+        agg[0] += sm["num_statements"]
+        agg[1] += miss_of(sm)
+
+    def pct(total: int, miss: int) -> str:
+        return "100.0%" if total == 0 else f"{(total - miss) * 100 / total:5.1f}%"
+
+    total_stmts = sum(v[0] for v in by_dir.values())
+    total_miss = sum(v[1] for v in by_dir.values())
+    print(f"\n覆盖率汇总（语句覆盖；合并了 {len(parts)} 份数据文件）")
+    print(f"  总计: {total_stmts} 条语句，未覆盖 {total_miss} 条，覆盖率 {pct(total_stmts, total_miss).strip()}")
+    print(f"  {'目录':<28}{'语句':>7}{'未覆盖':>8}{'覆盖率':>9}")
+    for key, (total, miss) in sorted(by_dir.items()):
+        print(f"  {key:<28}{total:>7}{miss:>8}{pct(total, miss):>9}")
+
+    print("\n未覆盖语句最多的 15 个文件：")
+    for name, sm in sorted(files.items(), key=lambda kv: -miss_of(kv[1]))[:15]:
+        print(f"  {name:<46}{sm['num_statements']:>6} 条，未覆盖 {miss_of(sm):>5}，{pct_of(sm):5.1f}%")
+
+    funcs = []
+    for path, fd in data["files"].items():
+        for fname, fv in fd.get("functions", {}).items():
+            sm = fv["summary"]
+            if fname and sm["num_statements"] >= 8 and miss_of(sm) > 0:   # fname 为空串表示模块级代码
+                funcs.append((miss_of(sm), sm["num_statements"], path.replace("\\", "/"), fname))
+    funcs.sort(reverse=True)
+    print("\n未覆盖语句最多的 15 个函数（至少 8 条语句）：")
+    for miss, total, path, fname in funcs[:15]:
+        print(f"  {path}::{fname}  未覆盖 {miss}/{total}")
+
+    never = sorted(n for n, sm in files.items() if sm["num_statements"] > 0 and sm["covered_lines"] == 0)
+    if never:
+        print(f"\n从未被执行的文件（共 {len(never)} 个）：")
+        for name in never:
+            print(f"  {name}")
+    print("\nHTML 报告：htmlcov/index.html；数据文件：.coverage")
+    shutil.rmtree(COV_PARTS_DIR, ignore_errors=True)
+
+
 def run_suites(lane: str, workers: int, jobs: int, shuffle_seed: int | None) -> int:
     """按配置依次执行共享道与隔离道，并打印汇总表。"""
     smoke_files, plain_files = _discover_test_files()
@@ -395,6 +489,8 @@ def run_suites(lane: str, workers: int, jobs: int, shuffle_seed: int | None) -> 
     total_elapsed = time.monotonic() - wall_start
     _print_summary_table(results, total_elapsed)
     _print_skip_list(results)
+    if _COV_ENABLED:
+        _print_coverage_report()
 
     if not results:
         print("错误：未执行任何测试。", file=sys.stderr)
@@ -420,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=DEFAULT_WORKERS, help=f"隔离道与对账并发度（默认 {DEFAULT_WORKERS}）")
     parser.add_argument("--shuffle-files", nargs="?", const=_AUTO_SEED, default=None, metavar="SEED", help="打乱共享道文件顺序（可选指定整数 SEED）")
     parser.add_argument("--check-collection", action="store_true", help="仅做逐文件收集对账，不执行测试")
+    parser.add_argument("--cov", action="store_true", help="统计覆盖率：各 pytest 调用分别记录再合并，打印汇总并生成 htmlcov/")
 
     args = parser.parse_args(argv)
     if args.workers < 0:
@@ -430,6 +527,14 @@ def main(argv: list[str] | None = None) -> int:
         shuffle_seed = _parse_shuffle_seed(args.shuffle_files)
     except argparse.ArgumentTypeError as exc:
         parser.error(str(exc))
+
+    if args.cov and args.check_collection:
+        parser.error("--cov 不能与 --check-collection 同用")
+    if args.cov:
+        global _COV_ENABLED
+        _COV_ENABLED = True
+        shutil.rmtree(COV_PARTS_DIR, ignore_errors=True)
+        COV_PARTS_DIR.mkdir(parents=True)
 
     try:
         if args.check_collection:

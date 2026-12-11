@@ -32,3 +32,9 @@ scratch/
 .uv-cache/
 .uv_cache/
 .pytest_cache/
+
+# 覆盖率
+.coverage
+.coverage.*
+.coverage_parts/
+htmlcov/
