@@ -344,6 +344,10 @@ def run_checks() -> bool:
         return False
 
 
+def test_skills():
+    assert run_checks()
+
+
 if __name__ == "__main__":
     success = run_checks()
     if not success:
