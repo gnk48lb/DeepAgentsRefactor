@@ -73,7 +73,7 @@ uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py 
 
 ## 6. 大文件提醒
 
-`app/services/chat_service.py` 与 `app/infra/modal_sandbox.py` 都超过 1500 行，`app/infra/sandbox.py` 约 1000 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。
+`app/services/chat_service.py` 与 `app/infra/modal_sandbox.py` 都超过 1500 行，`app/infra/sandbox.py` 约 1000 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。`tests/smoke_chat_service.py` 单文件跑可以加 `-n 4`（场景互相独立，时间主要花在等待上）。
 
 做较大的结构调整（拆文件、挪函数）之前，先跑一次 `run_tests.py --cov`，看目标文件的覆盖率和"未覆盖最多的函数"：覆盖低的部分先补测试再动；动完用对应测试文件保持绿，收尾再跑一次 `--cov`，对应目录的覆盖率不应下降。
 
