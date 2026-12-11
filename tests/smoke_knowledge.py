@@ -67,6 +67,9 @@ def _write(path: str, text: str):
         f.write(text)
 
 
+_STATE = {}
+
+
 def test_a_build():
     _write(os.path.join(config.SOURCE_DIR, "recipe.md"),
            "# 红烧肉\n## 食材\n五花肉 冰糖 生抽 老抽 八角\n## 做法\n先焯水再炒糖色，小火慢炖一个小时。\n")
@@ -76,15 +79,16 @@ def test_a_build():
     n = _count(config.KNOWLEDGE_COLLECTION_NAME)
     assert n >= 2, f"入库片段数异常: {n}"
     assert os.path.exists(config.BM25_MODEL_PATH), "BM25 模型应保存到 config.BM25_MODEL_PATH"
-    return n
+    _STATE["n"] = n
 
 
-def test_b_incremental(n_before):
+def test_b_incremental():
     _write(os.path.join(config.PENDING_DIR, "extra.md"), "# 增量文档\n这是一篇通过 pending 目录增量入库的文章，讲述量子纠缠。\n")
     knowledge_base.process_incremental_knowledge()
-    assert _count(config.KNOWLEDGE_COLLECTION_NAME) > n_before, "增量文档未入库"
+    assert _count(config.KNOWLEDGE_COLLECTION_NAME) > _STATE["n"], "增量文档未入库"
     assert not os.listdir(config.PENDING_DIR), "pending 目录应已清空"
     assert os.path.exists(os.path.join(config.SOURCE_DIR, "extra.md")), "增量文件应归档到 source"
+    _STATE["n"] = _count(config.KNOWLEDGE_COLLECTION_NAME)
 
 
 def test_c_hybrid_search():
@@ -108,9 +112,9 @@ def test_d_memory():
     assert got == ["用户家住在台北市信义区市府路1号"], f"阈值过滤后应只命中相同文本,实际: {got}"
 
 
-def test_e_idempotent(n_now):
+def test_e_idempotent():
     knowledge_base.init_knowledge_base()
-    assert _count(config.KNOWLEDGE_COLLECTION_NAME) == n_now, "重复初始化不应重复入库"
+    assert _count(config.KNOWLEDGE_COLLECTION_NAME) == _STATE["n"], "重复初始化不应重复入库"
 
 
 def test_f_reranker_threshold_and_fallback():
@@ -161,18 +165,36 @@ def test_f_reranker_threshold_and_fallback():
             models._cache.pop("reranker", None)
 
 
+def _cleanup():
+    """关闭 Milvus 客户端并释放本地 Lite 服务端句柄后再删临时目录，供旧入口与 pytest 共用。"""
+    try:
+        from app.infra import milvus_client
+        milvus_client.close_client()
+    except Exception:
+        pass
+    try:
+        from milvus_lite.server_manager import server_manager_instance
+        server_manager_instance.release_server(config.MILVUS_DB_PATH)
+    except Exception:
+        pass
+    shutil.rmtree(_TMP, ignore_errors=True)
+
+
+def teardown_module(module=None):
+    _cleanup()
+
+
 def main():
     print("=" * 70)
     print("开始运行知识库 / 长期记忆数据层离线冒烟测试...")
     print("=" * 70)
     passed = failed = 0
-    state = {}
     steps = [
-        ("A 建库 + BM25 保存 + 入库", lambda: state.update(n=test_a_build())),
-        ("B pending 增量入库并归档", lambda: (test_b_incremental(state["n"]), state.update(n=_count(config.KNOWLEDGE_COLLECTION_NAME)))),
+        ("A 建库 + BM25 保存 + 入库", test_a_build),
+        ("B pending 增量入库并归档", test_b_incremental),
         ("C 混合检索与 source_path 相对路径", test_c_hybrid_search),
         ("D 长期记忆 写入/去重/阈值检索", test_d_memory),
-        ("E 重复初始化幂等", lambda: test_e_idempotent(state["n"])),
+        ("E 重复初始化幂等", test_e_idempotent),
         ("F reranker 阈值过滤与不可用降级", test_f_reranker_threshold_and_fallback),
     ]
     try:
@@ -186,13 +208,7 @@ def main():
                 traceback.print_exc()
                 failed += 1
     finally:
-        try:
-            from app.infra import milvus_client
-            if milvus_client.client is not None:
-                milvus_client.client.close()
-        except Exception:
-            pass
-        shutil.rmtree(_TMP, ignore_errors=True)
+        _cleanup()
     print("=" * 70)
     print(f"测试结果汇总: PASS: {passed}/{len(steps)}, FAIL: {failed}/{len(steps)}")
     print("=" * 70)
