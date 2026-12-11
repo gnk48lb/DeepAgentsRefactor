@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-# 与 smoke_orchestrator.py / run_smoke.py 一致：本机 .env 里可能有真实 DEPLOY_MODE / SCHEDULER_ENABLED /
+# 与 smoke_orchestrator.py 一致：本机 .env 里可能有真实 DEPLOY_MODE / SCHEDULER_ENABLED /
 # MODAL_* / 模型配置，而 load_dotenv 不覆盖已有环境变量。必须在任何测试模块 import app.config 之前钉死，
 # 避免共享道中靠前的测试先导入 app.config 导致后续 smoke_orchestrator 等被污染。
 for _k in (

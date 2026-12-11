@@ -618,7 +618,6 @@ DeepAgentsRefactor/
 │   ├── live_modal.py         # Modal 真机验收与实测（只由用户运行，需要真实令牌，会产生少量费用；不带 --live 什么都不做）
 │   ├── live_qq_push.py       # QQ 主动消息真机探针（只由用户运行，会给目标用户发测试消息；不带 --live 什么都不做；结果见 2.12）
 │   ├── conftest.py           # pytest 全局离线环境钉死、隔离道过滤与旧冒烟测试兼容钩子
-│   ├── run_smoke.py          # 一键运行全部离线冒烟测试
 │   ├── run_tests.py          # pytest 统一调度入口（先并发 shared 再多进程 isolated，含收集对账）
 │   ├── _lanes.py             # pytest 共享道/隔离道分道清单与 30 个套件预期用例数
 │   ├── _support.py           # 测试公用辅助（owner_context() / member_context()）
@@ -875,22 +874,22 @@ uv run python tests/live_modal.py --live
 
 本项目包含完整的离线冒烟测试套件，在无 API Key、无 Docker、无网络连接的离线环境下即可完整验证：
 ```bash
-# 一键运行全部离线冒烟测试
-uv run python tests/run_smoke.py
+# 一键运行全部离线测试（共享道 + 隔离道）
+uv run --group test python tests/run_tests.py
 ```
 
-### pytest 入口（迁移进行中）
+### 运行方式
 
-在保留原有 `tests/run_smoke.py` 作为稳定基线的同时，项目已接入 `pytest` 测试基建。测试依赖声明在 `pyproject.toml` 的 `[dependency-groups] test` 中：**生产同步 `uv sync --locked` 不会安装 `pytest`**，运行 pytest 前需显式包含测试组（例如 `uv sync --locked --group test` 或 `uv run --group test ...`）。
+项目基于 `pytest` 组织并执行离线测试。测试依赖声明在 `pyproject.toml` 的 `[dependency-groups] test` 中：**生产环境同步 `uv sync --locked` 不会安装 `pytest`**，开发与 CI 同步及运行测试均需显式包含 `--group test`（如 `uv sync --locked --group test` 或 `uv run --group test ...`）。
 
 ```bash
 # 同步包含测试依赖的环境
 uv sync --locked --group test
 
-# 收集对账（校验 30 个离线冒烟套件 505 个用例无遗漏）
+# 收集对账（校验 30 个离线套件 505 个用例与新增 test_*.py 无遗漏）
 uv run --group test python tests/run_tests.py --check-collection
 
-# 全量运行（先多 worker 并发共享道 19 个文件，再逐个独立进程运行隔离道 11 个文件）
+# 全量运行（先多 worker 并发共享道，再逐个独立进程运行隔离道）
 uv run --group test python tests/run_tests.py
 
 # 跑共享道中的单个测试或关键字过滤
@@ -900,8 +899,9 @@ uv run --group test python -m pytest tests/smoke_scheduler.py -k a1
 uv run --group test python -m pytest tests/smoke_knowledge.py
 ```
 
+- **双车道机制**：测试分为共享道与隔离道，清单维护在 `tests/_lanes.py`。默认直接执行 `pytest` 只收集并运行共享道；隔离道文件会在导入阶段替换全局模块或改写配置，需各自单独起进程，全量请统一使用 `tests/run_tests.py`。
+- **离线环境隔离**：`tests/conftest.py` 会在导入任何 `app.*` 之前钉死离线默认环境变量（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、占位 key 等），本机 `.env` 不会影响测试结果。
 - **Windows 编码提示**：Windows PowerShell 下直接调用 `pytest` 建议先设置 `$env:PYTHONUTF8 = "1"`，避免控制台默认代码页（如 GBK）引发中文符号编码异常；`tests/run_tests.py` 内部已自动为子进程注入 `PYTHONUTF8=1`。
-- **当前状态**：`tests/run_smoke.py` 仍是主门禁，CI 中的 `pytest` 任务目前以影子运行（`continue-on-error: true`）并行验证。
 
 测试包含以下 30 个离线测试套件（Modal 相关的全部靠 `tests/_fake_modal.py` 的 FakeModal 离线运行：不联网、不读 `.env`、不调用真实 Modal；用户机器上 `.env` 里即使有真实令牌，结果也一致，因为测试自己控制 `config.MODAL_*`）：
 1. `tests/smoke_architecture.py`：分层单向依赖、语法禁令、空 `__init__`、提示词单例、专家规格、轻量隔离导入、无 Key 安全导入与 MCP 路径校验（8 个场景）。
