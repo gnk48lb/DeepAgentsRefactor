@@ -276,10 +276,20 @@ def test_a1_time():
 
 def test_a2_config_and_import_hygiene():
     """配置块的夹紧 / 回退，以及 import 时不建库、不读时区库（都在子进程里测，环境变量可控）。"""
+    sched_env = (
+        "DEFAULT_TIMEZONE", "SCHEDULER_ENABLED", "SCHEDULES_DB_PATH",
+        "SCHEDULER_MAX_JOBS_OWNER", "SCHEDULER_MAX_JOBS_MEMBER",
+        "SCHEDULER_MIN_INTERVAL_MINUTES", "SCHEDULER_MISFIRE_GRACE_SECONDS",
+        "SCHEDULER_LOCK_WAIT_SECONDS", "SCHEDULER_MAX_CONCURRENT_RUNS",
+        "SCHEDULER_PUSH_MAX_CHARS", "SCHEDULER_PUSH_MIN_INTERVAL_SECONDS",
+        "SCHEDULER_MAX_CONSECUTIVE_FAILURES", "SCHEDULER_RETRY_MAX",
+        "SCHEDULER_RETRY_DELAY_SECONDS",
+    )
+
     def probe(env_extra: dict, code: str) -> str:
         env = dict(os.environ)
-        for k in [k for k in env if k.startswith("SCHEDULER_") or k in ("DEFAULT_TIMEZONE", "SCHEDULES_DB_PATH")]:
-            env.pop(k)
+        for k in sched_env:
+            env[k] = ""  # 置空而非 pop：load_dotenv 不覆盖已存在变量，防止本机 .env 回填
         env.update(env_extra)
         res = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r)\n%s" % (str(ROOT), code)],
                              env=env, cwd=str(ROOT), capture_output=True, text=True)
