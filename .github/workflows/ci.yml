@@ -12,3 +12,16 @@ jobs:
       - run: uv sync --locked
       - run: uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py mcp_servers
       - run: uv run python tests/run_smoke.py
+
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked --group test
+      - run: uv run --group test python tests/run_tests.py --check-collection
+      - run: uv run --group test python tests/run_tests.py
