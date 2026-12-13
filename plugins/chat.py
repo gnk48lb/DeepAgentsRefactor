@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import functools
 import io
 import time
 import traceback
@@ -76,6 +77,13 @@ _PUSH_CODE_KINDS = {
 #   AuditException（2xx 且带 audit_id，消息进入审核）、HTTP 201 / 202（适配器统一抛成 ActionFailed）：都按“平台已受理”处理；
 #   RateLimitException（429）/ UnauthorizedException（401，适配器已刷新过一次令牌）/ NetworkError / ApiNotAvailable：transient。
 _PUSH_LOG_MESSAGE_CHARS = 100
+
+
+async def _progress_push(openid: str, text: str) -> None:
+    """阶段性进度（cloud）：经 _qq_push 主动发一条纯文本，best-effort。
+    失败（用户关了“允许主动发送消息”、网络抖动……）由 ProgressChannel 吞掉并熔断本轮，最坏退化为没有进度，绝不影响最终回复；
+    不占被动回复的 msg_seq / QQ_PASSIVE_REPLY_LIMIT，所以不会挤掉文件交付名额。"""
+    await _qq_push(openid, text)
 
 
 async def _qq_push(openid: str, text: str) -> None:
@@ -388,7 +396,15 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: Optional[QQBot
     kwargs = {"files": incoming_files} if incoming_files else {}
 
     try:
-        reply = await chat_service.process_message(text=raw_text, image_url=image_url, identity=identity, **kwargs)
+        progress_token = None
+        if config.progress_active():
+            # 只在这一次 process_message 期间绑定（contextvars）；process_message 的签名不能改
+            progress_token = chat_service.bind_progress_sink(functools.partial(_progress_push, identity.raw_id))
+        try:
+            reply = await chat_service.process_message(text=raw_text, image_url=image_url, identity=identity, **kwargs)
+        finally:
+            if progress_token is not None:
+                chat_service.reset_progress_sink(progress_token)
         if reply is None:
             return
 

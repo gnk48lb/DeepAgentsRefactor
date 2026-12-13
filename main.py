@@ -99,6 +99,11 @@ def _start_stdin_reader(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue) -
     return thread
 
 
+async def _cli_progress(text: str) -> None:
+    """cloud 下的进度推送：CLI 直接打印，用来在本地观察真实模型会不会写进度句、节奏如何。"""
+    print(f"\n⏳ [进度] {text}")
+
+
 async def _cli_push(openid: str, text: str) -> None:
     """CLI 调度器的“推送”：直接打印到控制台（只处理目标为 cli 的任务，不会碰任何 QQ 用户的任务）。"""
     print("\n⏰ [定时推送]")
@@ -196,8 +201,11 @@ async def main():
     print("=" * 60)
 
     turn: Optional[asyncio.Task] = None
+    progress_token = None
     try:
         await chat_service.init_service()
+        if config.progress_active():
+            progress_token = chat_service.bind_progress_sink(_cli_progress)   # 之后创建的 process_message 任务都会继承它
         if args.run_scheduler:
             if not config.SCHEDULER_ENABLED:
                 print("⚠️ 定时任务开关（SCHEDULER_ENABLED）没有打开，--run-scheduler 已忽略。")
@@ -286,6 +294,8 @@ async def main():
             except Exception as e:
                 print(f"❌ 运行出错: {e}")
     finally:
+        if progress_token is not None:
+            chat_service.reset_progress_sink(progress_token)
         await scheduler_service.stop()                      # 没启动过就是空操作；先停调度器再关服务
         await chat_service.shutdown_service()
         if turn is not None and not turn.done():

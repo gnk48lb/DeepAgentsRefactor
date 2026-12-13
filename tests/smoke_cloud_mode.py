@@ -45,6 +45,7 @@ for _k in ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN",
 os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["DEPLOY_MODE"] = "desktop"
+os.environ["PROGRESS_ENABLED"] = "false"   # 本文件的基线是“没有进度汇报”；开启后的装配由 test_c10 里 monkeypatch 单独断言
 for _role in ("WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM", "INGESTION_VLM", "BROWSER_VLM", "DESKTOP_VLM"):
     os.environ[f"{_role}_PROVIDER"] = "magpie"
     os.environ.pop(f"{_role}_MODEL", None)
@@ -712,6 +713,30 @@ def test_c10_steering_middleware():
     from langchain.agents.middleware import AgentMiddleware
     assert steering.SteeringMiddleware.abefore_model is not AgentMiddleware.abefore_model
     assert steering.SteeringMiddleware.before_model is AgentMiddleware.before_model
+
+    # ⑥ 阶段性进度汇报：本文件的基线是 PROGRESS_ENABLED=false（文件头与 conftest 钉死），这里显式打开再断言装配与提示词
+    from app.agents import prompts as P
+    from app.runtime import progress
+    assert config.PROGRESS_ENABLED is False, "本文件的基线是没有进度汇报：文件头 / conftest 应该已经钉成 false"
+    with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet):
+        _built, graphs, _builds, calls = _run_cloud_build()
+    assert calls == [] and kinds(graphs[0]) == [ToolCallLimitMiddleware, vision, steering.SteeringMiddleware, progress.ProgressMiddleware], kinds(graphs[0])
+    assert graphs[0]["system_prompt"] == P.with_progress_section(P.CLOUD_MAIN_AGENT_PROMPT)
+    assert graphs[0]["system_prompt"] is not P.CLOUD_MAIN_AGENT_PROMPT and "【进度说明】" in graphs[0]["system_prompt"]
+    with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet), _code_enabled():          # 带 Modal 的变体
+        _built, graphs, _builds, calls = _run_cloud_build()
+    assert kinds(graphs[0])[-1] is progress.ProgressMiddleware and "【进度说明】" in graphs[0]["system_prompt"]
+    with _patched(config, PROGRESS_ENABLED=True, STEERING_ENABLED=False), contextlib.redirect_stdout(quiet):   # 与 steering 开关互相独立
+        _built, graphs, _builds, calls = _run_cloud_build()
+    assert kinds(graphs[0]) == [ToolCallLimitMiddleware, vision, progress.ProgressMiddleware], kinds(graphs[0])
+    with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet), _scheduler_enabled():     # scheduled 图不挂、提示词不动；带定时任务的主图照常拼
+        _built, graphs, _builds, calls = _run_cloud_build()
+    member_g, sched_g = graphs
+    assert member_g["system_prompt"] == P.with_progress_section(P.CLOUD_MAIN_AGENT_PROMPT_SCHED)
+    assert kinds(sched_g) == [ToolCallLimitMiddleware] and sched_g["system_prompt"] is P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT
+    with _patched(config, PROGRESS_ENABLED=True):                                                                # desktop 的图不挂、提示词不动
+        _agent, _experts, cap = _build_desktop_member_graph()
+    assert kinds(cap) == [ToolCallLimitMiddleware, vision] and "【进度说明】" not in cap["system_prompt"], kinds(cap)
 
 
 def _build_desktop_member_graph():

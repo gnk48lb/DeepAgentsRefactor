@@ -47,7 +47,7 @@ from app import config
 from app.agents import orchestrator
 from app.memory import injector, extractor
 from app.services import startup, session_log, file_staging, scheduler_service, task_commands, image_intake
-from app.runtime import outbox, hitl, cli_logger, steering, image_stash
+from app.runtime import outbox, hitl, cli_logger, steering, image_stash, progress
 from app.infra import models, session_store, checkpointer, modal_sandbox, schedule_store
 from app.utils.text import extract_text
 from app.utils.files import IncomingFile, format_file_size
@@ -126,6 +126,17 @@ def _role_of(user_id: str) -> str:
 def _steering_active() -> bool:
     """运行中插话是否生效：只在 cloud 形态且开关打开时。两个条件每次调用都现读，不缓存。"""
     return bool(config.STEERING_ENABLED and config.is_cloud_mode())
+
+
+def bind_progress_sink(sink):
+    """接入层（QQ 插件 / CLI）在调用 process_message 前绑定“进度推送函数” async (text) -> None，返回的 token 交给 reset_progress_sink。
+    process_message 的签名被测试钉死，所以走 contextvars（与 steering / outbox 同一范式）；没绑定就没有进度。
+    只有 config.progress_active()（cloud 且开关为真）时 wake 才会真的用它（见 app/runtime/progress.py）。"""
+    return progress.bind_sink(sink)
+
+
+def reset_progress_sink(token) -> None:
+    progress.reset_sink(token)
 
 
 def _agent_for(user_id: str):
@@ -1401,6 +1412,8 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
     sem = None if is_owner else _member_semaphore()
     reply: Optional[ChatReply] = None
     steer = steer_token = None
+    progress_ch = progress_token = None
+    turn_ok = False
     try:
         if _steering_active():
             # 运行中插话：中间件与发前复查靠它拉取这一轮运行期间到达的补充；游标由它精确推进（见最外层 finally）
@@ -1410,6 +1423,14 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
             h = _current_turns.get(user_id)
             if h is not None and h.session_id == session_id:
                 h.steer = steer
+        if config.progress_active():
+            # 阶段性进度汇报：与 steering 一样每轮现读开关。没有绑定 sink（CLI 没开 / 测试）时 begin 返回 (None, None)。
+            # 进度永远不能影响这一轮：begin 出任何错都当没有进度
+            try:
+                progress_ch, progress_token = progress.begin(session_id)
+            except Exception as e:
+                print(f"⚠️ [progress] 初始化失败（非致命，本轮不发进度）: {type(e).__name__}")
+                progress_ch = progress_token = None
         failed_at = 0
         try:
             if sem is not None:
@@ -1449,6 +1470,7 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
             except Exception as log_err:
                 print(f"⚠️ [会话日志写入失败]: {log_err}")
             raise
+        turn_ok = True                              # 内层 except 一定 re-raise：只有成功路径会走到这里
     finally:
         try:
             if steer is not None:
@@ -1458,12 +1480,23 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
                 store.mark_processed(session_id)
         except Exception as e:
             print(f"⚠️ [推进会话游标失败]: {e}")
-        if steer is not None:
-            h = _current_turns.get(user_id)
-            if h is not None and h.steer is steer:
-                h.steer = None
-            steering.end(steer_token)
-        reset_request_context(token)
+        try:
+            if progress_ch is not None:
+                # 先收尾进度，wake 返回前它已全部收敛：撤销没发的；正常结束时等在途那条先到（最多 3 秒），保证它不会晚于紧接着发出的最终回复；
+                # /stop、超时、异常（turn_ok 为假）立即取消不等待。aclose 自己被取消时也不能跳过下面的清理，所以外面再套一层 try/finally
+                try:
+                    await progress_ch.aclose(cancel=not turn_ok)
+                except Exception as e:
+                    print(f"⚠️ [progress] 收尾失败（非致命）: {type(e).__name__}")
+                finally:
+                    progress.end(progress_token)
+        finally:
+            if steer is not None:
+                h = _current_turns.get(user_id)
+                if h is not None and h.steer is steer:
+                    h.steer = None
+                steering.end(steer_token)
+            reset_request_context(token)
     return reply
 
 
@@ -1631,6 +1664,19 @@ async def _run_approval(session_id: str, user_id: str, ev: Any, agent: Any, cfg:
     return await _finalize_round(session_id, user_id, agent, cfg, turn_start, memory_text)
 
 
+def _final_text_of(state_msgs) -> str:
+    """本轮的最终回复文字：从后往前找最后一条**不带 tool_calls** 的 AIMessage 的文字。
+    带 tool_calls 的 AIMessage 的文字可能是已经单独发给用户的阶段性进度（见 app/runtime/progress.py），绝不能当最终回复；
+    找不到返回空串（调用方有兜底文案）。不在 HumanMessage 处停：旧行为一直是扫整个列表，smoke_chat_service 的脚本化假模型
+    （每轮返回同一条 id 相同的 AIMessage，被 add_messages 原位更新）依赖这一点。"""
+    for m in reversed(state_msgs):
+        if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None):
+            t = extract_text(getattr(m, "content", "")).strip()
+            if t:
+                return t
+    return ""
+
+
 async def _finalize_round(
     session_id: str,
     user_id: str,
@@ -1663,13 +1709,7 @@ async def _finalize_round(
             awaiting_approval=True,
         )
 
-    final_text = ""
-    for m in reversed(state_msgs):
-        if isinstance(m, AIMessage):
-            t = extract_text(getattr(m, "content", "")).strip()
-            if t:
-                final_text = t
-                break
+    final_text = _final_text_of(state_msgs)
 
     # cloud 的文件交付：本轮 CodeAgent 交付的成品文件（没有文件时 round_files 是 []，下面的行为与以前逐字相同）
     round_files = outbox.current_files()

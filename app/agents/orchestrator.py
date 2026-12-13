@@ -33,7 +33,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app import config
 from app.infra import models, mcp_service, modal_sandbox
-from app.runtime import image_stash, steering
+from app.runtime import image_stash, progress, steering
 from app.tools import amap, knowledge_tools, markitdown_tool, schedule_tools, session_tools
 from app.agents.prompts import (
     CLOUD_MAIN_AGENT_PROMPT,
@@ -50,6 +50,7 @@ from app.agents.prompts import (
     MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED,
     MEMBER_MAIN_AGENT_PROMPT_SCHED,
     SCHEDULED_MAIN_AGENT_PROMPT,
+    with_progress_section,
 )
 from app.agents.skills import (
     SKILLS_MEMBER_DIR,
@@ -359,6 +360,8 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
             system_prompt = code_sched if code is not None else CLOUD_MAIN_AGENT_PROMPT_SCHED
         else:
             system_prompt = MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED if code is not None else MEMBER_MAIN_AGENT_PROMPT_SCHED
+    if cloud and config.PROGRESS_ENABLED:       # 阶段性进度汇报（开关在调用时现读）：开关关闭时传给 create_deep_agent 的仍是上面选出的原常量对象本身
+        system_prompt = with_progress_section(system_prompt)
     _assert_member_graph_safe(supervisor_tools, subagents, vetted_code=code)
     if cloud:
         _assert_cloud_graph_safe(supervisor_tools, subagents, vetted_code=code)
@@ -369,6 +372,8 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
     ]
     if cloud and config.STEERING_ENABLED:       # 运行中插话：只挂在 cloud 的主图上，追加在末尾（ToolCallLimitMiddleware 仍是第一项）
         middleware.append(steering.build_steering_middleware())
+    if cloud and config.PROGRESS_ENABLED:       # 进度汇报：同样只挂 cloud 主图、追加在末尾；只用 awrap_model_call，不给图增加节点 / 递归步数
+        middleware.append(progress.build_progress_middleware())
 
     agent = create_deep_agent(
         model=models.orchestrator_llm,
