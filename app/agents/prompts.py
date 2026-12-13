@@ -310,6 +310,30 @@ CLOUD_SCHEDULED_MAIN_AGENT_PROMPT = SCHEDULED_MAIN_AGENT_PROMPT.replace(
 )
 
 
+# ── 阶段性进度说明（仅 cloud 且 config.PROGRESS_ENABLED 时由 orchestrator 在构图时拼进主管提示词，见 with_progress_section）──
+# 上面所有常量一个字节都不动：这一节是运行时的纯插入，开关关闭时传给 create_deep_agent 的仍是原常量对象本身。
+# 它是【过程不可见】的唯一例外，插在那一节之后。同一段文字会被拼进带 / 不带 CodeAgent 的所有 cloud 变体，
+# 所以不得出现 FileAgent / DesktopAgent / BrowserAgent / workspace / 宿主机 / Docker / CodeAgent / 沙箱 / SQLAgent，
+# 也不裸写带后缀的完整文件名（QQ 会把它当域名拒收）。
+_PROGRESS_ANCHOR = "只有当你不再调用 task、准备给出最终结论时，你输出的内容才是用户会看到的内容。\n\n"
+assert _MEMBER_PROMPT_TEMPLATE.count(_PROGRESS_ANCHOR) == 1, "主管提示词模板里找不到【过程不可见】的结尾那句，进度说明无法插在它后面"
+_PROGRESS_SECTION = """【进度说明】
+这是【过程不可见】的唯一例外：当你要用 task 委派一件预计要多步或较久才能完成的事时，在同一条回复里、发出 task 调用之前，先写一句不超过 30 字的白话，告诉用户你接下来要做什么，例如“我先查一下资料，稍等。”这句话会作为进度提示单独发给用户。
+- 简单、很快能完成的事（单次查询、查时间、回顾记录、直接回答）不要写这句话，直接调用工具或直接回答。
+- 只写这一句：不写推理和计划清单，不提专家或工具的名字，不带链接、路径、带后缀的文件名，不用 Markdown。
+- 写了这句话就必须在同一条回复里发出 task 调用，不能只说不做；它不是回答，最终回答仍须完整、自包含，不要引用这句话。
+- 整轮最多再补一句，只在换到全新阶段时写；同一件事不要重复说。
+
+"""
+
+
+def with_progress_section(prompt: str) -> str:
+    """在【过程不可见】那一节之后插入【进度说明】（纯插入，前面和后面的文字一字不变）。prompt 必须恰含一处锚点（cloud 的 6 个交互变体都满足）。"""
+    assert prompt.count(_PROGRESS_ANCHOR) == 1, "这份提示词里没有（或有多处）【过程不可见】的结尾锚点，不能拼进度说明"
+    assert _PROGRESS_SECTION not in prompt, "进度说明已经拼过一次了"
+    return prompt.replace(_PROGRESS_ANCHOR, _PROGRESS_ANCHOR + _PROGRESS_SECTION, 1)
+
+
 WORKER_BASE_PROMPT = (
     "你是一个底层领域专家。你的汇报对象是主管（Orchestrator）。你的任务是严格执行主管交代的明确指令。\n"
     "【执行规范 - 强制】：**严禁在调用工具前输出任何\"计划\"、\"思考过程\"或\"闲聊\"文字！** 如果你需要使用工具，请直接输出 tool_calls。只有当工具执行完毕且你拿到了最终结果后，你才进行数据总结和汇报。\n"
