@@ -340,6 +340,7 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 | 失败 / 超时的回合 | 只有 member 会中断自己会话的云端命令 | 所有人都会中断 |
 | 运行中插话（2.14） | 不生效：处理中再发一条仍回忙提示 | 生效（`STEERING_ENABLED` 默认打开）：普通消息并入在途的一轮，最终只回一条 |
 | 文件成果交付（2.16） | 不生效 | 生效（`CLOUD_FILE_DELIVERY_ENABLED` 默认打开，需要云端 CodeAgent）：CodeAgent 把成品文件经 QQ 私聊发给用户；主管与 CodeAgent 的提示词、两个交付技能随之换成交付版 |
+| 阶段性进度汇报（2.17） | 不生效 | 生效（`PROGRESS_ENABLED` 默认打开）：主管委派较慢的任务时，经 QQ 主动消息先发一句简短进度；快任务静默，进度发不出去只会少一句话 |
 | `/whoami` 的 CodeAgent 后端 | owner：本机 Docker；member：云端沙箱（Modal）或未启用 | 所有人：云端沙箱（Modal）或未启用；多一行“部署形态：cloud” |
 | MCP 与浏览器 | 启动时初始化 `desktop`、`markitdown` 两个 MCP；owner 的 BrowserAgent 用本机浏览器 | 不初始化任何 MCP，不启动浏览器 |
 | 启动日志 | “owner 图专家”与“member 图专家”两行；“member 云端 CodeAgent：…” | “部署形态: cloud”一行，加一行“cloud 主图专家（owner 与 member 共用）”；“云端 CodeAgent（owner 与 member 共用）：…” |
@@ -368,9 +369,9 @@ cloud 面向一台 Linux 云主机（7×24 小时运行）：这台机器不开�
 **范围**：仅当 `config.STEERING_ENABLED` 且 `config.is_cloud_mode()` 时生效，两者都在每次调用时现读，不缓存。desktop 的行为、构建物与既有测试不变。不改 `sessions.db` schema，不新增事件类型（沿用 `events` 表与 `mark_processed(up_to_seq=…)`）。定时任务（`run_scheduled_turn`）不碰：定时任务占锁时仍回“正在执行你的定时任务……”；斜杠命令（除 `/stop`）忙时仍回原忙提示，忙时 `/reset` 的原流程保留。
 
 **三个机制**
-1. **步骤边界并入**：cloud 主图的 middleware 末尾多一个 `SteeringMiddleware`（`app/runtime/steering.py`，L1；`ToolCallLimitMiddleware` 仍是第一项），只实现异步的 `abefore_model`。并入的消息一律是 `HumanMessage(name="user")`，外面包一层 `<user_followup>`，说明“这是用户在你处理上一条消息的过程中又发来的补充，此前还没有任何回复发给用户……最终只给出一条完整的回复”；绝不用 `SystemMessage`（历史里出现 `SystemMessage` 会让 Gemini 的前缀缓存失效）。会话存储与“文件清单注入”由 `chat_service` 在 `wake` 开始时通过 `steering.begin(...)` 注入（runtime 与 infra 同层，不能互相 import）。
+1. **步骤边界并入**：cloud 主图的 middleware 末尾多一个 `SteeringMiddleware`（`app/runtime/steering.py`，L1；`ToolCallLimitMiddleware` 仍是第一项），只实现异步的 `abefore_model`。并入的消息一律是 `HumanMessage(name="user")`，外面包一层 `<user_followup>`，说明“这是用户在你处理上一条消息的过程中又发来的补充，此前还没有发出最终回复（至多发过简短的进度提示）……最终只给出一条完整的回复”；绝不用 `SystemMessage`（历史里出现 `SystemMessage` 会让 Gemini 的前缀缓存失效）。会话存储与“文件清单注入”由 `chat_service` 在 `wake` 开始时通过 `steering.begin(...)` 注入（runtime 与 infra 同层，不能互相 import）。
 2. **发前复查**：`agent.ainvoke` 返回后、生成最终回复前再查一次（覆盖纯聊天，以及补充恰好到在“正在写最终回复”的那次模型调用期间）。有补充就用 `RemoveMessage` 撤掉没发出去的草稿，带补充在同一 thread 上补跑，最多 `STEERING_MAX_FOLLOWUPS` 次。补跑与首跑共用 `AGENT_TURN_TIMEOUT_SECONDS`：剩余不足 10 秒就不补跑，没吃到的补充留给它自己接管。
-3. **等锁静默退出**：补充的 handler 把消息写进事件日志后站在用户锁外等（不占 member 并发信号量）。拿到锁后：`processed_seq` 已经 ≥ 自己的 seq，说明被前一轮并入（或被 `/stop`、`/reset`、`/block` 丢弃），返回 `None`（`plugins/chat.py` 对 `None` 直接 return，不多发一条）；否则自己接管，开新一轮并用自己的被动回复。**全程不用 QQ 主动推送。**
+3. **等锁静默退出**：补充的 handler 把消息写进事件日志后站在用户锁外等（不占 member 并发信号量）。拿到锁后：`processed_seq` 已经 ≥ 自己的 seq，说明被前一轮并入（或被 `/stop`、`/reset`、`/block` 丢弃），返回 `None`（`plugins/chat.py` 对 `None` 直接 return，不多发一条）；否则自己接管，开新一轮并用自己的被动回复。**并入补充这件事本身不用 QQ 主动推送**（cloud 下开着进度汇报时，进度另走主动推送，见 2.17）。
 
 **游标与不丢消息**：steering 开启时，`wake` 只把游标推进到“已送入模型的最大 seq”（`mark_processed(up_to_seq=…)`），而不是推进到最大 seq，否则会把到得太晚、还没并入的补充一并标成已处理而吞掉；拉取补充时先做完所有 `await` 再推进游标，所以补充在被取消 / 超时时仍是未消费状态。A 失败 / 超时 / 被取消时，没被并入的补充留在待处理状态，由它拿锁后接管；已并入的补充不会被重跑。连发 B、C、D：A 全吃掉 → 三条拿锁后依次静默退出；A 撞补跑上限只吃到 B → C 拿锁接管，C 的第一次模型调用前把 D 一并并入，D 拿锁后静默退出。
 
@@ -484,6 +485,51 @@ Modal 的默认值随镜像 v2 一起调整：CPU `(0.25, 4.0)`、内存 `(512, 
 
 已知限制见第 9 节。对应的离线测试是 `tests/smoke_file_delivery.py`（采集 → 发件箱 → 发送）、`tests/smoke_delivery_tools.py`（预置脚本，含 H1：技能与脚本参数一致）、`tests/smoke_cloud_mode.py` 的 C5 / C6 / C11（提示词与选择）、`tests/smoke_cloud_service.py`（文件清单块）与 `tests/smoke_skills.py`（四个技能），见第 8 节。
 
+### 2.17 阶段性进度汇报（cloud）
+**能力**：`DEPLOY_MODE=cloud` 且 `PROGRESS_ENABLED` 为真（`config.progress_active()`，调用时现读，不缓存）时，主管把较慢的任务委派给专家后，会先经 QQ 私聊向用户发一两句简短进度（“我先查一下资料，稍等。”），消除长时间没有反馈的卡死感；简单、很快的任务保持静默，不刷流水账。只在普通对话轮（`wake` 内）生效：斜杠命令、定时任务（`run_scheduled_turn`）、desktop 一律静默。desktop 与关闭开关时，主图中间件、提示词与行为和引入这个功能之前逐字相同。
+
+**触发**：主管的一条回复里至少有一个 `task` 调用。只调 `get_current_time`、会话回溯、`read_file`、`write_todos`、定时任务工具时不触发。
+
+**文案三级**（`app/runtime/progress.py`，L1）
+1. **模型自己写的话**（`source=model`）：主管提示词的【进度说明】一节要求它在同一条回复里、发出 `task` 调用之前写一句不超过 30 字的白话；中间件取出这句话，经 `sanitize` 合格就用它。
+2. **模板兜底**（`source=fallback`）：没写或不合格，且 `PROGRESS_FALLBACK_ENABLED` 为真时，按 `subagent_type` 取模板：KnowledgeAgent「我先查一下资料，稍等。」、MapAgent「我先查一下地图和天气相关的信息，稍等。」、MediaAgent「我先检索一下资料库，稍等。」、CodeAgent「我在云端处理一下数据，可能要一会儿。」；同一条回复里有两个及以上不同专家是「我分几路同时查一下，稍等。」，其他是「我先处理一下，稍等。」
+3. **都没有**：不发，并撤销待发槽里的旧文案（旧文案描述的是上一次委派，不能冒充这一次）。
+
+`sanitize` 是纯函数，拒绝而不修补：含代码围栏、URL、像文件名或域名的词、沙箱路径、内部专家名（`KnowledgeAgent` 等、`subagent`、“task 工具”）的一律不合格，少于 4 字或超过 `PROGRESS_MAX_CHARS` 的 2 倍（模型跑偏）也不合格；合格的取首个非空行、去掉 Markdown 标记、压缩空白，超过 `PROGRESS_MAX_CHARS` 就在最后一个句末标点处截断，找不到合适位置就硬截并加「…」。普通单词 `agent` 不拦（用户会聊 “AI Agent”）。
+
+**时序与护栏**（`ProgressChannel`，每轮对话一个，放在 contextvars 里，不同用户互不串）
+- **每一条都要先熬过 `PROGRESS_DELAY_SECONDS`**（从这次委派开始算起）才发，到期前这次委派结束就撤销：快任务天然 0 条，后续阶段的短收尾也不值得再打扰用户一次。发出一条后，下一条还要满足距上一条至少 `PROGRESS_MIN_INTERVAL_SECONDS`。待发槽里已有内容时，新文案只替换文本，不续期（否则一直有新文案就永远发不出去）。
+- **委派门控**：只在主管正在等 `task` 返回时才真的发。主管在想下一步或写最终回答期间到期的进度先扣着：这次模型调用返回的是最终回答就撤销（否则用户会在答案前一秒收到一句过时的“我先查一下资料”），返回的是新的 `task` 调用就用新文案发出去。
+- **护栏**：单轮最多 `PROGRESS_MAX_PER_TURN` 条（已发、在途、失败都计入）；与上一条或待发槽相同的文本不重复发。
+- **熔断**：推送函数抛任何 `Exception` 都吞掉，只打一行不含正文的日志（带会话前 8 位与 `PushError.kind`），本轮不再尝试；`CancelledError` 原样传播。进度失败只会退化为没有进度，不影响最终回复。
+- **收尾**：`wake` 的最外层 `finally` 里先 `aclose`：撤销没发的；`/stop`、超时、异常立即取消在途那条且不等；正常结束时最多等 3 秒让它先到，保证进度不会晚于紧接着发出的最终回复。drain 期间调用方自己被取消时，在途那条一并取消，不留孤儿推送。
+
+**时间线（默认配置）**：快任务（专家 5 秒返回，主管再写 4 秒）t=8 到期时门已关，t=9 最终回答到达即撤销，**0 条**；慢任务（专家跑 60 秒）t=8 到期、门开着，发 **1 条**；连续 3 个各 6 秒的委派，第一条在第二次委派开始时（已过期）用第二次的文案发出，**1 条**；`/stop` 会撤销延迟期里的待发进度，之后什么都不发。
+
+**为什么这样接**
+- **文案来自主管的同一条回复**（一句话 + `task` 调用，由中间件取出）：不做显式 notify 工具（多一次模型到工具的往返，主管多一个工具要动启动期断言与工具集测试，历史里还多一条 `ToolMessage`），也不把 `ainvoke` 改成 `astream`。这句话属于带 `tool_calls` 的 `AIMessage`，`session_log.mirror_messages` 对它只记 `tool_call` 事件、不记正文，所以不进事件日志和 `/export`；`chat_service._final_text_of` 取最终回复时跳过带 `tool_calls` 的消息，最终回复为空时进度句不会被当成回复发出去。
+- **经主动推送而不是被动回复**：`plugins/chat.py` 的 `_progress_push` 调 `_qq_push` 发无 `msg_id` 的纯文本，不占被动回复额度 `QQ_PASSIVE_REPLY_LIMIT`（要留给最终文字与文件交付，且这个上限从未真机实测）；2.12 记录了无 `msg_id` 的主动文本在 2026-11-26 真机可发。前提是用户没有关闭“允许主动发送消息”。`_send_delivered_files`、`_next_reply_seq` 与 matcher 的被动回复路径一行没动。接入层用 contextvars 绑定推送函数（`chat_service.bind_progress_sink`），所以 `process_message` 的签名不变；本地 CLI（`main.py`）绑定的是一个打印函数，用来直接观察真实模型的表现。
+- **只用 `awrap_model_call`，不用 `before_model` / `after_model`**：后两者会给主图每次循环多加图节点，吃掉 `AGENT_RECURSION_LIMIT`（60）。实测“连续顺序委派 N 次需要的最小 `recursion_limit`”：现状（`ToolCallLimitMiddleware` + `SteeringMiddleware` 的 `abefore_model`）是 4N+5；再加 `abefore_model` + `aafter_model` 是 6N+7（`task` 的 run_limit 是 12，现状 12 次是 53 步，这种写法第 9 次委派就会 `GraphRecursionError`）；改用 `awrap_model_call` 仍是 4N+5。`VisionHydrationMiddleware` 用的也是 `wrap_model_call`。`test_graph_never_adds_nodes_or_recursion_steps` 钉死了节点集合与步数。
+- **提示词运行时拼接**：`orchestrator._build_member_agent` 在构图时用 `prompts.with_progress_section()` 把【进度说明】纯插入到【过程不可见】之后（开关关闭时传给 `create_deep_agent` 的仍是原常量对象本身）。`build_member_main_prompt` 的签名与 6 个 `CLOUD_*` 常量一个字节都没动，所以既有的 sha256 基线与身份断言保持原样。防噪音靠代码（延迟、门控、护栏、模板兜底），提示词这一节只是锦上添花：模型不写，模板照样兜底。
+- **一期只挂 cloud 主图，不挂 CodeAgent 子图**：CodeAgent 的 `WORKER_BASE_PROMPT` 明令禁止调工具前写文字。CodeAgent 长任务期间的内部进度留作二期，先看真机数据：日志里 `📣 [progress]` 的条数与来源（model / fallback），以及 CodeAgent 任务期间用户实际有多久没有任何反馈。
+
+**配置**（`.env.example` 里默认注释掉；写错的数值回落到默认值或夹紧，开关留空等于默认）
+
+| 配置项 | 默认 | 含义 |
+| --- | --- | --- |
+| `PROGRESS_ENABLED` | true | 总开关；仅 cloud 生效。关掉即回滚到没有进度的行为 |
+| `PROGRESS_FALLBACK_ENABLED` | true | 模型没写或写得不合格时用模板兜底 |
+| `PROGRESS_DELAY_SECONDS` | 8（0–60） | 每一条先熬过这么久才发；0 = 不延迟，快任务也会发 |
+| `PROGRESS_MIN_INTERVAL_SECONDS` | 20（5–300） | 相邻两条的最小间隔 |
+| `PROGRESS_MAX_PER_TURN` | 2（0–3） | 单轮最多几条；0 = 等于关 |
+| `PROGRESS_MAX_CHARS` | 60（20–120） | 单条最大字数，超出在句末截断 |
+
+延迟 8 秒、间隔 20 秒、每轮 2 条都是经验值，跑几天后再按真机数据调。
+
+**日志**：发出时打印 `📣 [progress] 已发送第 N 条进度（来源=model|fallback，…）`；推送失败打印 `⚠️ [progress] 进度推送失败（非致命，本轮不再尝试）: <异常类型>/<PushError.kind>`，不含进度正文。
+
+**范围**：不改 `sessions.db` schema，不新增会话事件类型，不动被动回复与文件交付逻辑。已知限制见第 9 节。对应的离线测试是 `tests/test_progress_runtime.py`、`tests/test_progress_prompt.py`、`tests/test_progress_plugin.py`、`tests/test_progress_chat.py` 与 `tests/smoke_cloud_mode.py` 的 C10 步骤 ⑥，见第 8 节。
+
 ---
 
 ## 3. 目录结构
@@ -508,6 +554,7 @@ DeepAgentsRefactor/
 │   │   ├── outbox.py         # 多模态消息发件箱旁路（图片发件箱 + cloud 的文件发件箱，同名后者覆盖）
 │   │   ├── hitl.py           # 人工授权 (HITL) 辅助与中断恢复
 │   │   ├── steering.py       # 运行中插话（cloud）：SteerSession、pull_pending、SteeringMiddleware（步骤边界并入补充）
+│   │   ├── progress.py       # 阶段性进度汇报（cloud）：ProgressChannel（延迟 / 委派门控 / 护栏 / 熔断）、sanitize 与模板兜底、contextvars 绑定、ProgressMiddleware（只用 awrap_model_call，不增加图节点）
 │   │   ├── image_stash.py    # 用户图片的进程内暂存（LRU + 空闲滑动 TTL）、水合窗口规则与 VisionHydrationMiddleware（发给模型的瞬间还原图片，图状态里只有文字占位）
 │   │   └── cli_logger.py     # 终端 ANSI 彩色日志与角色识别审计
 │   ├── infra/                # L1: 基础设施与外设服务
@@ -649,7 +696,11 @@ DeepAgentsRefactor/
 │   ├── smoke_session.py      # 会话存储 / 事件日志镜像 / 回溯工具离线冒烟测试
 │   ├── smoke_session_archive.py # 会话归档 /archive 与导出 /export 离线冒烟测试：schema v3 迁移、归档后全链路不可见、导出渲染、服务层命令与清理钩子、QQ 文件发送与适配器契约、CLI 落盘、运维脚本（自成一体，不 import 其他 smoke 模块）
 │   ├── smoke_skills.py       # Skills 规范与 Backend 路由冒烟测试
-│   └── smoke_units.py        # 纯函数单元冒烟测试
+│   ├── smoke_units.py        # 纯函数单元冒烟测试
+│   ├── test_progress_runtime.py # 进度汇报（2.17）原生 pytest：sanitize、ProgressChannel（假时钟）、中间件、真实主图集成、节点 / 递归步数回归、配置（共享道）
+│   ├── test_progress_prompt.py  # 进度汇报：with_progress_section 纯插入、旧常量不动、禁用词、锚点唯一（共享道）
+│   ├── test_progress_plugin.py  # 进度汇报：QQ 插件对推送函数的绑定 / 解绑（共享道）
+│   └── test_progress_chat.py    # 进度汇报：真实图 + 真实 chat_service.process_message 的端到端（隔离道）
 ├── storage/                  # 运行时持久化目录（Milvus DB、sessions.db、checkpoints.db、浏览器配置等，已忽略）
 ├── workspace/                # FileAgent 操作工作区（已忽略）
 ├── bot.py                    # NoneBot2 QQ 机器人启动入口
@@ -682,6 +733,7 @@ uv sync
 - `OWNER_USER_IDS`（多用户）：逗号分隔的平台 openid，命中的 QQ 用户与本地 CLI 是 owner（管理员），其余是 member。先用主号私聊机器人发 `/whoami` 取得平台 ID，再写进来并重启；openid 与机器人 AppID 绑定，见 2.4。
 - `MAX_CONCURRENT_MEMBER_TURNS`（可选，默认 3）：member 同时处理的轮数上限，owner 不占用；`MEMBER_WELCOME_TEXT`（可选）：新 member 的第一条回复前附带一次的欢迎语。
 - `STEERING_ENABLED`（可选，默认 `true`，仅 cloud 生效）、`STEERING_MAX_FOLLOWUPS`（默认 3）、`STEERING_MAX_QUEUED`（默认 5）：cloud 下的运行中插话，见 2.14。
+- `PROGRESS_ENABLED`（可选，默认 `true`，仅 cloud 生效）、`PROGRESS_FALLBACK_ENABLED`（默认 `true`）、`PROGRESS_DELAY_SECONDS`（默认 8，0–60）、`PROGRESS_MIN_INTERVAL_SECONDS`（默认 20，5–300）、`PROGRESS_MAX_PER_TURN`（默认 2，0–3）、`PROGRESS_MAX_CHARS`（默认 60，20–120）：cloud 下的阶段性进度汇报，写错的值回落默认或夹紧，见 2.17。
 - `QQ_IMAGE_MAX_MB`（默认 10）、`QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS`（默认 15）、`QQ_IMAGE_MAX_PER_MESSAGE`（默认 4）、`VISION_IMAGE_MAX_SIDE`（默认 1600）、`VISION_IMAGE_QUALITY`（默认 85）、`VISION_STASH_MAX_ITEMS`（默认 64）、`VISION_STASH_TTL_SECONDS`（默认 1800）、`VISION_HYDRATE_RECENT_MESSAGES`（默认 2）、`VISION_HYDRATE_MAX_IMAGES`（默认 8）：原生识图的下载 / 缩放 / 暂存 / 还原窗口参数（可选，写错回落、越界夹紧），见 2.15。
 - `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Taipei`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
 - `QQ_FILE_*` / `QQ_INBOX_TTL_DAYS`（可选）：QQ 文件接收的总开关、member 开关、单文件大小、下载期限、数量与并发限制、inbox 保留天数、清单长度与文件名显示方式，全部有默认值，见 2.4「QQ 文件接收」与 `.env.example`。
@@ -903,7 +955,7 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 ```
 
 - **双车道机制**：测试分为共享道与隔离道，清单维护在 `tests/_lanes.py`。默认直接执行 `pytest` 只收集并运行共享道；隔离道文件会在导入阶段替换全局模块或改写配置，需各自单独起进程，全量请统一使用 `tests/run_tests.py`。
-- **离线环境隔离**：`tests/conftest.py` 会在导入任何 `app.*` 之前钉死离线默认环境变量（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、占位 key 等），本机 `.env` 不会影响测试结果。
+- **离线环境隔离**：`tests/conftest.py` 会在导入任何 `app.*` 之前钉死离线默认环境变量（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、`PROGRESS_ENABLED=false`、占位 key 等），本机 `.env` 不会影响测试结果。
 - **Windows 编码提示**：Windows PowerShell 下直接调用 `pytest` 建议先设置 `$env:PYTHONUTF8 = "1"`，避免控制台默认代码页（如 GBK）引发中文符号编码异常；`tests/run_tests.py` 内部已自动为子进程注入 `PYTHONUTF8=1`。
 - **覆盖率参考（非门禁）**：运行 `uv run --group test python tests/run_tests.py --cov` 会合并全部 pytest 调用的覆盖率数据，打印覆盖率汇总（总计、按目录、未覆盖语句最多的文件与函数、从未被执行的文件），并生成 `htmlcov/index.html` 与 `.coverage`；口径为 `app/` 与 `plugins/` 的语句覆盖（不含测试里另起子进程跑的检查），仅用于本地规划重构与补齐测试，不作为门禁也不进 CI。
 
@@ -952,6 +1004,14 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 29. `tests/smoke_delivery_tools.py`：文件成果交付 PR 1 的离线冒烟测试（23 个场景，不联网、不构建镜像）：A 新增配置的默认值 / 夹紧 / 扩展名列表解析 / `file_delivery_active()` 随 `DEPLOY_MODE` 现读；B 镜像操作链（新增 apt / pip 包、每个资产逐个 `add_local_file(copy=True)`、生成 `reference.docx` 的命令、不含 LibreOffice / markitdown）、资产清单与 `deploy/sandbox/delivery/` 一一对应、镜像验收里五项功能自检的源码（能编译、不往 `/work/outputs` 写）；C `safe_unzip.py`（穿越 / 绝对路径 / 盘符 / 符号链接 / 特殊文件 / 重名、数量与体积上限、高重复小文件不被压缩比误杀而超过 10 MiB 的高压缩比才被拦、UTF-8 与 GBK 文件名修复、加密退出码 3、嵌套 zip 不展开、坏 CRC 条目）；D `pdftool.py`（页范围语法与越界提示、合并 / 抽页 / 删页 / 旋转 / 拆分、水印每页一张图且文字方向正确、压缩如实报告前后字节数、转图 ≤ 4 页与 > 4 页、加密退出码 3、扫描件退出码 4）；E `mdconv.py`（图片查找顺序 / 缺失与远程图片占位 / 围栏内不改写 / 宽图缩小、pandoc 端到端的 docx 与 HTML、PDF 管线用桩 WeasyPrint、后一种格式失败时不留半截文件）；F `reference.docx` 与 `office2md.py`；G 所有脚本顶层只 import 标准库、`--help` 离线可用。依赖 pandoc / pymupdf / python-docx / python-pptx 的用例在缺依赖时打印 `[SKIP]` 而不是失败；真实的 WeasyPrint 渲染与 pandoc 在镜像里的版本由 `scripts/build_modal_image.py` 的真机验收兜底。H1（PR 3）：`file-delivery` 与 `pdf-toolbox` 两个技能里写的脚本调用与实际参数一致——引用的脚本都在镜像资产清单里、pdftool 速查表每一行的 `--参数` 都是该子命令真有的、技能里出现的所有 `--参数` 都出现在某个脚本的 `--help` 里，以及写在技能里的默认值与分档（水印的透明度 / 角度 / 字号、压缩档位、转图 4 页与拆分 3 份的分界、`to-md` 默认写 `/work/tmp`、压缩没变小时 `smaller=false`、退出码 2 / 3 / 4、`--landscape` 对 docx 与 pdf 都生效）与脚本一致；脚本改了参数这里会变红，提醒同步技能。
 
 30. `tests/smoke_file_delivery.py`：文件成果交付 PR 2（采集 → 发件箱 → QQ 发送）的离线冒烟测试（26 个场景，自成一体：夹具照抄自 `smoke_modal.py` / `smoke_session_archive.py`，不 import 其他 smoke 模块；FakeModal + 假 bot / matcher / event，`asyncio.sleep` 换成记账的假实现，不连真实 Modal / QQ）：A 规则（`deliverable_skip_reason` 的白名单 / 静默忽略 / 说明三类结果与判定顺序、`DELIVERY_EXTRA_EXTS` / `DELIVERY_DENY_EXTS`、图片后缀永不当文件交付、`guess_mime`、`defang_file_names` 的边界与围栏、`file_delivery_active()` 的真值表）；B 采集（cloud 下顶层白名单文件按 mtime 升序交付、隐藏 / 私有 / 临时 / 空文件不产生任何输出、子目录文件合并成一条说明、不支持类型 / 超限 / 笼统文件名各有说明且超限文件不读字节、指纹增量与 touch 重发、单次扫描的数量与合计上限、读取失败与读到时已变大、审计只记数量与字节数、经路由层、desktop 与总开关关闭时逐字保持旧行为）；C 发件箱（`begin` 清空、同名覆盖移到末尾、没 `begin` 时空操作、`resume` 后可用、上下文隔离、`asyncio.to_thread` 共享）；D 工具层（`publish_files` 的每轮数量与合计上限、同名替换不重复计数、`_run_code` 的“已向用户交付 / 未能交付”文本与 desktop 文本不变）；E 中间件（`execute` 与 `/work/outputs/` 下的 `write_file` / `edit_file` 触发采集，`//work/outputs/x` 命中、`/work/outputs/../x` 不命中，异步入口，`[系统提示]` 行与省略、图片与文件同时、非 `ToolMessage` 结果原样、CodeAgent 工具集不变）；F 服务层（`_finalize_round` 带文件的回复与 `atomic_files=False`、事件载荷只多 `file_count` / `file_names`、无文件时载荷逐字不变、空文字兜底、`dataclasses.replace` 保留 `files` 与 `atomic_files`）；G 插件（发送顺序与 `msg_seq`、0.5 秒间隔、被动回复配额、部分 / 全部上传失败的降级与说明并入文字、仅 4xx（排除 401 / 408 / 429）且 zip 不超限时打成同名 zip 重试一次、发送阶段失败、`/export` 的原子路径不变、正文文件名脱敏）；H 端到端（真 `ModalSandbox` + 真中间件 + 真 `_finalize_round`）。变异自检（做过，都变红）：规则恒为可交付、`_targets_outputs` 恒真、同名不覆盖、`publish_files` 不限数量、指纹清空。
+
+另有原生 pytest 用例（`test_*.py`，不计入上面 30 个 smoke 套件；新增测试一律按这种写法，见 AGENTS.md 第 4 节），目前是阶段性进度汇报（2.17）的 4 个文件，都不需要 API Key / 网络：
+- `tests/test_progress_runtime.py`（61 个用例，共享道）：`sanitize` 的全部分支与模板；`ProgressChannel` 在确定性假时钟下的各场景（快任务 0 条、到期发 1 条、覆盖不续期、条数 / 间隔 / 去重、委派门控、过时进度撤销、推送异常熔断且日志带 `kind` 与会话前 8 位而不带正文、`aclose` 的 cancel / drain / drain 超时 / drain 期间调用方被取消不留孤儿推送 / 在途期间再 `offer` 也被跟踪）；contextvars；中间件（假 handler，覆盖三种响应形状）；真实 `create_deep_agent` 主图集成（快 / 慢 / 模板兜底 / 过时进度 / 连续短任务）；回归：主图节点集合与加中间件前完全相同，连续委派 N 次所需的最小 `recursion_limit` 与不加中间件时相同；配置默认值与夹紧（子进程里把变量置成空串而不是 pop）。
+- `tests/test_progress_prompt.py`（15 个用例，共享道）：6 个 cloud 变体都是纯插入且位于【过程不可见】之后、旧常量不含新节、禁用词、锚点唯一、定时任务提示词拒绝拼接、不允许拼两次、`build_member_main_prompt` 签名不变。
+- `tests/test_progress_plugin.py`（4 个用例，共享道）：cloud 且开关打开时 `handle_chat` 绑定的推送函数以该用户的 openid 调 `_qq_push`、返回后已解绑；desktop 与开关关闭时不绑定。
+- `tests/test_progress_chat.py`（11 个用例，**隔离道**，import 时替换 `sys.modules`，已登记在 `tests/_lanes.py` 的 `ISOLATED`）：真实图 + 真实 `chat_service.process_message`，覆盖慢委派的进度先于最终回复且只有 1 条、快委派 0 条、模板兜底、过时进度不发、desktop / 开关关闭 / 没有推送函数时静默、`/stop` 撤销待发进度、推送失败不影响回复且只试一次、最终回复为空时进度句不会被当成回复、两个用户并发互不串。
+
+`tests/smoke_cloud_mode.py` 的 C10 末尾追加了步骤 ⑥（`PROGRESS_ENABLED=True` 时 cloud 主图中间件为 [ToolCallLimit, VisionHydration, Steering, Progress]、提示词等于 `with_progress_section(对应常量)`、与 steering 开关互相独立、scheduled 图与 desktop 图不挂）。其余旧套件的基线是“没有进度”：`tests/conftest.py` 与 `smoke_cloud_mode.py` 文件头都钉了 `PROGRESS_ENABLED=false`。变异自检（做过，都变红）：去掉 `_run` 里的委派门控等待、去掉 `aclose` 里 drain 的 `BaseException` 防护、中间件改回 `abefore_model` + `aafter_model`、`_final_text_of` 改回旧取法、`wake` 的 `finally` 里去掉 `aclose`。
 
 此外还提供 `tests/live_qq_push.py`（QQ 主动消息真机探针，**不在一键运行里**，会给目标用户的 QQ 发测试消息；不带 `--live` 只打印用法；`uv run python tests/live_qq_push.py --live --openid <openid> [--tag 名字] [--only 1,2,3]`，运行前要先停掉 `bot.py`，结果见 2.12）与 `tests/live_modal.py` 真机验收脚本（**不在一键运行里**，需要真实 Modal 令牌与已发布的镜像，会产生少量 Modal 费用；不带 `--live` 只打印用法；`uv run python tests/live_modal.py --live [--slow]`，把终端里 `=== MEASUREMENTS ===` 那一整块复制出来用来决定 `MODAL_INTERRUPT_MODE` 等默认值）与 `tests/live_sandbox.py` 真机验收测试套件（包含 18 项端到端用例，需在已启动 Docker 守护进程的环境下执行 `uv run python tests/live_sandbox.py --live` 运行；慢测试需追加 `--slow` 参数）。
 
@@ -1029,3 +1089,4 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 59. **HITL 授权拖过 TTL 后图片已过期**: 发图的那一轮如果在等授权，而用户很久之后才回 Y，恢复后的模型调用里那张图可能已经过期，只剩文字占位与“当前不可见”的说明。
 60. **模型拒图时该图被丢弃**: 请求带图而模型返回 400 / 413 / 422 时，这次发出去的图片会被踢出暂存，需要用户重新发送；中间件只看状态码，网关因为别的原因返回 400 时同样会丢掉图片。
 61. **未经真实网关验证的部分**: Gemini provider 的图片路径（`ChatGoogleGenerativeAI` 收 `image_url` data URI）与 Magpie 多模态前缀缓存的命中情况都没有用真实 Key / 网关验证过，只验证了离线链路；窗口大小（`VISION_HYDRATE_RECENT_MESSAGES`）建议上线后参考 `storage/llm_metrics.jsonl` 的 `cache_read` / `cache_creation` 再调整。
+62. **阶段性进度汇报的几处边界**（见 2.17）: 进度句（主管写在 `task` 调用同一条回复里的那句话）会留在 checkpoint 历史里，可能轻微影响后续轮的措辞；进度走无 `msg_id` 的主动推送，依赖用户没有关闭“允许主动发送消息”（同第 41 条，关闭后的错误码没量到；推送失败只会本轮不再发进度，不影响回复）；模型可能“只说不做”——写了进度句却没发 `task`，这条回复就是最终回复，用户只会收到那句话；相同的模板文本跨轮重复发送是否会被平台去重（40054005）没有实测（2.12 只测过间隔 1 秒的相同内容没被去重）；一期不覆盖 CodeAgent 的内部进度，它的长任务期间仍可能只有委派前那一条；延迟 8 秒、间隔 20 秒、每轮 2 条都是经验值。

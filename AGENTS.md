@@ -4,7 +4,7 @@
 
 ## 1. 项目是什么
 
-GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理：声明式主 Agent 用 `task` 工具把子任务委派给七类领域专家，敏感专家走 HITL 人工授权。介绍见 README 第 1 节，架构总览见第 2 节（2.1–2.16 按功能分节）。
+GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理：声明式主 Agent 用 `task` 工具把子任务委派给七类领域专家，敏感专家走 HITL 人工授权。介绍见 README 第 1 节，架构总览见第 2 节（2.1–2.17 按功能分节）。
 
 ## 2. 目录地图与分层（只能向下 import）
 
@@ -16,7 +16,7 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 | L4 Agents | `app/agents/` | 编排与专家：`spec` / `prompts` / `orchestrator` / `budget` / `skills` / `experts/*` |
 | L3 Tools | `app/tools/` | `*_tools.py` 工具与适配器、`amap/` |
 | L2 Knowledge & Memory | `app/knowledge/`、`app/memory/` | 知识库检索与构建；跨会话长期记忆 |
-| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox` / `host_shell` / `session_store` / `schedule_store` / `checkpointer` / `mcp_service` / `browser_service`） |
+| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox` / `host_shell` / `session_store` / `schedule_store` / `checkpointer` / `mcp_service` / `browser_service`） |
 | L0 Config & Utils | `app/config.py`、`app/utils/` | 全局配置；纯工具函数 |
 
 同样由 `smoke_architecture.py` 校验的补充规则：
@@ -61,7 +61,7 @@ uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py 
    - `app/agents/prompts.py` 的主管提示词 → `tests/smoke_orchestrator.py` 的 `_MAIN_PROMPT_SHA256` / `_STAGE1_MEMBER_PROMPT_SHA256`，以及 `tests/smoke_cloud_mode.py` 的 `_PRE_*_SHA256`；
    - `execute_python_code` 的工具描述 → `tests/smoke_sandbox.py` 的 `_OWNER_TOOL_DESCRIPTION_SHA256`。
    只有**有意**的改动才重算哈希，并在常量旁写清改了什么、为什么；优先"追加新段落、不改写旧常量"，这样旧基线仍能证明其余部分逐字节未动。
-4. **功能改动同步更新 README 对应小节**：第 2 节按功能分 2.1–2.16，第 3 节是目录结构，第 8 节列测试套件，第 9 节列已知限制。保持别处"见 README 第 X 节"的引用仍然有效。
+4. **功能改动同步更新 README 对应小节**：第 2 节按功能分 2.1–2.17，第 3 节是目录结构，第 8 节列测试套件，第 9 节列已知限制。保持别处"见 README 第 X 节"的引用仍然有效。
 5. 改配置项时同步改 `.env.example`（含默认值与取值范围注释），并让非法值回落或夹紧而不是在 import 时崩溃。
 
 ## 5. 禁止项
