@@ -19,6 +19,9 @@ for _k in (
 os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["DEPLOY_MODE"] = "desktop"
+# 阶段性进度汇报默认开（cloud 下才生效）。旧的 cloud 图装配 / 提示词断言（smoke_cloud_mode 等）的基线是“没有进度”，这里钉成关；
+# 进度本身由 test_progress_*.py 用 monkeypatch.setattr(config, "PROGRESS_ENABLED", True) 打开
+os.environ["PROGRESS_ENABLED"] = "false"
 for _role in ("WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM", "INGESTION_VLM", "BROWSER_VLM", "DESKTOP_VLM"):
     os.environ[f"{_role}_PROVIDER"] = "magpie"
     os.environ.pop(f"{_role}_MODEL", None)

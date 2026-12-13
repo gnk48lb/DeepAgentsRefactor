@@ -357,6 +357,21 @@ STEERING_ENABLED = os.getenv("STEERING_ENABLED", "true").strip().lower() in ("1"
 STEERING_MAX_FOLLOWUPS = min(max(0, _env_int("STEERING_MAX_FOLLOWUPS", 3)), 10)
 # 同一用户同时在等的补充条数上限，超过回原忙提示
 STEERING_MAX_QUEUED = min(max(1, _env_int("STEERING_MAX_QUEUED", 5)), 50)
+
+# 阶段性进度汇报（见 app/runtime/progress.py 与 README 2.17）：仅 cloud 形态生效，开关在调用时现读，不要缓存。
+# 主管委派较慢的任务时，经 QQ 主动消息先发一句简短进度；快任务静默。写错的数字回落默认值或夹紧。
+PROGRESS_ENABLED = (os.getenv("PROGRESS_ENABLED") or "true").strip().lower() in ("1", "true", "yes")             # 留空等于默认（开）
+PROGRESS_FALLBACK_ENABLED = (os.getenv("PROGRESS_FALLBACK_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # 模型没写 / 写得不合格时用模板兜底
+PROGRESS_DELAY_SECONDS = min(max(0, _env_int("PROGRESS_DELAY_SECONDS", 8)), 60)                  # 每一条都要先熬过这么久才发；到期前委派已结束就撤销（快任务 0 噪音）
+PROGRESS_MIN_INTERVAL_SECONDS = min(max(5, _env_int("PROGRESS_MIN_INTERVAL_SECONDS", 20)), 300)  # 相邻两条的最小间隔
+PROGRESS_MAX_PER_TURN = min(max(0, _env_int("PROGRESS_MAX_PER_TURN", 2)), 3)                     # 单轮最多条数；0 = 等于关
+PROGRESS_MAX_CHARS = min(max(20, _env_int("PROGRESS_MAX_CHARS", 60)), 120)                       # 单条最大字数
+
+
+def progress_active() -> bool:
+    """阶段性进度汇报是否生效：cloud 形态且开关为真。每次读模块属性，不缓存（测试靠 monkeypatch DEPLOY_MODE 切换）。"""
+    return is_cloud_mode() and PROGRESS_ENABLED
+
 # 新 member 的第一条回复前附带一次
 MEMBER_WELCOME_TEXT = os.getenv("MEMBER_WELCOME_TEXT") or (
     "你好，这是个人机器人。你的对话内容与长期记忆保存在运营者的电脑上；"
