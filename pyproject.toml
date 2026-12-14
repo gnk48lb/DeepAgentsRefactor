@@ -85,3 +85,28 @@ exclude_also = [
 ]
 
 
+
+[tool.ruff]
+target-version = "py312"                 # 与 requires-python 下限一致
+src = [".", "tests"]                     # isort 把 tests/ 下的 _support / _fake_modal / _lanes 也当一方模块
+
+[tool.ruff.lint]
+select = ["F821", "F811", "F401", "W", "I", "UP", "B", "ASYNC"]
+ignore = [
+    # 中文全角标点 / 长行：仓库的注释与文案本来就是中文，这几条只会制造噪音（目前没选 E / RUF，写在这里防止以后选进来）
+    "E501", "RUF001", "RUF002", "RUF003",
+    "ASYNC109",   # 仅因形参叫 timeout 就报，建议改用 asyncio.timeout，是 API 设计取向而非阻塞调用
+    "UP031",      # printf 风格格式化：只在测试 / 脚本里零星出现，改写有风险，收益低
+    "UP047",      # PEP 695 泛型函数语法：纯风格改写
+]
+
+[tool.ruff.lint.per-file-ignores]
+# tests 里的存量债务，清一类删一类
+"tests/**" = ["B007", "B011", "B018", "B023", "B904", "B905", "ASYNC110", "ASYNC240"]
+# 沙箱镜像里的脚本，CI 不扫 deploy/，留给后续波次
+"deploy/**" = ["B904"]
+# 三引号提示词里的行尾空格是内容的一部分，不能改
+"app/knowledge/query_transform.py" = ["W291"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "plugins", "mcp_servers"]
