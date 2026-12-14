@@ -226,7 +226,7 @@ def _parse_cron(value, now: float, tz_name: str | None) -> tuple[str, float]:
 
     limit_minutes = config.SCHEDULER_MIN_INTERVAL_MINUTES
     if len(fires) >= 2:
-        shortest = min(b - a for a, b in zip(fires, fires[1:]))
+        shortest = min(b - a for a, b in zip(fires, fires[1:], strict=False))
         if shortest < limit_minutes * 60:
             raise _err(
                 f"重复任务相邻两次触发至少要隔 {limit_minutes} 分钟，这个 cron 最短只隔 {max(1, int(shortest // 60))} 分钟。"

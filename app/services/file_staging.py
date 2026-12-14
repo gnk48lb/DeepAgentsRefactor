@@ -310,7 +310,7 @@ async def _stage_owner(url: str, *, display: str, limit: int, session_id: str) -
     digest = hashlib.sha256()
     head = bytearray()
     try:
-        with open(tmp, "xb") as out:
+        with open(tmp, "xb") as out:  # noqa: ASYNC230  流式落盘的同步写回调；改异步需动 _download 的 on_chunk 契约，留给后续波次
             def write(chunk: bytes) -> None:
                 if len(head) < 16:
                     head.extend(chunk[: 16 - len(head)])
@@ -322,7 +322,7 @@ async def _stage_owner(url: str, *, display: str, limit: int, session_id: str) -
         name_for_disk = display if split_suffix(display)[1] else display + guess_suffix_from_bytes(bytes(head))
         disk_name = make_disk_name(name_for_disk, sha8)
         final = sid_dir / disk_name
-        if os.path.islink(final) or not _within(str(final.parent), str(sid_dir)):
+        if os.path.islink(final) or not _within(str(final.parent), str(sid_dir)):  # noqa: ASYNC240  单次 lstat，无需 to_thread
             raise FileStageError("文件保存失败，请稍后重新发送")
         if not final.exists():
             os.replace(tmp, final)             # 同卷原子；同内容重发时 final 已存在，不再替换（Windows 上目标被占用会失败）

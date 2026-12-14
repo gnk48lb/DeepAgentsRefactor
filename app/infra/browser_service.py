@@ -1,5 +1,6 @@
 """Playwright 浏览器自动化与网页抓取服务 (L1)"""
 
+import asyncio
 import json
 import os
 import urllib.parse
@@ -111,6 +112,17 @@ def _build_browser_llm():
     raise ValueError(f"BROWSER_VLM_PROVIDER 仅支持 gemini 或 magpie，当前为 {provider!r}")
 
 
+def _collect_workspace_files(workspace_raw: str, workspace_abs: str) -> list[str]:
+    """白名单的文件部分：遍历工作区取所有文件的相对/绝对路径（同步，调用方用 to_thread 丢到线程里）。"""
+    available_paths = [workspace_raw, workspace_abs]
+    if os.path.exists(workspace_abs):
+        for root, _, files in os.walk(workspace_abs):
+            for f in files:
+                fp = os.path.join(root, f)
+                available_paths.extend([os.path.abspath(fp), fp])
+    return available_paths
+
+
 async def run_browser_task(task_description: str) -> str:
     """
     运行 BrowserAgent 任务
@@ -124,7 +136,7 @@ async def run_browser_task(task_description: str) -> str:
         # ── 🛡️ 路径绝对化与安全白名单升级 ──
         import re
         workspace_raw = config.WORKSPACE_DIR
-        workspace_abs = os.path.abspath(workspace_raw)
+        workspace_abs = await asyncio.to_thread(os.path.abspath, workspace_raw)
 
         # ⭐【核心修复】：仅将相对路径形式的 workspace 替换为绝对路径
         task_description_abs = re.sub(
@@ -136,12 +148,7 @@ async def run_browser_task(task_description: str) -> str:
         print(f"[BrowserService] 📝 任务描述中的路径已全自动绝对化:\n-> {task_description_abs}")
 
         # 生成完备的白名单
-        available_paths = [workspace_raw, workspace_abs]
-        if os.path.exists(workspace_abs):
-            for root, _, files in os.walk(workspace_abs):
-                for f in files:
-                    fp = os.path.join(root, f)
-                    available_paths.extend([os.path.abspath(fp), fp])
+        available_paths = await asyncio.to_thread(_collect_workspace_files, workspace_raw, workspace_abs)
 
         cleaned_paths = []
         for p in set(available_paths):

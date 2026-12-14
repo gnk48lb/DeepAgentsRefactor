@@ -273,7 +273,7 @@ class MediaDataBuilder:
             if indices is None or values is None:
                 sp_dict = {}
             else:
-                sp_dict = {int(k): float(v) for k, v in zip(indices, values)}
+                sp_dict = {int(k): float(v) for k, v in zip(indices, values, strict=True)}
 
             data.append({
                 "code": codes[i],

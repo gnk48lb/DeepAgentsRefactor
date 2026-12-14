@@ -143,8 +143,7 @@ class FakeAPI:
         return {"Id": "exec-999"}
 
     def exec_start(self, exec_id: str, stream: bool = True, demux: bool = True) -> Any:
-        for chunk in self.next_stream_chunks:
-            yield chunk
+        yield from self.next_stream_chunks
 
     def exec_inspect(self, exec_id: str) -> dict[str, Any]:
         return {"ExitCode": self.next_exit_code}

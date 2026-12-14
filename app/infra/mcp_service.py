@@ -180,7 +180,7 @@ async def _call_raw_tool(server_name: str, tool_name: str, tool_input: dict):
             await runner.restart(gen)        # 回收卡死的进程；本次调用不重试（可能已有副作用）
             raise RuntimeError(
                 f"MCP 工具 '{tool_name}' 超过 {timeout}s 未返回，已重启 {server_name} 服务"
-            )
+            ) from None
         except (anyio.ClosedResourceError, anyio.BrokenResourceError):
             if attempt == 2:
                 raise

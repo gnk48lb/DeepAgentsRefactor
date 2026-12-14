@@ -111,7 +111,7 @@ def init_knowledge_base(data_dir=None):
             for i, txt in enumerate(texts):
                 # 将稀疏矩阵单行转为字典格式以供单条数据插入
                 row_sp = sparse_vectors[i].tocsr()
-                sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data)}
+                sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data, strict=True)}
 
                 row = {
                     "vector": vectors[i],
@@ -140,7 +140,7 @@ def process_incremental_knowledge():
 
     # 检查 PENDING_DIR 是否有文件
     has_files = False
-    for root, _, files in os.walk(config.PENDING_DIR):
+    for _root, _, files in os.walk(config.PENDING_DIR):
         if files:
             has_files = True
             break
@@ -188,7 +188,7 @@ def process_incremental_knowledge():
                 upsert_data = []
                 for i, r in enumerate(old_records):
                     row_sp = new_sparse_vectors[i].tocsr()
-                    sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data)}
+                    sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data, strict=True)}
                     upsert_data.append({
                         "id": r["id"],
                         "sparse_vector": sp_dict
@@ -227,7 +227,7 @@ def process_incremental_knowledge():
         data = []
         for i, txt in enumerate(texts):
             row_sp = sparse_vectors[i].tocsr()
-            sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data)}
+            sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data, strict=True)}
 
             row = {
                 "vector": vectors[i],

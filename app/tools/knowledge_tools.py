@@ -47,7 +47,7 @@ def _build_context(best_hits) -> tuple[list[str], list[str]]:
     image_paths = []
     seen_summary_paths = set()
 
-    for score, hit in best_hits:
+    for _score, hit in best_hits:
         entity = hit.get('entity', {}) if isinstance(hit, dict) else hit.entity
         text = entity.get('text', '')
         source_path = entity.get('source_path', '')

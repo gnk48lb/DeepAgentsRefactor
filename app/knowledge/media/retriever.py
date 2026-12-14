@@ -81,7 +81,7 @@ class MediaGraphRetriever:
         best_hits = rerank_candidates(query, texts_for_rerank, candidate_list, top_k=top_k)
 
         output = []
-        for score, hit in best_hits:
+        for _score, hit in best_hits:
             actresses = hit.get('actresses', '')
             actors = hit.get('actors', '')
             people = actresses

@@ -312,7 +312,7 @@ def apply_fixes(lite_dir, backup_dir, reports=None):
             raise LiteManifestError(f"扫描之后 {report.rel} 又变了，先确认没有进程在用 Lite，再重新预演")
         backups.append(target)
 
-    for report, target in zip(todo, backups):
+    for report, target in zip(todo, backups, strict=True):
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copy2(report.path, target)

@@ -41,7 +41,7 @@ def resolve_user_id(ref) -> str:
     try:
         info = session_store.get_store().resolve_user(ref)
     except ValueError as e:
-        raise SystemExit(f"❌ {e}")
+        raise SystemExit(f"❌ {e}") from e
     finally:
         session_store.close_store()
     if info is not None:
@@ -49,7 +49,7 @@ def resolve_user_id(ref) -> str:
     try:
         return validate_user_id(ref)
     except ValueError:
-        raise SystemExit(f"❌ 没有找到用户: {ref}")
+        raise SystemExit(f"❌ 没有找到用户: {ref}") from None
 
 
 def list_memories(user_id: str, include_all: bool = False):

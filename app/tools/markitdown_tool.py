@@ -23,7 +23,7 @@ async def normalize_uri(
     max_mb: int | None = None,
 ) -> str:
     """校验输入路径或 URI，返回可安全传给宿主机 markitdown-mcp 的标准 URI；不合规抛 ValueError。"""
-    root = Path(workspace_dir or config.WORKSPACE_DIR).resolve()
+    root = await asyncio.to_thread(Path(workspace_dir or config.WORKSPACE_DIR).resolve)
     if allow_http is None:
         allow_http = getattr(config, "MARKITDOWN_ALLOW_HTTP", False)
     if max_mb is None:
@@ -57,7 +57,7 @@ async def normalize_uri(
             try:
                 infos = await loop.getaddrinfo(host, port)
             except OSError as e:
-                raise ValueError(f"无法解析主机名 {host}: {e}")
+                raise ValueError(f"无法解析主机名 {host}: {e}") from e
             for info in infos:
                 ip = ipaddress.ip_address(info[4][0])
                 if (

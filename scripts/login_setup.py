@@ -49,7 +49,7 @@ async def main():
             print(f"👉 正在打开第 {idx+1}/{len(urls)} 个目标页面: {url}")
             await page.goto(url)
 
-        input("\n⏳ 请在浏览器中完成所有的登录操作。完成后请在此处按下【回车键】保存并退出...")
+        await asyncio.to_thread(input, "\n⏳ 请在浏览器中完成所有的登录操作。完成后请在此处按下【回车键】保存并退出...")
 
         print("\n💾 正在保存登录状态并安全关闭浏览器...")
         await browser_context.close()

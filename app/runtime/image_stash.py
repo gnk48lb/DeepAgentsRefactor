@@ -263,7 +263,7 @@ def _hydrate_request(request: ModelRequest) -> tuple[ModelRequest, set]:
         session_id=ctx.session_id if ctx is not None else None,
         sent_refs=sent,
     )
-    if len(messages) == len(request.messages) and all(a is b for a, b in zip(messages, request.messages)):
+    if len(messages) == len(request.messages) and all(a is b for a, b in zip(messages, request.messages, strict=True)):
         return request, sent             # 没有带图的消息：原样放行
     return request.override(messages=messages), sent
 

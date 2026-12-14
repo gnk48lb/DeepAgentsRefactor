@@ -42,8 +42,8 @@ def apply():
                 except (FileExistsError, OSError) as e:
                     try:
                         os.replace(src, dst)
-                    except Exception:
-                        raise e
+                    except Exception as replace_err:
+                        raise e from replace_err
 
             _safe_rename._is_safe_rename = True
             os.rename = _safe_rename
