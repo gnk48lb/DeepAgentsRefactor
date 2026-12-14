@@ -152,7 +152,7 @@ def _usage_numbers(usage: Any) -> dict[str, int]:
 
 def _model_name_of(serialized: Any, kwargs: dict[str, Any] | None = None) -> str:
     """从 serialized / invocation_params 里取模型名（取不到返回 unknown-model）"""
-    model_name = "unknown-model"
+    model_name: str | None = "unknown-model"
     if isinstance(serialized, dict):
         model_name = (
             serialized.get("kwargs", {}).get("model")

@@ -54,7 +54,7 @@ def get_tools() -> list[BaseTool]:
     with open(_SNAPSHOT_PATH, encoding="utf-8") as f:
         snapshots = json.load(f)
 
-    tools = []
+    tools: list[BaseTool] = []
     for item in snapshots:
         name = item["name"]
         description = item["description"]

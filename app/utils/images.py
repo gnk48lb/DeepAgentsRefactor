@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 
 def compress_image_to_base64(image_path: str, max_size=(1024, 1024), quality=80) -> str:
     """压缩图片并转换为 base64"""
+    img: Image.Image  # with 拿到的是 ImageFile，下面会换成 convert() 返回的 Image：先声明成基类
     try:
         with Image.open(image_path) as img:
             if img.mode in ("RGBA", "P"):
@@ -34,6 +35,7 @@ def encode_image_bytes(
     若图片解析失败或像素数 (宽 * 高) 超过 max_pixels，返回 None。
     respect_exif=True 时按 EXIF 方向标记转正（手机竖拍照片）；默认关闭，沙箱等既有调用方的输出不变。
     """
+    img: Image.Image  # 同上
     try:
         with Image.open(BytesIO(data)) as img:
             width, height = img.size
