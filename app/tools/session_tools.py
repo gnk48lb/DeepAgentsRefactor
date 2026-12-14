@@ -6,7 +6,6 @@
 """
 
 import time
-from typing import Optional
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
@@ -121,7 +120,7 @@ def _snippet(text: str, tokens: list[str]) -> str:
     return ("…" if start > 0 else "") + text[start:end].replace("\n", " ") + ("…" if end < len(text) else "")
 
 
-def _user_id_of(config_: Optional[RunnableConfig]) -> Optional[str]:
+def _user_id_of(config_: RunnableConfig | None) -> str | None:
     """当前用户：只取自 RunnableConfig.configurable.user_id（由 chat_service 的 _run_config 写入）。
 
     取不到或格式不合法返回 None，调用方必须拒绝；绝不回落到活动会话或 owner。
@@ -135,7 +134,7 @@ def _user_id_of(config_: Optional[RunnableConfig]) -> Optional[str]:
         return None
 
 
-def _resolve(store, session_id: str, config_: Optional[RunnableConfig], user_id: str):
+def _resolve(store, session_id: str, config_: RunnableConfig | None, user_id: str):
     """会话解析优先级：session_id 参数 > RunnableConfig.thread_id > 该用户的活动会话。
     三条路径都只在 user_id 自己的会话里找：别人的会话（哪怕猜中了完整 id）对它等同于不存在。"""
     if session_id and session_id.strip():

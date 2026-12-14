@@ -18,7 +18,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from PIL import Image
 import docker
 import docker.errors
 import docker.types
@@ -28,6 +27,7 @@ from deepagents.backends.protocol import (
     FileUploadResponse,
 )
 from deepagents.backends.sandbox import BaseSandbox
+from PIL import Image
 
 from app import config
 

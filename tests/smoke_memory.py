@@ -23,7 +23,6 @@ import shutil
 import sys
 import tempfile
 import traceback
-from typing import Dict, List, Optional, Type
 
 # 必须在导入 app 前建立临时隔离目录
 _TMP = tempfile.mkdtemp(prefix="smoke_memory_")
@@ -36,22 +35,22 @@ config.STORAGE_DIR = os.path.join(_TMP, "storage")
 config.MILVUS_DB_PATH = os.environ["MILVUS_DB_PATH"]
 
 from pymilvus import DataType  # noqa: E402
+
 from app.infra import models  # noqa: E402
 from app.infra.milvus_client import get_client  # noqa: E402
-from app.memory import store, extractor, guards  # noqa: E402
+from app.memory import extractor, guards, store  # noqa: E402
 from app.memory.extractor import (  # noqa: E402
-    FactStatement,
-    RetractionStatement,
     ExtractionResult,
+    FactStatement,
     ReconcileAction,
     ReconcileResult,
+    RetractionStatement,
 )
-
 
 U = "owner"      # 原有场景都以 owner 身份操作；跨用户隔离的场景在文件末尾（10~11）
 
 
-def _vec(text: str) -> List[float]:
+def _vec(text: str) -> list[float]:
     """文本 -> 确定性 1024 维单位向量。相同文本点积恒为 1.0，不同文本点积近乎 0。"""
     r = random.Random(int(hashlib.md5(text.encode("utf-8")).hexdigest(), 16))
     v = [r.random() - 0.5 for _ in range(1024)]
@@ -63,9 +62,9 @@ class ControlledEmbeddings:
     """受控假 Embedding：支持指定任意文本的特定向量，默认确定性伪随机单位向量。"""
 
     def __init__(self):
-        self.custom_vectors: Dict[str, List[float]] = {}
+        self.custom_vectors: dict[str, list[float]] = {}
 
-    def set_vector(self, text: str, vec: List[float]):
+    def set_vector(self, text: str, vec: list[float]):
         self.custom_vectors[text] = vec
 
     def set_high_similarity_pair(self, text1: str, text2: str, sim: float = 0.96):
@@ -83,10 +82,10 @@ class ControlledEmbeddings:
         self.custom_vectors[text1] = u
         self.custom_vectors[text2] = v
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [self.embed_query(t) for t in texts]
 
-    def embed_query(self, text: str) -> List[float]:
+    def embed_query(self, text: str) -> list[float]:
         if text in self.custom_vectors:
             return self.custom_vectors[text]
         return _vec(text)
@@ -207,7 +206,7 @@ def test_2_relocation_and_update():
     new_addr = "用户搬家到了北京朝阳区望京街9号"
 
     # 阶段1脚本返回断言事实
-    async def mock_invoke_p1(prompt: str, schema: Type):
+    async def mock_invoke_p1(prompt: str, schema: type):
         return ExtractionResult(facts=[FactStatement(text=old_addr, evidence="台北市信义区市府路1号")])
 
     extractor._invoke_structured = mock_invoke_p1
@@ -218,7 +217,7 @@ def test_2_relocation_and_update():
     old_id = active_mems[0]["id"]
 
     # 搬家轮：新旧地址相似度 < 0.9（默认独立伪随机向量点积接近 0.0）
-    async def mock_invoke_p2(prompt: str, schema: Type):
+    async def mock_invoke_p2(prompt: str, schema: type):
         if schema is ExtractionResult:
             return ExtractionResult(facts=[FactStatement(text=new_addr, evidence="北京朝阳区望京街9号")])
         elif schema is ReconcileResult:
@@ -263,7 +262,7 @@ def test_3_similar_facts_independent_add():
     assert len(store.list_memories(include_inactive=False, user_id=U)) == 1
 
     # 2. 用户说“我对海鲜过敏，另外我不吃香菜”
-    async def mock_invoke(prompt: str, schema: Type):
+    async def mock_invoke(prompt: str, schema: type):
         if schema is ExtractionResult:
             return ExtractionResult(facts=[
                 FactStatement(text=fact_seafood, evidence="我对海鲜过敏"),
@@ -299,7 +298,7 @@ def test_4_retraction_delete_and_restore():
 
     # 撤回请求
     user_input = "忘掉我的家庭住址"
-    async def mock_invoke(prompt: str, schema: Type):
+    async def mock_invoke(prompt: str, schema: type):
         if schema is ExtractionResult:
             return ExtractionResult(retractions=[
                 RetractionStatement(text="用户的家庭住址", evidence="忘掉我的家庭住址")
@@ -357,14 +356,14 @@ def test_5_guards():
     assert ok is False
 
     # 5.2 证据不是用户原话子串 -> 拦截不写
-    async def mock_bad_evidence(prompt: str, schema: Type):
+    async def mock_bad_evidence(prompt: str, schema: type):
         return ExtractionResult(facts=[FactStatement(text="用户家在北京", evidence="不存在的证据")])
     extractor._invoke_structured = mock_bad_evidence
     asyncio.run(extractor.extract_and_store_memory("今天天气真好", user_id=U))
     assert len(store.list_memories(include_inactive=True, user_id=U)) == 0
 
     # 5.3 文本含非法字符 -> 拦截不写
-    async def mock_bad_text(prompt: str, schema: Type):
+    async def mock_bad_text(prompt: str, schema: type):
         return ExtractionResult(facts=[FactStatement(text="用户住在<北京>", evidence="北京")])
     extractor._invoke_structured = mock_bad_text
     asyncio.run(extractor.extract_and_store_memory("我住在北京", user_id=U))
@@ -408,9 +407,9 @@ def test_5_guards():
 
 def test_6_input_isolation():
     """6. 输入隔离：剥除 <long_term_memory> 块、超长/空文本直接跳过不调 LLM。"""
-    captured_prompts: List[str] = []
+    captured_prompts: list[str] = []
 
-    async def mock_invoke(prompt: str, schema: Type):
+    async def mock_invoke(prompt: str, schema: type):
         captured_prompts.append(prompt)
         return ExtractionResult()
 
@@ -442,14 +441,14 @@ def test_7_fail_closed():
     store.init_memory_collection()
 
     # 7.1 返回 None
-    async def mock_none(prompt: str, schema: Type):
+    async def mock_none(prompt: str, schema: type):
         return None
     extractor._invoke_structured = mock_none
     asyncio.run(extractor.extract_and_store_memory("我家在台北市信义区市府路1号", user_id=U))
     assert len(store.list_memories(include_inactive=True, user_id=U)) == 0
 
     # 7.2 抛异常
-    async def mock_raise(prompt: str, schema: Type):
+    async def mock_raise(prompt: str, schema: type):
         raise RuntimeError("Simulated LLM network crash")
     extractor._invoke_structured = mock_raise
     asyncio.run(extractor.extract_and_store_memory("我家在台北市信义区市府路1号", user_id=U))
@@ -464,7 +463,7 @@ def test_8_concurrency_supersede():
     old_id = store.add_memory("用户初始地址：台北市", evidence="台北市", user_id=U)
     assert old_id is not None
 
-    def worker(i: int) -> Optional[int]:
+    def worker(i: int) -> int | None:
         return store.supersede_memory(
             old_id=old_id,
             new_text=f"用户更新地址_{i}：北京朝阳",
@@ -621,7 +620,7 @@ def test_11_extractor_and_injector_per_user():
     addr = "用户家住在台北市信义区市府路1号"
     said = "我家住在台北市信义区市府路1号"
 
-    async def mock_invoke(prompt: str, schema: Type):
+    async def mock_invoke(prompt: str, schema: type):
         if schema is ExtractionResult:
             return ExtractionResult(facts=[FactStatement(text=addr, evidence="台北市信义区市府路1号")])
         return ReconcileResult(actions=[])

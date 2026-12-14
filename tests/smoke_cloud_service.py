@@ -70,8 +70,17 @@ _stub(app.memory, "injector", build_initial_messages=_fake_build_initial_message
 _stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
 _stub(app.services, "startup", run_global_database_init=lambda: None)
 
+from _fake_modal import FakeModal  # noqa: E402
 from app import config  # noqa: E402
-from app.infra import browser_service, checkpointer, host_shell, mcp_service, milvus_client, modal_sandbox, session_store  # noqa: E402
+from app.infra import (  # noqa: E402
+    browser_service,
+    checkpointer,
+    host_shell,
+    mcp_service,
+    milvus_client,
+    modal_sandbox,
+    session_store,
+)
 from app.infra import sandbox as docker_sandbox  # noqa: E402
 from app.infra.session_store import SessionStore  # noqa: E402
 from app.services import chat_service as cs  # noqa: E402
@@ -80,7 +89,6 @@ from app.tools import amap  # noqa: E402
 from app.utils import files as F  # noqa: E402
 from app.utils.files import IncomingFile  # noqa: E402
 from app.utils.identity import Identity, owner_identity, resolve_platform_user  # noqa: E402
-from _fake_modal import FakeModal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MB = 1024 * 1024

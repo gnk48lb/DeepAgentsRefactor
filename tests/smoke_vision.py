@@ -28,7 +28,7 @@ import tempfile
 import traceback
 import types
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -41,12 +41,17 @@ os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 
 import httpx
+from deepagents import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from langchain.agents.middleware import ModelRequest, ToolCallLimitMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from PIL import Image
-from deepagents import create_deep_agent, register_harness_profile, HarnessProfile, GeneralPurposeSubagentProfile
 
 # ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus（同 smoke_chat_service）──
 # injector 是真实的；它依赖的 memory.store 换成记录调用的桩（search_memory 只记 query，返回空）。
@@ -810,10 +815,10 @@ def test_v4_file_staging_backward_compatible():
 class VisionModel(BaseChatModel):
     """按调用次数依次返回：handler(n, messages) 优先于 steps；返回 str 当纯文字回复；handler 里可以直接抛异常。
     calls 记录每次调用收到的完整消息列表（已经是水合之后、真正发给模型的样子）。只用 ainvoke，所以只实现 _agenerate。"""
-    steps: List[Any] = []
-    handler: Optional[Any] = None
+    steps: list[Any] = []
+    handler: Any | None = None
     idx: int = 0
-    calls: List[Any] = []
+    calls: list[Any] = []
 
     @property
     def _llm_type(self) -> str:

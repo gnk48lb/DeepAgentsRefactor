@@ -1,4 +1,5 @@
 from app import bootstrap
+
 bootstrap.apply()
 
 import nonebot

@@ -18,8 +18,9 @@
 """
 
 import contextvars
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage
@@ -45,11 +46,11 @@ class SteerSession:
     store: Any                                   # 只用 get_pending_events(session_id)
     consumed_seq: int = 0                        # 本轮已送入模型的最大 user_message seq
     # L5 注入：async (messages, event) -> messages，给并入的消息补上它前面上传的文件清单；不得抛异常
-    enrich: Optional[Callable[[list, Any], Awaitable[list]]] = None
+    enrich: Callable[[list, Any], Awaitable[list]] | None = None
     injected_texts: list[str] = field(default_factory=list)      # 被并入消息的原话（不含带图的），供记忆提取
 
 
-_current: contextvars.ContextVar[Optional[SteerSession]] = contextvars.ContextVar("steer_session", default=None)
+_current: contextvars.ContextVar[SteerSession | None] = contextvars.ContextVar("steer_session", default=None)
 
 
 def begin(
@@ -57,7 +58,7 @@ def begin(
     store: Any,
     *,
     initial_seq: int = 0,
-    enrich: Optional[Callable[[list, Any], Awaitable[list]]] = None,
+    enrich: Callable[[list, Any], Awaitable[list]] | None = None,
 ) -> tuple[SteerSession, contextvars.Token]:
     """wake 在开始处理事件前调用；返回的 token 交给 end()。必须在同一个 task 里配对调用。"""
     steer = SteerSession(session_id=session_id, store=store, consumed_seq=initial_seq, enrich=enrich)
@@ -71,7 +72,7 @@ def end(token: contextvars.Token) -> None:
         _current.set(None)
 
 
-def current() -> Optional[SteerSession]:
+def current() -> SteerSession | None:
     """没有调用过 begin() 的上下文（desktop、定时任务、单元测试）里是 None。"""
     return _current.get()
 
@@ -80,7 +81,7 @@ def _wrap(text: str) -> str:
     return f"{_FOLLOWUP_NOTICE}\n{text}"
 
 
-async def pull_pending(steer: Optional[SteerSession] = None) -> list[HumanMessage]:
+async def pull_pending(steer: SteerSession | None = None) -> list[HumanMessage]:
     """取出 seq 大于 consumed_seq 的待处理 user_message，包成 HumanMessage 返回（中间件与发前复查共用）。
 
     必须“先 await 后推进游标”：enrich 期间被取消 / 超时，补充仍是未消费状态，能由它自己接管，不会被悄悄吞掉。

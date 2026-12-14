@@ -20,7 +20,8 @@ import asyncio
 import contextvars
 import re
 import time
-from typing import Any, Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage
@@ -52,7 +53,7 @@ _PATHLIKE = re.compile(r"(?:^|[\s(（])/(?:work|skills|_artifacts|tmp|home|mnt)\
 _INTERNAL = re.compile(r"(?:Knowledge|Map|Media|Code|File|Desktop|Browser|SQL)Agent|sub-?agent|task\s*工具|调用\s*task", re.IGNORECASE)
 
 
-def sanitize(text: str, max_chars: int) -> Optional[str]:
+def sanitize(text: str, max_chars: int) -> str | None:
     """把模型写的进度句整成可发的一行；不合格返回 None（调用方改用模板或不发）。纯函数。
 
     只做无损整形（取首行、去 Markdown 标记、压空白、截断）；含泄露内容（代码围栏、URL、像文件名的词、沙箱路径、内部专家名）
@@ -116,11 +117,11 @@ class ProgressChannel:
         self.clock, self.sleep = clock, sleep
         self.sent = 0                                   # 已发（含在途 / 失败）条数，保守计数
         self.last_text = ""
-        self.last_sent_at: Optional[float] = None
-        self._pending: Optional[tuple[str, str]] = None  # (text, source)
+        self.last_sent_at: float | None = None
+        self._pending: tuple[str, str] | None = None  # (text, source)
         self._due = 0.0
         self._tasks: set[asyncio.Task] = set()
-        self._inflight: Optional[asyncio.Task] = None
+        self._inflight: asyncio.Task | None = None
         self._closed = False
         self._broken = False
         self._lock = asyncio.Lock()
@@ -216,8 +217,8 @@ class ProgressChannel:
 
 # ── contextvars ───────────────────────────────────────────
 
-_sink: contextvars.ContextVar[Optional[ProgressSink]] = contextvars.ContextVar("progress_sink", default=None)
-_channel: contextvars.ContextVar[Optional[ProgressChannel]] = contextvars.ContextVar("progress_channel", default=None)
+_sink: contextvars.ContextVar[ProgressSink | None] = contextvars.ContextVar("progress_sink", default=None)
+_channel: contextvars.ContextVar[ProgressChannel | None] = contextvars.ContextVar("progress_channel", default=None)
 
 
 def bind_sink(sink: ProgressSink) -> contextvars.Token:
@@ -232,11 +233,11 @@ def reset_sink(token: contextvars.Token) -> None:
         _sink.set(None)
 
 
-def current_sink() -> Optional[ProgressSink]:
+def current_sink() -> ProgressSink | None:
     return _sink.get()
 
 
-def begin(session_id: str = "") -> tuple[Optional[ProgressChannel], Optional[contextvars.Token]]:
+def begin(session_id: str = "") -> tuple[ProgressChannel | None, contextvars.Token | None]:
     """wake 在开始处理事件前调用。没有绑定 sink（desktop、CLI 没开、定时任务、单元测试）时返回 (None, None)。
     阈值取调用当时的 config 值。必须在同一个 task 里与 end() 配对。"""
     sink = _sink.get()
@@ -253,7 +254,7 @@ def begin(session_id: str = "") -> tuple[Optional[ProgressChannel], Optional[con
     return channel, _channel.set(channel)
 
 
-def end(token: Optional[contextvars.Token]) -> None:
+def end(token: contextvars.Token | None) -> None:
     if token is None:
         return
     try:
@@ -262,13 +263,13 @@ def end(token: Optional[contextvars.Token]) -> None:
         _channel.set(None)
 
 
-def current() -> Optional[ProgressChannel]:
+def current() -> ProgressChannel | None:
     return _channel.get()
 
 
 # ── 中间件 ────────────────────────────────────────────────
 
-def _last_ai(response: Any) -> Optional[AIMessage]:
+def _last_ai(response: Any) -> AIMessage | None:
     """awrap_model_call 的返回值可能是 ModelResponse / ExtendedModelResponse / 直接一条 AIMessage。"""
     if isinstance(response, AIMessage):
         return response

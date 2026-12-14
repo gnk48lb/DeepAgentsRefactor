@@ -2,7 +2,9 @@
 
 import os
 import threading
+
 from pymilvus import MilvusClient
+
 from app import config
 from app.infra import lite_manifest
 

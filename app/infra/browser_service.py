@@ -3,7 +3,9 @@
 import json
 import os
 import urllib.parse
+
 import httpx
+
 from app import config
 
 # browser_use 只在 init_browser / run_browser_task 里惰性导入：cloud 形态的 knowledge_tools 只需要本模块的
@@ -28,13 +30,13 @@ async def init_browser():
         from browser_use import Browser
 
         user_data_dir = config.BROWSER_PROFILE_DIR
-        
+
         print(f"\n[BrowserService] 🚀 正在启动可见模式浏览器...")
         print(f"[BrowserService] 📂 数据目录: {user_data_dir}")
-        
+
         # 确保目录存在
         os.makedirs(user_data_dir, exist_ok=True)
-        
+
         try:
             # 在 0.12.6 版本中，Browser (BrowserSession) 直接接受配置参数
             _browser = Browser(
@@ -123,7 +125,7 @@ async def run_browser_task(task_description: str) -> str:
         import re
         workspace_raw = config.WORKSPACE_DIR
         workspace_abs = os.path.abspath(workspace_raw)
-        
+
         # ⭐【核心修复】：仅将相对路径形式的 workspace 替换为绝对路径
         task_description_abs = re.sub(
             r"(?<![\w:/\\.])workspace([\\/])",
@@ -140,12 +142,12 @@ async def run_browser_task(task_description: str) -> str:
                 for f in files:
                     fp = os.path.join(root, f)
                     available_paths.extend([os.path.abspath(fp), fp])
-        
+
         cleaned_paths = []
         for p in set(available_paths):
             if isinstance(p, str):
                 cleaned_paths.extend([p, p.replace('/', '\\'), p.replace('\\', '/')])
-                
+
         final_whitelist = list(set(cleaned_paths))
 
         # 实例化 Agent，传入被绝对化后的任务文本与底层操作规则
@@ -156,9 +158,9 @@ async def run_browser_task(task_description: str) -> str:
             available_file_paths=final_whitelist,
             extend_system_message=BROWSER_ACTION_RULES,
         )
-        
+
         result = await agent.run()
-        
+
         final_result = result.final_result()
         if final_result:
             return final_result
@@ -168,7 +170,7 @@ async def run_browser_task(task_description: str) -> str:
         error_msg = f"BrowserAgent 执行失败: {str(e)}"
         print(f"\n[BrowserAgent Error]\n{traceback.format_exc()}")
         return error_msg
-        
+
 async def fetch_generic_webpage_content(url: str) -> str:
     """使用 Tavily Extract API 云端提取网页 Markdown 内容 (L1)"""
     clean_url = (url or "").strip()

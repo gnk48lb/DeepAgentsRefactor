@@ -5,19 +5,18 @@
 
 """
 
+import asyncio
 import json
 import os
 import re
 import sys
-import asyncio
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import anyio
-from mcp.shared.exceptions import McpError
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
+from mcp.shared.exceptions import McpError
 
 from app import config
 
@@ -27,11 +26,11 @@ from app import config
 _CONFIG_PATH = Path(config.PROJECT_ROOT) / "mcp_servers.json"
 
 # ── 全局单例与常驻 Runner ─────────────────────────────────────────────────────
-_mcp_client: Optional[MultiServerMCPClient] = None
+_mcp_client: MultiServerMCPClient | None = None
 # 存储所有工具；每个工具对象均携带 __mcp_server__ 属性
-_all_mcp_tools: Optional[List[BaseTool]] = None
+_all_mcp_tools: list[BaseTool] | None = None
 # 服务名称 -> 专属后台 Runner
-_runners: Dict[str, "_ServerRunner"] = {}
+_runners: dict[str, "_ServerRunner"] = {}
 
 
 # ── 配置加载与占位符替换 ──────────────────────────────────────────────────────
@@ -77,7 +76,7 @@ def _load_mcp_config() -> dict:
             f"请确保项目根目录中存在 mcp_servers.json。"
         )
 
-    with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(_CONFIG_PATH, encoding="utf-8") as f:
         raw: dict = json.load(f)
 
     resolved = _resolve_config_node(raw)
@@ -102,13 +101,13 @@ class _ServerRunner:
     def __init__(self, name: str, client: MultiServerMCPClient):
         self.name = name
         self.client = client
-        self.tools: Dict[str, BaseTool] = {}  # 工具名 -> 绑定在当前活会话上的原始工具
+        self.tools: dict[str, BaseTool] = {}  # 工具名 -> 绑定在当前活会话上的原始工具
         self.ready = asyncio.Event()
-        self.last_error: Optional[BaseException] = None
+        self.last_error: BaseException | None = None
         self.generation = 0                   # 每次(重新)连接成功 +1
         self._cmd: asyncio.Queue[str] = asyncio.Queue()  # "restart" / "stop"
         self._restart_lock = asyncio.Lock()
-        self.task: Optional[asyncio.Task] = None
+        self.task: asyncio.Task | None = None
 
     def start(self):
         self.task = asyncio.create_task(self._run(), name=f"mcp-{self.name}")
@@ -152,7 +151,7 @@ class _ServerRunner:
             await self._cmd.put("stop")
             try:
                 await asyncio.wait_for(self.task, timeout)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self.task.cancel()
                 try:
                     await self.task
@@ -177,7 +176,7 @@ async def _call_raw_tool(server_name: str, tool_name: str, tool_input: dict):
             raise RuntimeError(f"MCP 服务 '{server_name}' 当前不可用: {err_detail}")
         try:
             return await asyncio.wait_for(raw.ainvoke(tool_input), timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await runner.restart(gen)        # 回收卡死的进程；本次调用不重试（可能已有副作用）
             raise RuntimeError(
                 f"MCP 工具 '{tool_name}' 超过 {timeout}s 未返回，已重启 {server_name} 服务"
@@ -299,15 +298,15 @@ async def initialize_mcp() -> None:
     async def _wait_runner(r: _ServerRunner):
         try:
             await asyncio.wait_for(r.ready.wait(), timeout=config.MCP_STARTUP_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             r.last_error = TimeoutError(f"启动连接超时（超过 {config.MCP_STARTUP_TIMEOUT_SECONDS} 秒）")
             await r.stop()
 
     await asyncio.gather(*(_wait_runner(r) for r in _runners.values()))
 
     # 对成功的服务包装第一代工具
-    all_wrapped: List[BaseTool] = []
-    server_tool_counts: Dict[str, int] = {}
+    all_wrapped: list[BaseTool] = []
+    server_tool_counts: dict[str, int] = {}
 
     for sname in server_names:
         runner = _runners[sname]
@@ -353,14 +352,14 @@ async def shutdown_mcp() -> None:
 
 # ── 公开 API ──────────────────────────────────────────────────────────────────
 
-def get_all_mcp_tools() -> List[BaseTool]:
+def get_all_mcp_tools() -> list[BaseTool]:
     """返回所有已加载且已打标的 MCP 工具。须在 initialize_mcp() 完成后调用。"""
     if _all_mcp_tools is None:
         return []
     return _all_mcp_tools
 
 
-def get_tools_by_server(server_name: str) -> List[BaseTool]:
+def get_tools_by_server(server_name: str) -> list[BaseTool]:
     """按服务名称过滤工具，利用 __mcp_server__ 属性精准分流。
 
     Args:

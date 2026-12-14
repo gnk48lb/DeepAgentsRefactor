@@ -14,7 +14,10 @@
 （tests/smoke_architecture.py 的轻量导入测试会检查）。
 """
 
-from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain.agents.middleware import (
+    ModelCallLimitMiddleware,
+    ToolCallLimitMiddleware,
+)
 
 from app import config
 

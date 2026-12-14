@@ -15,8 +15,8 @@
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Optional
 
 from app import config
 from app.infra import schedule_store, session_store
@@ -47,7 +47,7 @@ class PushError(Exception):
 
     code 是平台错误码（可为 None），detail 是简短说明（不含任务正文）。"""
 
-    def __init__(self, kind: str, code: Optional[int] = None, detail: str = ""):
+    def __init__(self, kind: str, code: int | None = None, detail: str = ""):
         super().__init__(kind, code, detail)
         self.kind = kind
         self.code = code
@@ -95,7 +95,7 @@ class _Scheduler:
         self.wake = asyncio.Event()
         self.push_lock = asyncio.Lock()
         self.last_push = 0.0                           # time.monotonic()，全局推送节流用
-        self.main_task: Optional[asyncio.Task] = None
+        self.main_task: asyncio.Task | None = None
         self.tasks: set[asyncio.Task] = set()          # 正在执行的任务（占并发名额）
         self.side_tasks: set[asyncio.Task] = set()     # “错过 / 被中断”的通知（不占名额）
         self.inflight: dict[int, schedule_store.Claim] = {}
@@ -158,7 +158,7 @@ class _Scheduler:
                 delay = 5.0
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=delay)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             self.wake.clear()
 
@@ -197,7 +197,7 @@ class _Scheduler:
 
     # ── 执行一次 ──────────────────────────────────────────────
 
-    def _finish(self, run_id: int, status: str, **kwargs) -> Optional[schedule_store.Job]:
+    def _finish(self, run_id: int, status: str, **kwargs) -> schedule_store.Job | None:
         """收尾一个 run；存储出错只打印，不向上抛（任务已被删除时 finish_run 本身返回 None）。"""
         if status == "failed" and "max_failures" not in kwargs:
             kwargs["max_failures"] = config.SCHEDULER_MAX_CONSECUTIVE_FAILURES
@@ -274,7 +274,7 @@ class _Scheduler:
                     ),
                     timeout=total_timeout,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 return AgentRunResult(False, "", "timeout")
             except Exception as e:
                 print(f"[scheduler] job={_tag(job.id)} run_turn 抛出异常: {type(e).__name__}")
@@ -391,7 +391,7 @@ class _Scheduler:
 
 # ── 模块级接口 ──────────────────────────────────────────────
 
-_current: Optional[_Scheduler] = None
+_current: _Scheduler | None = None
 
 
 def start(*, run_turn: RunTurn, push: Push, cli: bool = False, clock: Callable[[], float] = time.time) -> None:

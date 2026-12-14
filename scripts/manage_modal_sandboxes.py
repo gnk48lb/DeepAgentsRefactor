@@ -13,6 +13,7 @@ MODAL_MAX_LIFETIME_SECONDS，可以用本脚本提前清理。只会碰带 svc=g
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse

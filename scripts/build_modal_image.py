@@ -17,13 +17,14 @@
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse
 import io
 import re
 import sys
-from typing import Any, Optional
+from typing import Any
 
 from PIL import Image
 
@@ -74,7 +75,7 @@ class _Check:
         (self.ok if condition else self.fail)(label, detail)
 
 
-def _run(sb: Any, argv: tuple, timeout: int = 120) -> tuple[Optional[int], str, str]:
+def _run(sb: Any, argv: tuple, timeout: int = 120) -> tuple[int | None, str, str]:
     """在验收沙箱里跑一条命令，返回 (退出码, stdout, stderr)。"""
     proc = sb.exec(*argv, workdir="/work", timeout=timeout, text=True)
     out = "".join(proc.stdout)

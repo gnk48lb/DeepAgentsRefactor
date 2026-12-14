@@ -6,16 +6,17 @@ Provides colored, framed, and hierarchical visual traces of LLM invocations,
 tool executions, subagent delegations, thinking processes, and HITL interrupts.
 """
 
+import json
+import re
 import sys
 import threading
 import time
-import json
-import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import BaseMessage, SystemMessage
+
 from app import config
 from app.utils.text import extract_text
 
@@ -90,7 +91,7 @@ def is_metrics_enabled() -> bool:
 _metrics_lock = threading.Lock()
 
 
-def _append_metric(record: Dict[str, Any]) -> None:
+def _append_metric(record: dict[str, Any]) -> None:
     """追加一行 JSON 指标到 config.LLM_METRICS_PATH；任何异常静默吞掉，绝不影响主流程"""
     if not is_metrics_enabled():
         return
@@ -106,7 +107,7 @@ def _append_metric(record: Dict[str, Any]) -> None:
         pass
 
 
-def _ns_and_thread(metadata: Optional[Dict[str, Any]]) -> tuple:
+def _ns_and_thread(metadata: dict[str, Any] | None) -> tuple:
     """从回调 metadata 取 langgraph 命名空间与线程 id
 
     on_llm_end 的 kwargs 里没有 metadata（只有 run_id / parent_run_id / tags），
@@ -118,7 +119,7 @@ def _ns_and_thread(metadata: Optional[Dict[str, Any]]) -> tuple:
     return str(md.get("langgraph_checkpoint_ns", "") or ""), str(md.get("thread_id", "") or "")
 
 
-def _user_of(metadata: Optional[Dict[str, Any]]) -> str:
+def _user_of(metadata: dict[str, Any] | None) -> str:
     """从回调 metadata 取这次 LLM 调用属于哪个用户（chat_service 的 _run_config 把 user_id 写进了 configurable，
     LangChain 会把 configurable 里的原生类型值带进回调 metadata）。取不到记空串。
     和 _ns_and_thread 一样，必须在 *_start 阶段取：on_llm_end 的 kwargs 里没有 metadata。"""
@@ -126,7 +127,7 @@ def _user_of(metadata: Optional[Dict[str, Any]]) -> str:
     return str(md.get("user_id", "") or "")
 
 
-def _usage_numbers(usage: Any) -> Dict[str, int]:
+def _usage_numbers(usage: Any) -> dict[str, int]:
     """从 usage_metadata 取四个数值（含缓存读写），拿不到一律记 0"""
 
     def _pick(obj: Any, key: str) -> Any:
@@ -148,7 +149,7 @@ def _usage_numbers(usage: Any) -> Dict[str, int]:
     return out
 
 
-def _model_name_of(serialized: Any, kwargs: Optional[Dict[str, Any]] = None) -> str:
+def _model_name_of(serialized: Any, kwargs: dict[str, Any] | None = None) -> str:
     """从 serialized / invocation_params 里取模型名（取不到返回 unknown-model）"""
     model_name = "unknown-model"
     if isinstance(serialized, dict):
@@ -192,7 +193,7 @@ def _desensitize_obj(obj: Any) -> Any:
     return obj
 
 
-def _format_preview(obj: Any, max_chars: Optional[int] = None) -> str:
+def _format_preview(obj: Any, max_chars: int | None = None) -> str:
     """
     Base64 与超长内容脱敏截断器：
     - 将 Base64 图片替换为 <Base64 Image> 或 <Base64 Data, len=...>
@@ -275,7 +276,7 @@ def print_box(title: str, content: str, color: str = FG_CYAN, border_width: int 
         pass
 
 
-def print_banner(lines: List[str], color: str = FG_CYAN, border_width: int = 72) -> None:
+def print_banner(lines: list[str], color: str = FG_CYAN, border_width: int = 72) -> None:
     """
     使用双线 Unicode 边框输出重要阶段横幅：
     ╔════════════════════════════════════════════════════
@@ -294,7 +295,7 @@ def print_banner(lines: List[str], color: str = FG_CYAN, border_width: int = 72)
         pass
 
 
-def _identify_agent(messages: Any, metadata: Optional[Dict[str, Any]], serialized: Optional[Dict[str, Any]]) -> str:
+def _identify_agent(messages: Any, metadata: dict[str, Any] | None, serialized: dict[str, Any] | None) -> str:
     """从上下文消息特征、metadata 与 serialized 中识别调用 LLM 的角色名"""
     try:
         # 1. 尝试从 messages 中提取系统提示词与首条消息特征
@@ -372,18 +373,18 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
 
     def __init__(self):
         super().__init__()
-        self._llm_runs: Dict[UUID, Dict[str, Any]] = {}
-        self._tool_runs: Dict[UUID, Dict[str, Any]] = {}
+        self._llm_runs: dict[UUID, dict[str, Any]] = {}
+        self._tool_runs: dict[UUID, dict[str, Any]] = {}
 
     def on_chat_model_start(
         self,
-        serialized: Dict[str, Any],
-        messages: List[List[BaseMessage]],
+        serialized: dict[str, Any],
+        messages: list[list[BaseMessage]],
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
-        tags: Optional[List[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Any:
         try:
@@ -415,13 +416,13 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
 
     def on_llm_start(
         self,
-        serialized: Dict[str, Any],
-        prompts: List[str],
+        serialized: dict[str, Any],
+        prompts: list[str],
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
-        tags: Optional[List[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Any:
         try:
@@ -459,8 +460,8 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         response: Any,
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
-        tags: Optional[List[str]] = None,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> Any:
         try:
@@ -610,8 +611,8 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         error: BaseException,
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
-        tags: Optional[List[str]] = None,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> Any:
         try:
@@ -636,14 +637,14 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
 
     def on_tool_start(
         self,
-        serialized: Dict[str, Any],
+        serialized: dict[str, Any],
         input_str: str,
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
-        tags: Optional[List[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        inputs: Optional[Dict[str, Any]] = None,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        inputs: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Any:
         try:
@@ -680,7 +681,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         output: Any,
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
+        parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> Any:
         try:
@@ -709,7 +710,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         error: BaseException,
         *,
         run_id: UUID,
-        parent_run_id: Optional[UUID] = None,
+        parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> Any:
         try:

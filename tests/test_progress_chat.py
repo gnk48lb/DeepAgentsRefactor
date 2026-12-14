@@ -16,14 +16,19 @@ import shutil
 import tempfile
 import time
 import types
-from typing import Any, List, Optional
+from typing import Any
 
 import pytest
+from deepagents import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from deepagents import create_deep_agent, register_harness_profile, HarnessProfile, GeneralPurposeSubagentProfile
 
 # ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus（同 smoke_steering）──
 import app
@@ -77,9 +82,9 @@ register_harness_profile(
 
 class ProgressChatModel(BaseChatModel):
     """steps 依次返回（AIMessage / str）；handler(messages) 优先；pauses[i] 是第 i 次调用前先睡多久（秒）。"""
-    steps: List[Any] = []
-    pauses: List[float] = []
-    handler: Optional[Any] = None
+    steps: list[Any] = []
+    pauses: list[float] = []
+    handler: Any | None = None
     idx: int = 0
 
     @property

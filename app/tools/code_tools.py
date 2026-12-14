@@ -9,6 +9,7 @@
 
 import traceback
 import typing
+
 from langchain_core.tools import StructuredTool, tool
 
 from app import config

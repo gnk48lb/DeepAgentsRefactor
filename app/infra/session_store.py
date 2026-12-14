@@ -20,9 +20,10 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any
 
 from app import config
 from app.utils.identity import OWNER_USER_ID, validate_user_id
@@ -92,7 +93,7 @@ class SessionInfo:
     user_id: str
     turns: int = 0      # user_message 事件数（仅 list_sessions / get_session 填充）
     events: int = 0     # 事件总数
-    archived_at: Optional[float] = None    # 非空 = 已归档（软删除，聊天链路里不可见）
+    archived_at: float | None = None    # 非空 = 已归档（软删除，聊天链路里不可见）
 
     @property
     def short_id(self) -> str:
@@ -120,12 +121,12 @@ class SessionEvent:
     ts: float
     type: str
     payload: dict
-    event_key: Optional[str] = None
+    event_key: str | None = None
 
 
 @dataclass(frozen=True)
 class TurnState:
-    user_text: Optional[str]
+    user_text: str | None
     outbox: list
 
 
@@ -292,8 +293,8 @@ class SessionStore:
         return self.get_session(sid)  # type: ignore[return-value]
 
     def get_session(
-        self, session_id: str, *, user_id: Optional[str] = None, include_archived: bool = False
-    ) -> Optional[SessionInfo]:
+        self, session_id: str, *, user_id: str | None = None, include_archived: bool = False
+    ) -> SessionInfo | None:
         """传了 user_id 而会话不属于该用户时返回 None。不传 user_id 只用于“先查归属再决定怎么做”的内部场景（如 wake）。
         已归档的会话默认一律不返回（无论传没传 user_id：wake / recover_orphans 的无 user_id 查询也唤不醒它）；
         include_archived=True 只给运维脚本用。"""
@@ -319,14 +320,14 @@ class SessionStore:
         return [self._session_from_row(r) for r in rows]
 
     @staticmethod
-    def _archived_clause(archived: Optional[bool], col: str = "archived_at") -> str:
+    def _archived_clause(archived: bool | None, col: str = "archived_at") -> str:
         """运维接口的归档过滤：None 不过滤（全部），True 只要已归档，False 只要未归档。"""
         if archived is None:
             return ""
         return f" AND {col} IS NOT NULL" if archived else f" AND {col} IS NULL"
 
     def list_sessions_any(
-        self, limit: int = 50, *, user_id: Optional[str] = None, archived: Optional[bool] = None
+        self, limit: int = 50, *, user_id: str | None = None, archived: bool | None = None
     ) -> list[SessionInfo]:
         """仅供运维脚本：跨用户列出会话（user_id 给了就只列该用户的）。archived=None 含已归档（保持原有行为），True 只列已归档，False 只列未归档。
         聊天链路不要用。"""
@@ -342,7 +343,7 @@ class SessionStore:
             rows = self._conn.execute(sql, args).fetchall()
         return [self._session_from_row(r) for r in rows]
 
-    def count_sessions(self, *, user_id: Optional[str] = None, archived: Optional[bool] = None) -> int:
+    def count_sessions(self, *, user_id: str | None = None, archived: bool | None = None) -> int:
         """user_id=None 表示全部用户，仅运维用。archived=None 数全部（保持原有行为），True 只数已归档，False 只数未归档。"""
         where = "1 = 1"
         args: list = []
@@ -353,7 +354,7 @@ class SessionStore:
         with self._lock:
             return self._conn.execute(f"SELECT COUNT(*) FROM sessions WHERE {where}", args).fetchone()[0]
 
-    def _resolve(self, ref: str, user_id: Optional[str], include_archived: bool = False) -> Optional[SessionInfo]:
+    def _resolve(self, ref: str, user_id: str | None, include_archived: bool = False) -> SessionInfo | None:
         """完整 id 或唯一前缀；user_id 不为 None 时，匹配与多义判断都只算该用户自己的会话。
         默认不含已归档会话：精确匹配与前缀匹配两条 SQL 都过滤，否则归档会话会让前缀产生“匹配到 N 个会话”的假歧义。"""
         ref = (ref or "").strip().lower()
@@ -380,12 +381,12 @@ class SessionStore:
             raise ValueError(f"前缀 {ref} 匹配到 {len(rows)} 个会话: " + ", ".join(r["id"][:12] for r in rows))
         return self.get_session(rows[0]["id"], user_id=user_id, include_archived=include_archived)
 
-    def resolve_session(self, ref: str, *, user_id: str) -> Optional[SessionInfo]:
+    def resolve_session(self, ref: str, *, user_id: str) -> SessionInfo | None:
         """完整 id 或唯一前缀，只在该用户自己的未归档会话里找。没有匹配返回 None，多义抛 ValueError。"""
         validate_user_id(user_id)
         return self._resolve(ref, user_id)
 
-    def resolve_session_any(self, ref: str) -> Optional[SessionInfo]:
+    def resolve_session_any(self, ref: str) -> SessionInfo | None:
         """仅供运维脚本：跨用户解析会话 id / 前缀，含已归档的会话。聊天链路不要用。"""
         return self._resolve(ref, None, include_archived=True)
 
@@ -410,7 +411,7 @@ class SessionStore:
                 return row["id"]
             return self.create_session("", activate=True, user_id=user_id).id
 
-    def peek_active_session_id(self, *, user_id: str) -> Optional[str]:
+    def peek_active_session_id(self, *, user_id: str) -> str | None:
         """仅供运维脚本的只读版 get_active_session_id：指针有效（会话存在、归属该用户、未归档）就返回，否则 None。
         不回落、不新建、不写库——list / delete 这类只读或只删的命令不能因为查一下“谁是活动会话”就给用户凭空建出一个会话。"""
         try:
@@ -512,7 +513,7 @@ class SessionStore:
             row = c.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
         return self._user_from_row(row), not existed
 
-    def get_user(self, user_id: str) -> Optional[UserInfo]:
+    def get_user(self, user_id: str) -> UserInfo | None:
         validate_user_id(user_id)
         with self._lock:
             row = self._conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
@@ -524,7 +525,7 @@ class SessionStore:
             rows = self._conn.execute("SELECT * FROM users ORDER BY first_seen ASC, rowid ASC").fetchall()
         return [self._user_from_row(r) for r in rows]
 
-    def resolve_user(self, ref: str) -> Optional[UserInfo]:
+    def resolve_user(self, ref: str) -> UserInfo | None:
         """按 user_id 的完整值或唯一前缀（不区分大小写）解析。没有匹配返回 None，多义抛 ValueError。"""
         ref = (ref or "").strip().lower()
         if not ref:
@@ -562,7 +563,7 @@ class SessionStore:
 
     # ── meta ──────────────────────────────────────────────────
 
-    def _get_meta_locked(self, key: str) -> Optional[str]:
+    def _get_meta_locked(self, key: str) -> str | None:
         row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else None
 
@@ -596,9 +597,9 @@ class SessionStore:
         session_id: str,
         type_: str,
         payload: dict,
-        key: Optional[str],
+        key: str | None,
         now: float,
-    ) -> Optional[int]:
+    ) -> int | None:
         """在已开启的事务里追加事件。同一会话同一 key 已存在则返回 None。"""
         sess = c.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if sess is None:
@@ -620,7 +621,7 @@ class SessionStore:
                 c.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, session_id))
         return seq
 
-    def emit_event(self, session_id: str, type: str, payload: Optional[dict] = None, *, key: Optional[str] = None) -> Optional[int]:
+    def emit_event(self, session_id: str, type: str, payload: dict | None = None, *, key: str | None = None) -> int | None:
         """追加一条事件，返回 seq；带 key 且同一会话已有该 key 时不插入、返回 None（幂等）。"""
         payload = payload or {}
         if key is not None:
@@ -633,13 +634,13 @@ class SessionStore:
             return self._emit_locked(c, session_id, type, payload, key, time.time())
 
     @staticmethod
-    def _type_clause(types: Optional[Iterable[str]], col: str = "type") -> tuple[str, list]:
+    def _type_clause(types: Iterable[str] | None, col: str = "type") -> tuple[str, list]:
         types = [t for t in (types or []) if t]
         if not types:
             return "", []
         return f" AND {col} IN ({','.join('?' for _ in types)})", types
 
-    def get_events(self, session_id: str, *, start_seq: int = 1, limit: int = 50, types: Optional[Iterable[str]] = None) -> list[SessionEvent]:
+    def get_events(self, session_id: str, *, start_seq: int = 1, limit: int = 50, types: Iterable[str] | None = None) -> list[SessionEvent]:
         clause, args = self._type_clause(types)
         with self._lock:
             rows = self._conn.execute(
@@ -648,7 +649,7 @@ class SessionStore:
             ).fetchall()
         return [self._event_from_row(r) for r in rows]
 
-    def get_last_events(self, session_id: str, limit: int = 10, types: Optional[Iterable[str]] = None) -> list[SessionEvent]:
+    def get_last_events(self, session_id: str, limit: int = 10, types: Iterable[str] | None = None) -> list[SessionEvent]:
         """最新 N 条，升序返回。"""
         clause, args = self._type_clause(types)
         with self._lock:
@@ -668,7 +669,7 @@ class SessionStore:
             ).fetchall()
         return [self._event_from_row(r) for r in rows]
 
-    def mark_processed(self, session_id: str, up_to_seq: Optional[int] = None) -> None:
+    def mark_processed(self, session_id: str, up_to_seq: int | None = None) -> None:
         """推进处理游标（只前进不后退）；默认推进到当前最大 seq。"""
         with self._tx() as c:
             if up_to_seq is None:
@@ -685,7 +686,7 @@ class SessionStore:
                 "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?", (session_id,)
             ).fetchone()[0]
 
-    def count_events(self, session_id: str, types: Optional[Iterable[str]] = None) -> int:
+    def count_events(self, session_id: str, types: Iterable[str] | None = None) -> int:
         clause, args = self._type_clause(types)
         with self._lock:
             return self._conn.execute(
@@ -707,9 +708,9 @@ class SessionStore:
         query: str,
         *,
         user_id: str,
-        session_id: Optional[str] = None,
+        session_id: str | None = None,
         limit: int = 10,
-        types: Optional[Iterable[str]] = None,
+        types: Iterable[str] | None = None,
     ) -> list[SessionEvent]:
         """空白分词，全部命中（AND），大小写不敏感（SQLite LIKE 对 ASCII 不区分大小写），最新优先。
         只搜该用户自己的会话（JOIN sessions 过滤；JOIN 之后 id / type 会有歧义，所以事件表统一用别名 e）。"""
@@ -736,7 +737,7 @@ class SessionStore:
 
     # ── 挂起态（取代原来的 _turn_user_text / _pending_outbox 全局变量）──
 
-    def save_turn_state(self, session_id: str, user_text: Optional[str], outbox: list) -> None:
+    def save_turn_state(self, session_id: str, user_text: str | None, outbox: list) -> None:
         with self._tx() as c:
             c.execute(
                 "INSERT INTO turn_state(session_id, user_text, outbox, updated_at) VALUES (?,?,?,?)"
@@ -745,7 +746,7 @@ class SessionStore:
                 (session_id, user_text, json.dumps(outbox or [], ensure_ascii=False), time.time()),
             )
 
-    def load_turn_state(self, session_id: str) -> Optional[TurnState]:
+    def load_turn_state(self, session_id: str) -> TurnState | None:
         with self._lock:
             row = self._conn.execute(
                 "SELECT user_text, outbox FROM turn_state WHERE session_id = ?", (session_id,)
@@ -765,7 +766,7 @@ class SessionStore:
 
 # ── 模块级单例（惰性创建；测试用 set_store 注入，风格同 sandbox.set_docker_client）──
 
-_store: Optional[SessionStore] = None
+_store: SessionStore | None = None
 _store_lock = threading.Lock()
 
 
@@ -777,7 +778,7 @@ def get_store() -> SessionStore:
         return _store
 
 
-def set_store(store: Optional[SessionStore]) -> None:
+def set_store(store: SessionStore | None) -> None:
     global _store
     with _store_lock:
         _store = store

@@ -30,6 +30,7 @@ FAIL 表示前提不满足或出了意外（例如 ① 发不出去、⑥ 居然
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse

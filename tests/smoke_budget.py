@@ -21,7 +21,6 @@ import tempfile
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List
 
 # 保证在项目环境下统一 UTF-8 输出
 if hasattr(sys.stdout, "reconfigure"):
@@ -36,7 +35,10 @@ from deepagents import (  # noqa: E402
     create_deep_agent,
     register_harness_profile,
 )
-from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware  # noqa: E402
+from langchain.agents.middleware import (  # noqa: E402
+    ModelCallLimitMiddleware,
+    ToolCallLimitMiddleware,
+)
 from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage  # noqa: E402
 from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
@@ -44,12 +46,12 @@ from langchain_core.tools import tool  # noqa: E402
 from langgraph.checkpoint.memory import MemorySaver  # noqa: E402
 from langgraph.types import Command  # noqa: E402
 
+from _support import owner_context  # noqa: E402
 from app import config  # noqa: E402
 from app.agents import budget  # noqa: E402
 from app.agents.experts import desktop_agent, file_agent  # noqa: E402
 from app.agents.spec import ExpertSpec  # noqa: E402
 from app.runtime import hitl  # noqa: E402
-from _support import owner_context  # noqa: E402
 
 # 与 smoke_file_agent.py 同款：给 ScriptedModel 注册生产同款 harness profile
 register_harness_profile(
@@ -72,7 +74,7 @@ DA_REPORT = "【内部专家汇报 - 来源：DesktopAgent】"
 
 class ScriptedModel(BaseChatModel):
     """按脚本依次返回 AIMessage（超出脚本长度后重复最后一条）；idx = 模型被调用的次数。"""
-    script: List[AIMessage]
+    script: list[AIMessage]
     idx: int = 0
 
     @property
@@ -82,7 +84,7 @@ class ScriptedModel(BaseChatModel):
     def bind_tools(self, tools, **kw):
         return self
 
-    def _generate(self, messages: List[BaseMessage], stop=None, run_manager=None, **kw) -> ChatResult:
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kw) -> ChatResult:
         msg = self.script[min(self.idx, len(self.script) - 1)]
         self.idx += 1
         return ChatResult(generations=[ChatGeneration(message=msg)])
@@ -524,8 +526,13 @@ def test_d3_desktop_default_budget_under_production_recursion_limit():
 # Group E: CodeAgent (沙箱工作台)
 # ══════════════════════════════════════════════════════════════════════════════
 
+from deepagents.backends.protocol import (
+    ExecuteResponse,
+    FileDownloadResponse,
+    FileUploadResponse,
+)
 from deepagents.backends.sandbox import BaseSandbox
-from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
+
 
 class DummySandbox(BaseSandbox):
     @property

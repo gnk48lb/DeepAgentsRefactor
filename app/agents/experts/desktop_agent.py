@@ -1,19 +1,25 @@
 """Windows 桌面模拟操作专家子图与提示词 (所在层: L4)"""
 
-from typing import Annotated, List
-from typing_extensions import TypedDict
 import operator
 import re
+from typing import Annotated
 
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, ToolMessage, SystemMessage
-from langgraph.graph import StateGraph, START, END
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
+from typing_extensions import TypedDict
 
+from app.agents.budget import tool_limit_for
+from app.agents.prompts import WORKER_BASE_PROMPT
 from app.infra import models
 from app.utils.context import get_request_context, require_owner
 from app.utils.text import extract_text
-from app.agents.prompts import WORKER_BASE_PROMPT
-from app.agents.budget import tool_limit_for
 
 NAME = "DesktopAgent"
 
@@ -51,7 +57,7 @@ def _sanitize_messages_for_llm(messages: list) -> list:
     for msg in messages:
         # 提取核心内容
         content = getattr(msg, "content", "")
-        
+
         # 处理内容格式（仅对 list 形式的多模态 content 做清洗，非 list 维持原样）
         if isinstance(content, list):
             clean_parts = []
@@ -72,7 +78,7 @@ def _sanitize_messages_for_llm(messages: list) -> list:
             sanitized.append(msg.model_copy(update={"content": content}))
         else:
             sanitized.append(msg)
-            
+
     return sanitized
 
 
@@ -134,7 +140,7 @@ def _budget_report(messages, limit: int) -> str:
 # ══════════════════════════════════════════════════════════════════════════════
 
 class DesktopAgentState(TypedDict):
-    messages: Annotated[List[BaseMessage], operator.add]
+    messages: Annotated[list[BaseMessage], operator.add]
 
 
 HISTORICAL_SCREENSHOT_PLACEHOLDER = "（历史截图已省略，请以最新截图为准）"
@@ -197,7 +203,7 @@ def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=No
         max_tool_calls = tool_limit_for(NAME)
 
     tool_map = {t.name: t for t in desktop_tools}
-    
+
     async def da_llm_node(state: DesktopAgentState) -> dict:
         msgs = state["messages"]
         sys_msg = SystemMessage(content=system_prompt)
@@ -234,7 +240,7 @@ def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=No
             if any(k in keys for k in HIGH_RISK_HOTKEYS):
                 is_high_risk = True
                 warning_msg = f"检测到高危按键组合：'{keys}'"
-                
+
         if is_high_risk:
             print(f"\n🔴 \033[91m[DesktopAgent HITL]\033[0m: 危险工具 '{tool_name}' 请求授权...")
             # 使用 interrupt 函数进行安全拦截，并传入友好的提示信息给前端
@@ -245,7 +251,7 @@ def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=No
                 f"参数：{args}\n"
                 f"请回复 Y 授权继续，或回复 N 阻断该操作。"
             )
-            
+
             if isinstance(decision, str) and decision.strip().upper() == "Y":
                 print(f"  ✅ [DesktopAgent HITL] 用户已授权执行高危按键：{keys}")
                 # 执行高危工具
@@ -280,7 +286,7 @@ def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=No
                     result = str(result)
                 except Exception as e:
                     result = f"工具执行出错: {e}"
-                    
+
         return {"messages": [ToolMessage(
             content=result,
             tool_call_id=tc["id"],

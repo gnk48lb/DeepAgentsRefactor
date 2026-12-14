@@ -6,7 +6,13 @@ deepagents Skills 的 backend 装配：把磁盘上的 skills/ 目录暴露成�
 import os
 
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
-from deepagents.backends.protocol import DeleteResult, EditResult, FileUploadResponse, WriteResult
+from deepagents.backends.protocol import (
+    DeleteResult,
+    EditResult,
+    FileUploadResponse,
+    WriteResult,
+)
+
 from app import config
 
 PROJECT_ROOT = config.PROJECT_ROOT

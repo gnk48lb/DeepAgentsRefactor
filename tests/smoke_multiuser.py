@@ -45,6 +45,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
 
+from _support import member_context, owner_context
 from app import config
 from app.infra import session_store
 from app.infra.session_store import SessionStore
@@ -66,7 +67,6 @@ from app.utils.identity import (
     resolve_platform_user,
     validate_user_id,
 )
-from _support import member_context, owner_context
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -899,6 +899,7 @@ def test_17_run_host_command_requires_owner():
 def test_18_markitdown_requires_owner():
     """8.2 convert_to_markdown（markitdown_tool.build_tools 的 _run）：无上下文 / member 被拒，底层 MCP 工具不被调用。"""
     from langchain_core.tools import StructuredTool
+
     from app.tools import markitdown_tool
 
     inner_calls = []
@@ -1077,6 +1078,7 @@ def test_22_metrics_record_carries_user():
 def _load_chat_plugin():
     """不启动 NoneBot：把 on_message / get_driver 换成桩后，按文件路径加载 plugins/chat.py，拿到真实的 handle_chat。"""
     import importlib.util
+
     import nonebot
 
     class _Driver:
@@ -1107,6 +1109,7 @@ def test_23_qq_plugin_c2c_only_and_identity():
     owner 的 openid 归一为 owner；被 /stop 中止的轮（None）不再回复。"""
     import contextlib
     import io
+
     from nonebot.adapters.qq.event import (
         C2CMessageCreateEvent,
         DirectMessageCreateEvent,
@@ -1116,6 +1119,7 @@ def test_23_qq_plugin_c2c_only_and_identity():
     from nonebot.adapters.qq.message import Message, MessageSegment
     from nonebot.adapters.qq.models import FriendAuthor
     from nonebot.exception import FinishedException
+
     from app.services.chat_service import ChatReply
 
     mod = _load_chat_plugin()
@@ -1211,10 +1215,12 @@ def test_24_qq_push_error_mapping():
     """8.8 plugins/chat.py 的 _qq_push：无 msg_id 的纯文本主动消息；错误码 / 异常分类；URL 被抹掉；日志里 openid 只显示前 8 位。"""
     import contextlib
     import io
+
     import nonebot
     from nonebot.adapters.qq import Bot as QQBot
     from nonebot.adapters.qq import exception as qq_exc
     from nonebot.drivers import Response
+
     from app.services.scheduler_service import PushError
 
     mod = _load_chat_plugin()
@@ -1329,6 +1335,7 @@ def test_25_plugin_scheduler_hooks():
     开关关闭、初始化失败、启动 / 停止抛异常时都不影响主流程。"""
     import contextlib
     import io
+
     from app import config as cfg
 
     mod = _load_chat_plugin()

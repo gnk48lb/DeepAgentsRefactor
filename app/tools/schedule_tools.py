@@ -9,7 +9,6 @@
 
 import time
 import unicodedata
-from typing import Optional
 
 from langchain_core.tools import tool
 
@@ -53,7 +52,7 @@ def _clean(text, *, keep_newlines: bool) -> str:
     return " ".join(cleaned.split())
 
 
-def _caller() -> tuple[Optional[RequestContext], str]:
+def _caller() -> tuple[RequestContext | None, str]:
     """当前请求的身份。返回 (上下文, 拒绝原因)：失败即关闭，没有上下文 / 无人值守 / 身份不明一律拒绝。"""
     ctx = get_request_context()
     if ctx is None:
@@ -65,7 +64,7 @@ def _caller() -> tuple[Optional[RequestContext], str]:
     return ctx, ""
 
 
-def _target_openid(ctx: RequestContext) -> tuple[Optional[str], str]:
+def _target_openid(ctx: RequestContext) -> tuple[str | None, str]:
     """推送目标：只取自请求上下文。命令行里的 owner 目标是 cli；其余必须是合法的平台 openid，且能映射回当前用户。"""
     if not ctx.raw_id:
         return None, "无法确定推送目标，已拒绝创建定时任务。"

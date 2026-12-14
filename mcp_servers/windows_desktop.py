@@ -1,12 +1,13 @@
 """独立子进程 Windows 桌面 MCP 服务 (mcp_servers)"""
 
-import sys
+import base64
 import ctypes
 import io
-import base64
-from mcp.server.fastmcp import FastMCP
+import sys
+
 import pyautogui
 import pyperclip
+from mcp.server.fastmcp import FastMCP
 from PIL import ImageDraw, ImageFont
 
 # 【核心防坑】强制声明 Per-Monitor DPI Aware v2，无视 175% 缩放
@@ -31,11 +32,11 @@ def take_grid_screenshot() -> str:
     # 由于 DPI 开启，这里截到的将是纯正的 2256x1504 物理像素
     screen = pyautogui.screenshot()
     width, height = screen.size
-    
+
     draw = ImageDraw.Draw(screen, "RGBA")
     col_width = width / GRID_COLS
     row_height = height / GRID_ROWS
-    
+
     # 画线
     for i in range(1, GRID_COLS):
         x = i * col_width
@@ -43,7 +44,7 @@ def take_grid_screenshot() -> str:
     for i in range(1, GRID_ROWS):
         y = i * row_height
         draw.line([(0, y), (width, y)], fill=(255, 0, 0, 100), width=1)
-        
+
     # 标坐标 (尝试加载常见中文字体，失败则用默认)
     try:
         font = ImageFont.truetype("msyh.ttc", 20) # 微软雅黑
@@ -56,7 +57,7 @@ def take_grid_screenshot() -> str:
             x = col * col_width + 5
             y = row * row_height + 5
             draw.text((x, y), grid_id, fill=(255, 0, 0, 220), font=font)
-            
+
     buffered = io.BytesIO()
     screen.convert("RGB").save(buffered, format="JPEG", quality=75)
     return base64.b64encode(buffered.getvalue()).decode("utf-8")
@@ -67,17 +68,17 @@ def click_grid_center(grid_id: str, click_type: str = "single", button: str = "l
     width, height = pyautogui.size() # 由于 DPI 开启，这里返回 2256, 1504
     col_width = width / GRID_COLS
     row_height = height / GRID_ROWS
-    
+
     grid_id = grid_id.upper()
     col_char = grid_id[0]
     row_str = grid_id[1:]
-    
+
     col_idx = ord(col_char) - 65
     row_idx = int(row_str) - 1
-    
+
     center_x = (col_idx * col_width) + (col_width / 2)
     center_y = (row_idx * row_height) + (row_height / 2)
-    
+
     if click_type == "double":
         pyautogui.doubleClick(x=center_x, y=center_y, button=button)
     else:

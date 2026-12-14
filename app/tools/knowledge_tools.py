@@ -4,13 +4,15 @@ import os
 import re
 import traceback
 from datetime import datetime
-from langchain_core.tools import tool
+
 from langchain_community.tools.tavily_search import TavilySearchResults
+from langchain_core.tools import tool
+
 from app import config
 from app.infra.browser_service import fetch_generic_webpage_content
 from app.infra.milvus_client import get_client
-from app.knowledge.search import execute_hybrid_search, rerank_candidates
 from app.knowledge import query_transform
+from app.knowledge.search import execute_hybrid_search, rerank_candidates
 from app.utils import schedule_time
 from app.utils.images import compress_image_to_base64
 
@@ -62,7 +64,7 @@ def _build_context(best_hits) -> tuple[list[str], list[str]]:
             read_success = False
             try:
                 if full_summary_path and os.path.exists(full_summary_path):
-                    with open(full_summary_path, "r", encoding="utf-8") as f:
+                    with open(full_summary_path, encoding="utf-8") as f:
                         text = f.read()
                         read_success = True
             except Exception as e:
@@ -101,17 +103,17 @@ def is_below_threshold(best_hits: list, min_score: float) -> bool:
 def rag(query: str):
     """检索本地知识库（Milvus）。库内只有三类资料：①《英魂之刃》——火神战姬、范海辛两个英雄的属性成长与技能介绍，以及 2月6日（15.3）、3月20日（15.9）、4月3日（15.11）、4月17日（V16.0）四份平衡调整公告；② 五道家常菜谱——煎饺、茶叶蛋、腊肉蛋炒饭、炸薯条、西红柿炒鸡蛋；③ 少量聊天图片的文字描述。历史、科学、地理、其他游戏、其他菜系都不在库内，问这些不要调用本工具。公告只有日期和版本号、没有年份。每次委派最多只能调用本工具 1 次：把要问的多个方面合并进一个 query（如"火神战姬 Q技能 W技能 力量智力敏捷成长"），不要拆成多次查询。"""
     print(f"\n[Tool Call: rag] Original Query: {query}")
-    
+
     try:
         client = get_client()
         coll_name = config.KNOWLEDGE_COLLECTION_NAME
-        
+
         # 1. 查询转换路由
         queries_to_search = [query]
         if getattr(config, "ENABLE_QUERY_TRANSFORM", False):
             strategy = query_transform.route_query(query)
             print(f"--> [Query Transform] Strategy selected: {strategy}")
-            
+
             if strategy == "hyde":
                 hypo_doc = query_transform.generate_hyde(query)
                 print(f"    - HyDE Document: {hypo_doc[:50]}...")
@@ -125,7 +127,7 @@ def rag(query: str):
                 for i, alt_q in enumerate(alt_qs):
                     print(f"    - Alt Query {i+1}: {alt_q}")
                 queries_to_search.extend(alt_qs)
-                
+
         # 2. 多路并发/顺序检索
         all_hits = {}
         for q in queries_to_search:
@@ -134,17 +136,17 @@ def rag(query: str):
                 hit_id = hit.get('id') if isinstance(hit, dict) else getattr(hit, 'id', None)
                 if hit_id not in all_hits:
                     all_hits[hit_id] = hit
-                    
+
         unique_hits = list(all_hits.values())
-        
+
         if not unique_hits:
             print("[Tool Result] No relevant context found in Milvus.")
             return "No relevant information found in the knowledge base."
-            
+
         # 3. 执行本地重排 (Reranking)
         # 注意：MilvusClient 返回的是 list[dict]
         candidates = [hit.get('entity', {}).get('text', '') if isinstance(hit, dict) else hit.entity.get('text', '') for hit in unique_hits]
-        
+
         # 取 Top-3 (可根据需要调整)
         top_k = 3
         best_hits = rerank_candidates(query, candidates, unique_hits, top_k=top_k)
@@ -157,11 +159,11 @@ def rag(query: str):
         if is_below_threshold(best_hits, config.RAG_MIN_RERANK_SCORE):
             print(f"[Tool Result] 最高重排分数低于阈值 {config.RAG_MIN_RERANK_SCORE}，判定为无相关知识。")
             return "No relevant information found in the knowledge base."
-        
+
         context_docs, image_paths = _build_context(best_hits)
-            
+
         context = "\n".join(context_docs)
-        
+
         # 4. 根据是否包含图片决定返回类型
         if image_paths:
             multimodal_content = []
@@ -175,7 +177,7 @@ def rag(query: str):
                             "type": "image_url",
                             "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}
                         })
-            
+
             final_text = (
                 context +
                 "\n\n[系统提示：以上检索结果包含从图片中提取的文本描述（小作文）及原始图片。请遵循以下准则：\n"
@@ -183,13 +185,13 @@ def rag(query: str):
                 "2. 视觉补充：文字描述仅是图片的摘要提取，可能遗漏细微特征（如角落的图标、水印、微小物件等）。如果文字中缺失用户询问的细节，严禁仅凭文字反馈“没有提到”或“不存在”，请务必直接观察并分析原始图片中的内容来回答。]"
             )
             multimodal_content.append({"type": "text", "text": final_text})
-            
+
             print(f"[Tool Result] Reranked Top-{top_k} context (Multimodal, {len(image_paths)} images included)")
             return multimodal_content
         else:
             print(f"[Tool Result] Reranked Top-{top_k} context: {context[:200]}...")
             return context
-            
+
     except Exception as e:
         print(f"[Tool Error] Search failed: {e}")
         traceback.print_exc()

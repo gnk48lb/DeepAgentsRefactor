@@ -245,6 +245,7 @@ def test_g_rag_image_description_dedup():
 
 def test_h_browser_close_idempotent():
     import asyncio
+
     from app.infra import browser_service
 
     # Case 1: _browser is None
@@ -273,6 +274,7 @@ def test_h_browser_close_idempotent():
 def test_i_milvus_client_lifecycle():
     import concurrent.futures
     import time
+
     from app.infra import milvus_client
 
     # Case 1: client is None
@@ -392,7 +394,9 @@ def test_l1_webpage_extract_and_truncate():
     """L1 Tavily Extract 正常提取与截断验证"""
     import asyncio
     import json
+
     import httpx
+
     from app.infra import browser_service
     from app.tools.browser_tools import read_webpage_content
 
@@ -435,7 +439,9 @@ def test_l1_webpage_extract_and_truncate():
 def test_l2_webpage_failed_results():
     """L2 Tavily Extract failed_results 容错与空正文处理"""
     import asyncio
+
     import httpx
+
     from app.infra import browser_service
 
     orig_key = getattr(config, "TAVILY_API_KEY", None)
@@ -476,7 +482,9 @@ def test_l2_webpage_failed_results():
 def test_l3_webpage_errors_and_redaction():
     """L3 Tavily Extract 状态码错误、网络异常与 API Key 脱敏"""
     import asyncio
+
     import httpx
+
     from app.infra import browser_service
 
     orig_key = getattr(config, "TAVILY_API_KEY", None)
@@ -551,7 +559,9 @@ def test_l3_webpage_errors_and_redaction():
 def test_l4_webpage_url_and_key_guard():
     """L4 Tavily Extract 非法 URL 与缺失 API Key 短路拦截"""
     import asyncio
+
     import httpx
+
     from app.infra import browser_service
 
     orig_key = getattr(config, "TAVILY_API_KEY", None)

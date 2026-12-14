@@ -9,10 +9,8 @@
 """
 import argparse
 import concurrent.futures
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import random
 import re
 import shutil
@@ -21,6 +19,8 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

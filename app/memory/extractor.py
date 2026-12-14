@@ -1,21 +1,22 @@
 """后台异步长期记忆两阶段提取、对账与版本化持久化 (所在层: L2)"""
 
 import asyncio
-from typing import Any, Dict, List, Optional, Type, TypeVar
-from pydantic import BaseModel, Field
+from typing import Any, TypeVar
+
 from langchain_core.output_parsers import PydanticOutputParser
+from pydantic import BaseModel, Field
 
 from app import config
 from app.infra import models
-from app.runtime import cli_logger
-from app.utils.text import extract_text
 from app.memory import store as memory_store
-from app.memory.injector import strip_memory_block
 from app.memory.guards import (
-    validate_statement,
     validate_reconciliation_ops,
+    validate_statement,
 )
+from app.memory.injector import strip_memory_block
+from app.runtime import cli_logger
 from app.utils.identity import validate_user_id
+from app.utils.text import extract_text
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -89,21 +90,21 @@ class RetractionStatement(BaseModel):
 
 
 class ExtractionResult(BaseModel):
-    facts: List[FactStatement] = Field(default_factory=list, description="符合长期记忆标准的断言事实列表")
-    retractions: List[RetractionStatement] = Field(default_factory=list, description="用户明确要求撤回或遗忘的事实列表")
+    facts: list[FactStatement] = Field(default_factory=list, description="符合长期记忆标准的断言事实列表")
+    retractions: list[RetractionStatement] = Field(default_factory=list, description="用户明确要求撤回或遗忘的事实列表")
 
 
 class ReconcileAction(BaseModel):
     statement: str = Field(description="陈述别名编号，如 S1")
     op: str = Field(description="操作类型：ADD, UPDATE, DELETE, NONE")
-    target: Optional[str] = Field(None, description="旧记忆别名编号，如 M1。ADD/NONE 时为 null，UPDATE/DELETE 时必填")
+    target: str | None = Field(None, description="旧记忆别名编号，如 M1。ADD/NONE 时为 null，UPDATE/DELETE 时必填")
 
 
 class ReconcileResult(BaseModel):
-    actions: List[ReconcileAction] = Field(default_factory=list, description="针对各陈述的对账操作列表")
+    actions: list[ReconcileAction] = Field(default_factory=list, description="针对各陈述的对账操作列表")
 
 
-async def _invoke_structured(prompt: str, schema: Type[T]) -> Optional[T]:
+async def _invoke_structured(prompt: str, schema: type[T]) -> T | None:
     """通过 PydanticOutputParser 调用 LLM 并解析为结构化输出。失败返回 None。"""
     try:
         parser = PydanticOutputParser(pydantic_object=schema)
@@ -145,13 +146,13 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             user_text=clean_user_text,
             format_instructions="{format_instructions}",
         )
-        extract_result: Optional[ExtractionResult] = await _invoke_structured(p1_prompt, ExtractionResult)
+        extract_result: ExtractionResult | None = await _invoke_structured(p1_prompt, ExtractionResult)
         if extract_result is None:
             print("--- 🧠 [记忆提取失败]: 阶段1 LLM 解析失败，fail-closed 本轮不记录 ---")
             return
 
         # 护栏校验阶段1产出的陈述
-        valid_statements: List[Dict[str, Any]] = []
+        valid_statements: list[dict[str, Any]] = []
         for f in extract_result.facts:
             if len(valid_statements) >= config.MEMORY_MAX_STATEMENTS_PER_TURN:
                 break
@@ -175,7 +176,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             return
 
         # 召回旧记忆候选
-        candidates_by_id: Dict[int, Dict[str, Any]] = {}
+        candidates_by_id: dict[int, dict[str, Any]] = {}
         for s in valid_statements:
             cands = await asyncio.to_thread(
                 memory_store.recall_similar,
@@ -201,10 +202,10 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             return
 
         # 分支：有候选旧记忆，进入阶段2对账
-        statements_by_alias: Dict[str, Dict[str, Any]] = {
+        statements_by_alias: dict[str, dict[str, Any]] = {
             f"S{i+1}": s for i, s in enumerate(valid_statements)
         }
-        candidates_by_alias: Dict[str, Dict[str, Any]] = {
+        candidates_by_alias: dict[str, dict[str, Any]] = {
             f"M{j+1}": c for j, c in enumerate(candidates_by_id.values())
         }
 
@@ -223,7 +224,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             format_instructions="{format_instructions}",
         )
 
-        reconcile_result: Optional[ReconcileResult] = await _invoke_structured(p2_prompt, ReconcileResult)
+        reconcile_result: ReconcileResult | None = await _invoke_structured(p2_prompt, ReconcileResult)
         if reconcile_result is None:
             print("--- 🧠 [记忆对账失败]: 阶段2 LLM 解析失败，fail-closed 本轮不执行写操作 ---")
             return

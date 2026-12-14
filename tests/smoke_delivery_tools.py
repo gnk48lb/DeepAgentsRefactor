@@ -38,9 +38,9 @@ if hasattr(sys.stderr, "reconfigure"):
 # 本机 .env 里可能是 DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以这一行能压过它（本测试针对 desktop 形态）。
 os.environ["DEPLOY_MODE"] = "desktop"
 
+from _fake_modal import FakeModal
 from app import config
 from app.infra import modal_image
-from _fake_modal import FakeModal
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "deploy" / "sandbox" / "delivery"
@@ -434,7 +434,7 @@ def test_c4_name_repair_encrypted_nested_and_errors():
             self.filename, self.flag_bits = name, flags
 
     gbk_raw = "报告_第一季度.txt".encode("gbk")
-    utf8_raw = "销售数据/明细.csv".encode("utf-8")
+    utf8_raw = "销售数据/明细.csv".encode()
     assert su.fix_name(Info(gbk_raw.decode("cp437"))) == ("报告_第一季度.txt", True)
     assert su.fix_name(Info(utf8_raw.decode("cp437"))) == ("销售数据/明细.csv", True), "UTF-8 字节也能被 GBK 严格解码成别的字，必须先试 UTF-8"
     assert su.fix_name(Info(gbk_raw.decode("cp437"), 0x800)) == (gbk_raw.decode("cp437"), False), "有 UTF-8 标志位的名字不动"
@@ -443,7 +443,7 @@ def test_c4_name_repair_encrypted_nested_and_errors():
 
     with sandbox_dirs(su) as (tmp, out, root):
         # 端到端：占位名与目标字节等长，再把字节改成 GBK / UTF-8 原始字节（条目没有 UTF-8 标志位）
-        gbk_name, utf8_name = "文档一.txt".encode("gbk"), "目录/说明.md".encode("utf-8")
+        gbk_name, utf8_name = "文档一.txt".encode("gbk"), "目录/说明.md".encode()
         a, b = b"G" * len(gbk_name), b"U" * len(utf8_name)
         archive = _make_zip(root / "mojibake.zip", [(a.decode(), "gbk"), (b.decode(), "utf8"), ("keep.txt", "k")])
         _patch_zip_names(archive, [(a, gbk_name), (b, utf8_name)])

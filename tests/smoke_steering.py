@@ -34,7 +34,7 @@ import time
 import traceback
 import types
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -47,18 +47,18 @@ os.environ["DEPLOY_MODE"] = "desktop"
 os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 
+from deepagents import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from langchain.agents.middleware import AgentMiddleware, ToolCallLimitMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from PIL import Image
-from deepagents import (
-    create_deep_agent,
-    register_harness_profile,
-    HarnessProfile,
-    GeneralPurposeSubagentProfile,
-)
 
 # ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus（同 smoke_chat_service）──
 import app
@@ -134,10 +134,10 @@ register_harness_profile(
 class SteerModel(BaseChatModel):
     """按调用次数依次返回：steps 的每一项可以是 AIMessage、str（纯文字回复）或 callable(messages) -> (AIMessage | str | awaitable)。
     handler(n, messages) 优先于 steps（n 是第几次调用）。calls 记录每次调用收到的完整消息列表。只用 ainvoke，所以只实现 _agenerate。"""
-    steps: List[Any] = []
-    handler: Optional[Any] = None
+    steps: list[Any] = []
+    handler: Any | None = None
     idx: int = 0
-    calls: List[Any] = []
+    calls: list[Any] = []
 
     @property
     def _llm_type(self) -> str:
@@ -200,7 +200,7 @@ class _Env:
         self.store = None
 
 
-_env: Optional[_Env] = None
+_env: _Env | None = None
 _saved_cfg: dict = {}
 _saved_attrs: list = []
 _starts: list = []                 # 每次 cli_logger.log_turn_start 的文本：拿到锁、真正开始处理的消息（静默退出的补充不在里面）

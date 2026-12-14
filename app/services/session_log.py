@@ -11,7 +11,7 @@ import json
 import re
 import time
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
@@ -118,7 +118,7 @@ def mirror_messages(store, session_id: str, messages: list) -> int:
 # ── 斜杠命令输出用的格式化小函数 ───────────────────────────────
 
 
-def format_relative_time(ts: float, now: Optional[float] = None) -> str:
+def format_relative_time(ts: float, now: float | None = None) -> str:
     """刚刚 / N分钟前 / N小时前 / 昨天 HH:MM / MM-DD HH:MM"""
     now = time.time() if now is None else now
     delta = now - ts
@@ -141,7 +141,7 @@ def format_session_line(
     *,
     is_active: bool = False,
     is_pending: bool = False,
-    now: Optional[float] = None,
+    now: float | None = None,
 ) -> str:
     marks = ""
     if is_active:
@@ -180,7 +180,7 @@ def has_exportable_content(events) -> bool:
     return any(ev.type in _CONTENT_TYPES for ev in events)
 
 
-def _fmt_ts(ts: float, tz_name: Optional[str]) -> str:
+def _fmt_ts(ts: float, tz_name: str | None) -> str:
     """业务时区（config.DEFAULT_TIMEZONE）下的 YYYY-MM-DD HH:MM:SS，不是服务器本地时区。"""
     return datetime.fromtimestamp(ts, schedule_time.get_tz(tz_name)).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -197,7 +197,7 @@ def _one_line(value: Any) -> str:
     return " ".join(str(value if value is not None else "").split())
 
 
-def render_session_markdown(info, events, *, exported_at: Optional[float] = None, tz_name: Optional[str] = None) -> str:
+def render_session_markdown(info, events, *, exported_at: float | None = None, tz_name: str | None = None) -> str:
     """把会话与它的可导出事件渲染成 Markdown 文本（纯函数）。events 应已按 seq 升序且只含 EXPORT_EVENT_TYPES。"""
     tz_label = tz_name or config.DEFAULT_TIMEZONE
     exported_at = time.time() if exported_at is None else exported_at

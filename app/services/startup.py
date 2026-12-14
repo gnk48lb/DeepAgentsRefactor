@@ -1,7 +1,10 @@
 """系统全局服务与数据库流式初始化 (所在层: L5)"""
 
 from app import config
-from app.knowledge.knowledge_base import init_knowledge_base, process_incremental_knowledge
+from app.knowledge.knowledge_base import (
+    init_knowledge_base,
+    process_incremental_knowledge,
+)
 from app.knowledge.media.builder import init_av_graph_rag
 from app.memory.store import init_memory_collection
 

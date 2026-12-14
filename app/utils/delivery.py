@@ -5,7 +5,6 @@
 """
 
 import re
-from typing import Optional
 
 from app import config
 from app.utils.files import DELIVERABLE_EXTS, IMAGE_EXTS, format_file_size, split_suffix
@@ -21,7 +20,7 @@ def deliverable_exts() -> frozenset:
     return (DELIVERABLE_EXTS | config.DELIVERY_EXTRA_EXTS) - config.DELIVERY_DENY_EXTS - IMAGE_EXTS
 
 
-def deliverable_skip_reason(rel_path: str, size: int) -> Optional[tuple[str, str]]:
+def deliverable_skip_reason(rel_path: str, size: int) -> tuple[str, str] | None:
     """判断 /work/outputs/ 下一个新增或改写过的非图片文件能不能交付。rel_path 相对 /work/outputs/。
 
     返回 None = 可交付；("silent", "") = 静默忽略（隐藏 / 私有 / 临时 / 空文件，不打扰模型）；

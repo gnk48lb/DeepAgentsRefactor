@@ -1,16 +1,21 @@
 """模型客户端惰性单例与校验管理 (L1)"""
 
-from typing import List
 import logging
 import threading
+
 import requests
-from pydantic import BaseModel
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
 from langchain_anthropic import ChatAnthropic
-from langchain_google_genai import ChatGoogleGenerativeAI, HarmCategory, HarmBlockThreshold
-from pymilvus.model.sparse import BM25EmbeddingFunction
 from langchain_core.embeddings import Embeddings
+from langchain_google_genai import (
+    ChatGoogleGenerativeAI,
+    HarmBlockThreshold,
+    HarmCategory,
+)
+from langchain_huggingface import HuggingFaceEndpointEmbeddings
+from pydantic import BaseModel
+from pymilvus.model.sparse import BM25EmbeddingFunction
 from pymilvus.model.sparse.bm25.tokenizers import build_default_analyzer
+
 from app import config
 
 # 屏蔽无用的 HTTP 请求日志
@@ -41,7 +46,7 @@ class CloudflareWorkersAIEmbeddings(BaseModel, Embeddings):
     base_url: str = "https://api.cloudflare.com/client/v4/accounts"
     timeout: int = 60
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not self.account_id:
             raise ValueError(
                 "未配置 CLOUDFLARE_ACCOUNT_ID！"
@@ -64,7 +69,7 @@ class CloudflareWorkersAIEmbeddings(BaseModel, Embeddings):
             all_embeddings.extend(data["result"]["data"])
         return all_embeddings
 
-    def embed_query(self, text: str) -> List[float]:
+    def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
 
 
@@ -73,13 +78,13 @@ class SiliconFlowEmbeddings(BaseModel, Embeddings):
     model: str
     api_key: str
     base_url: str = config.SILICON_FLOW_BASE_URL
-    
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        
+
         batch_size = 64
         all_embeddings = []
-        
+
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
             payload = {"model": self.model, "input": batch}
@@ -95,10 +100,10 @@ class SiliconFlowEmbeddings(BaseModel, Embeddings):
                 error_msg = data.get("error", data.get("message", "Unknown error"))
                 raise Exception(f"SiliconFlow Embedding Failed (Possible Censorship?): {error_msg}\nFull Response: {data}")
             all_embeddings.extend([item["embedding"] for item in data["data"]])
-            
+
         return all_embeddings
 
-    def embed_query(self, text: str) -> List[float]:
+    def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
 
 
@@ -113,7 +118,7 @@ class SiliconFlowReranker:
         self.model_name = model_name
         self.api_key = api_key
         self.url = f"{config.SILICON_FLOW_BASE_URL}/rerank"
-        
+
     def predict(self, pairs):
         """兼容 CrossEncoder 的接口"""
         if not pairs:
@@ -152,7 +157,7 @@ class SiliconFlowReranker:
             if isinstance(e, RerankerUnavailable):
                 raise
             raise RerankerUnavailable(f"[SiliconFlowReranker] 响应解析异常: {e}") from e
-        
+
         # SiliconFlow 返回格式: {"results": [{"index": 0, "relevance_score": 0.9}, ...]}
         # 需要还原到原始 list 的顺序
         scores = [0.0] * len(pairs)

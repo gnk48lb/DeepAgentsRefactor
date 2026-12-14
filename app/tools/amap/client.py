@@ -1,11 +1,12 @@
 import json
 import re
-from typing import Optional, Tuple
+
 import httpx
+
 from app import config
 
 _BASE = "https://restapi.amap.com"
-_client: Optional[httpx.AsyncClient] = None
+_client: httpx.AsyncClient | None = None
 _KEY_RE = re.compile(r"(key=)[^&\s'\"`]+")
 
 
@@ -28,7 +29,7 @@ def _get_client() -> httpx.AsyncClient:
     return _client
 
 
-def set_client(client: Optional[httpx.AsyncClient]) -> None:
+def set_client(client: httpx.AsyncClient | None) -> None:
     global _client
     _client = client
 
@@ -46,7 +47,7 @@ def validate_config() -> None:
         raise ValueError("AMAP_API_KEY 未配置或配置无效，请在 .env 中设置 AMAP_API_KEY。")
 
 
-async def get(path: str, params: dict) -> Tuple[Optional[dict], Optional[str]]:
+async def get(path: str, params: dict) -> tuple[dict | None, str | None]:
     validate_config()
     key = config.AMAP_API_KEY
     try:

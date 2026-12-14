@@ -20,8 +20,9 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterable, Optional, Sequence
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import HumanMessage
@@ -107,7 +108,7 @@ def refs_for_event(session_id: str, seq: int) -> tuple[str, ...]:
         return _events.get((session_id, int(seq)), ())
 
 
-def resolve(ref: str, *, user_id: Optional[str] = None, session_id: Optional[str] = None) -> Optional[str]:
+def resolve(ref: str, *, user_id: str | None = None, session_id: str | None = None) -> str | None:
     """取回 data URI；过期、被淘汰、或不属于给定用户 / 会话时返回 None。命中即续期（空闲滑动 TTL）并移到 LRU 尾部。"""
     with _lock:
         item = _items.get(ref)
@@ -208,11 +209,11 @@ def _expand(content: Any, images: list[tuple[int, str]], total: int, partial: bo
 def hydrate_messages(
     messages: Sequence[Any],
     *,
-    user_id: Optional[str] = None,
-    session_id: Optional[str] = None,
-    recent: Optional[int] = None,
-    max_images: Optional[int] = None,
-    sent_refs: Optional[set] = None,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    recent: int | None = None,
+    max_images: int | None = None,
+    sent_refs: set | None = None,
 ) -> list:
     """纯函数：返回新列表，未改动的消息保持同一个对象；带图的 HumanMessage 用 model_copy 复制，绝不原地改。
 

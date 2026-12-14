@@ -13,6 +13,7 @@ MediaAgent 的图谱查询全空却不报错。本脚本按 work.jsonl 重新写
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse
@@ -34,7 +35,7 @@ def _brief(e: Exception) -> str:
 def count_valid_rows(path: str) -> int:
     """源文件里有非空 code 的行数（与 rebuild_graph_from_file 的取舍一致）。某行不是合法 JSON 抛 ValueError，只带行号。"""
     n = 0
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             if not line.strip():
                 continue
@@ -65,7 +66,8 @@ def main(argv=None) -> int:
 
     driver = None
     try:
-        from neo4j import GraphDatabase                       # 重依赖放到用到时才 import，--help 才快
+        from neo4j import GraphDatabase  # 重依赖放到用到时才 import，--help 才快
+
         from app.knowledge.media import builder
 
         print(f"目标 Neo4j: {config.NEO4J_URI}（用户 {config.NEO4J_USER}）")

@@ -168,7 +168,7 @@ def _rewrite_text(text, targets):
 
 
 def _read_text(path):
-    with open(path, "r", encoding="utf-8", newline="") as f:         # 逐字读入，不做换行转换
+    with open(path, encoding="utf-8", newline="") as f:         # 逐字读入，不做换行转换
         return f.read()
 
 

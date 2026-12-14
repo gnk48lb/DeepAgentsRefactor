@@ -19,6 +19,7 @@ Modal 云端沙箱真机验收与实测（member 的 CodeAgent）：只由用户
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse
@@ -172,7 +173,7 @@ def run_steps(include_slow: bool) -> None:
     @case(4, "文件往返与路径规则")
     def c4():
         with _Ctx(sessions["main"]):
-            payload = "中文内容 hello\n".encode("utf-8")
+            payload = "中文内容 hello\n".encode()
             assert routed().upload_files([("/work/live.txt", payload)])[0].error is None
             got = routed().download_files(["/work/live.txt"])[0]
             assert got.content == payload and got.error is None, got

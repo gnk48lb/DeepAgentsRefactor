@@ -46,8 +46,8 @@ os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["DEPLOY_MODE"] = "desktop"
 
-from PIL import Image  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
+from PIL import Image  # noqa: E402
 
 # ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus ──
 import app  # noqa: E402
@@ -78,6 +78,8 @@ _stub(
 _stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
 _stub(app.services, "startup", run_global_database_init=lambda: None)
 
+from _fake_modal import FakeModal  # noqa: E402
+from _support import member_context  # noqa: E402
 from app import config  # noqa: E402
 from app.agents.experts import code_agent  # noqa: E402
 from app.infra import modal_sandbox, session_store  # noqa: E402
@@ -87,8 +89,6 @@ from app.runtime import outbox  # noqa: E402
 from app.services import chat_service as cs  # noqa: E402
 from app.tools import code_tools  # noqa: E402
 from app.utils import delivery, files  # noqa: E402
-from _fake_modal import FakeModal  # noqa: E402
-from _support import member_context  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UID = "member001"
@@ -407,7 +407,7 @@ def test_b4_not_active_keeps_legacy_behaviour():
 def test_b5_audit_and_read_failures():
     """B5 审计只记数量与字节数（不含文件名与内容）；读取失败 / 读到时已经变大都变成说明，不抛、不影响其他文件。"""
     with _Env() as e, e.sandbox() as (sb, fs):
-        secret = "绝密正文-SECRET-BODY".encode("utf-8")
+        secret = "绝密正文-SECRET-BODY".encode()
         e.put(fs, "/work/outputs/机密报告.md", secret)
         e.put(fs, "/work/outputs/b.csv", b"12345")
         res = sb.collect_new_outputs()
@@ -691,7 +691,7 @@ def test_e2_middleware_notices():
         with _Env(DELIVERY_MAX_FILES_PER_TURN=4) as e, e.sandbox() as (sb, fs):
             mw = code_agent.SandboxOutputsMiddleware(sb)
             outbox.begin()
-            e.put(fs, "/work/outputs/报告.md", "# 标题".encode("utf-8"))
+            e.put(fs, "/work/outputs/报告.md", "# 标题".encode())
             e.put(fs, "/work/outputs/deck.pptx", b"PK")
             result = mw.wrap_tool_call(_request("write_file", file_path="/work/outputs/报告.md"), _tool_result("已写入"))
             assert isinstance(result.content, str) and result.content.startswith("已写入\n"), result.content
@@ -876,6 +876,7 @@ def test_f2_reply_defaults_and_replace():
 def _load_chat_plugin():
     """不启动 NoneBot：把 on_message / get_driver 换成桩后，按文件路径加载 plugins/chat.py，拿到真实的 handle_chat（同 smoke_session_archive）。"""
     import importlib.util
+
     import nonebot
 
     class _Driver:
@@ -1014,7 +1015,7 @@ class _PluginEnv:
 
 
 def _out_files(*names, size=20):
-    return [cs.OutgoingFile(n, (f"内容-{n}-".encode("utf-8") * 10)[:size], files.guess_mime(n)) for n in names]
+    return [cs.OutgoingFile(n, (f"内容-{n}-".encode() * 10)[:size], files.guess_mime(n)) for n in names]
 
 
 def _run_plugin(env, bot=None):
@@ -1071,7 +1072,7 @@ def test_g3_partial_failures_keep_text_and_other_files():
     for error_factory in (
         lambda e: e.response_error(500, 850012, f"内部错误 {OPENID}"),
         lambda e: e.qq_exc.NetworkError("API request failed " + OPENID),
-        lambda e: asyncio.TimeoutError(),
+        lambda e: TimeoutError(),
     ):
         env = _PluginEnv(fl, text="三个文件")
         bot = env.bot(upload_errors={2: error_factory(env)})
@@ -1111,7 +1112,7 @@ def test_g5_zip_retry():
     probe = qq_exc.ActionFailed(_PluginEnv([]).Response(400, content=json.dumps({"code": 40034105, "message": "m"}).encode()))
     assert probe.status_code == 400 and probe.code == 40034105, (probe.status_code, probe.code)
 
-    py_file = cs.OutgoingFile("脚本.py", "print('你好')\n".encode("utf-8") * 20, "text/x-python; charset=utf-8")
+    py_file = cs.OutgoingFile("脚本.py", "print('你好')\n".encode() * 20, "text/x-python; charset=utf-8")
     env = _PluginEnv([py_file], text="脚本")
     bot = env.bot(upload_errors={1: env.response_error(400, 40034105, "不支持的文件类型")})
     _, finished, out = _run_plugin(env, bot)
@@ -1137,7 +1138,7 @@ def test_g5_zip_retry():
         ("429", lambda e: e.response_error(429, 1), py_file),
         ("500", lambda e: e.response_error(500, 850012), py_file),
         ("network", lambda e: e.qq_exc.NetworkError("断线"), py_file),
-        ("timeout", lambda e: asyncio.TimeoutError(), py_file),
+        ("timeout", lambda e: TimeoutError(), py_file),
         ("zip 本身", lambda e: e.response_error(400, 1), cs.OutgoingFile("包.zip", b"PK-not-really", "application/zip")),
     ):
         env = _PluginEnv([file], text="x")
@@ -1174,7 +1175,7 @@ def test_g6_send_stage_failure():
 
 def test_g7_atomic_path_unchanged():
     """G7 atomic_files=True（/export）仍走原来的流程：上传超时 60 秒、任一失败只发失败提示、不 sleep、不改文字。"""
-    fl = [cs.OutgoingFile("会话_abcd1234_标题.md", "# 记录\n".encode("utf-8"))]
+    fl = [cs.OutgoingFile("会话_abcd1234_标题.md", "# 记录\n".encode())]
     env = _PluginEnv(fl, text="已导出会话 abcd1234，正在发送文件。", atomic=True)
     _, finished, _ = _run_plugin(env, env.bot())
     assert finished and env.kinds() == ["upload", "send", "post_c2c", "finish"], env.kinds()
@@ -1226,7 +1227,7 @@ def test_h1_end_to_end():
             with _Env() as e, e.sandbox() as (sb, fs):
                 outbox.begin()
                 mw = code_agent.SandboxOutputsMiddleware(sb)
-                e.put(fs, "/work/outputs/项目方案对比.md", "# 方案\n内容".encode("utf-8"))
+                e.put(fs, "/work/outputs/项目方案对比.md", "# 方案\n内容".encode())
                 mw.wrap_tool_call(_request("write_file", file_path="/work/outputs/项目方案对比.md"), _tool_result("已写入"))
                 e.put(fs, "/work/outputs/销售表.xlsx", b"PK\x03\x04-fake-xlsx")
                 text = code_tools._run_code(lambda: sb, "print(1)", workspace_hint=False)
@@ -1236,7 +1237,7 @@ def test_h1_end_to_end():
         reply = contextvars.Context().run(cloud_turn)
         assert [f.filename for f in reply.files] == ["项目方案对比.md", "销售表.xlsx"], [f.filename for f in reply.files]
         assert reply.files[0].mime.startswith("text/markdown") and reply.files[1].mime.endswith("spreadsheetml.sheet")
-        assert reply.files[0].data == "# 方案\n内容".encode("utf-8") and reply.atomic_files is False
+        assert reply.files[0].data == "# 方案\n内容".encode() and reply.atomic_files is False
 
         def desktop_turn():
             with _Env(cloud=False) as e, e.sandbox() as (sb, fs):

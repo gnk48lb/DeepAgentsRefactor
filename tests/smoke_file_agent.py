@@ -9,7 +9,6 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
-from typing import List
 
 # 保证在项目环境下统一 UTF-8 输出
 if hasattr(sys.stdout, "reconfigure"):
@@ -24,29 +23,29 @@ if hasattr(sys.stderr, "reconfigure"):
 
 import asyncio
 
-# 仅导入 app.agents.experts.file_agent, app.runtime.hitl 与 app.tools.markitdown_tool，严禁导入 app.infra.models / app.agents.orchestrator
-from app.agents.experts import file_agent
-from app.tools import markitdown_tool
-from app.runtime import hitl
-from langchain_core.tools import StructuredTool
-from _support import owner_context
-
 from deepagents import (
-    create_deep_agent,
     CompiledSubAgent,
-    register_harness_profile,
-    HarnessProfile,
-    GeneralPurposeSubagentProfile,
     FilesystemMiddleware,
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
 )
 from langchain.agents import create_agent
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool, tool
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+
+from _support import owner_context
+
+# 仅导入 app.agents.experts.file_agent, app.runtime.hitl 与 app.tools.markitdown_tool，严禁导入 app.infra.models / app.agents.orchestrator
+from app.agents.experts import file_agent
+from app.runtime import hitl
+from app.tools import markitdown_tool
 
 # 注册生产同款 harness profile
 register_harness_profile(
@@ -60,7 +59,7 @@ register_harness_profile(
 
 class ScriptedModel(BaseChatModel):
     """按脚本依次返回 AIMessage；bind_tools 返回自身并记录工具名。"""
-    script: List[AIMessage]
+    script: list[AIMessage]
     idx: int = 0
     seen_tools: list = []
 
@@ -72,7 +71,7 @@ class ScriptedModel(BaseChatModel):
         self.seen_tools.append(sorted(t["name"] if isinstance(t, dict) else getattr(t, "name", str(t)) for t in tools))
         return self
 
-    def _generate(self, messages: List[BaseMessage], stop=None, run_manager=None, **kw) -> ChatResult:
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kw) -> ChatResult:
         msg = self.script[min(self.idx, len(self.script) - 1)]
         self.idx += 1
         return ChatResult(generations=[ChatGeneration(message=msg)])
@@ -81,10 +80,12 @@ class ScriptedModel(BaseChatModel):
 # DesktopAgent 替身（手写 interrupt 字符串，用来测并行中断）
 import operator
 from typing import Annotated
+
 from typing_extensions import TypedDict
 
+
 class _S(TypedDict):
-    messages: Annotated[List[BaseMessage], operator.add]
+    messages: Annotated[list[BaseMessage], operator.add]
 
 def desktop_like():
     def node(state):

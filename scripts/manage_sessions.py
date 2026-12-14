@@ -15,6 +15,7 @@ list / delete 只读 / 只删，不会为任何用户新建会话（“谁是活
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse

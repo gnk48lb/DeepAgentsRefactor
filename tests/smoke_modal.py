@@ -19,8 +19,8 @@ import io
 import json
 import logging
 import logging.handlers
-import re
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -39,14 +39,18 @@ if hasattr(sys.stderr, "reconfigure"):
 # 本机 .env 里可能是 DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以这一行能压过它（本测试针对 desktop 形态）。
 os.environ["DEPLOY_MODE"] = "desktop"
 
+from deepagents.backends.protocol import (
+    ExecuteResponse,
+    FileDownloadResponse,
+    FileUploadResponse,
+)
 from PIL import Image
 
+from _fake_modal import Block, Call, Fail, FakeModal, Hang, Ok, Out, Raise, Sleep
+from _support import member_context, owner_context
 from app import config
 from app.infra import modal_sandbox
 from app.infra.sandbox import OutputsResult, RunResult, SandboxUnavailable
-from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
-from _fake_modal import Block, Call, FakeModal, Fail, Hang, Ok, Out, Raise, Sleep
-from _support import member_context, owner_context
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -579,7 +583,7 @@ def test_a_real_sdk_surface():
     if importlib.util.find_spec("modal") is None:
         print("    [SKIP] 没有安装 modal 包，跳过真实 SDK 表面核对")
         return
-    import modal                                     # 只在测试里导入真实 SDK；导入不联网
+    import modal  # 只在测试里导入真实 SDK；导入不联网
     import modal.exception as mex
 
     targets = {
@@ -958,7 +962,7 @@ def test_e_execution_semantics():
             with _setattrs(config, SANDBOX_EXECUTE_MAX_OUTPUT_CHARS=100):
                 r = sb.execute("big")
             assert r.truncated is True and "已省略中间" in r.output, r
-            fsb.on_exec("zh", Out(stdout="你好，世界".encode("utf-8"), chunks=1))
+            fsb.on_exec("zh", Out(stdout="你好，世界".encode(), chunks=1))
             assert sb.execute("zh").output == "你好，世界"
             fsb.on_exec("bad", Out(stdout=b"ok\xff\xfeend"))
             r = sb.execute("bad")
@@ -1780,7 +1784,7 @@ def test_k_routed_sandbox():
             res = routed.write("/work/c.txt", "你好")
             assert res.error is None and res.path == "/work/c.txt", res
             target = next(sb for sb in e.fake.created if sb.tags["s"] == _sha("s-contract", 8))
-            assert target.filesystem.get("/work/c.txt") == "你好".encode("utf-8")
+            assert target.filesystem.get("/work/c.txt") == "你好".encode()
             assert target.calls(lambda inner: tuple(inner[:2]) == ("bash", "-c") and "python3" in inner[2]), "write() 之前应先做 python3 预检"
             payload = bytes(range(256))
             assert routed.upload_files([("/work/bin.dat", payload)])[0].error is None
@@ -1874,6 +1878,7 @@ def test_m_image_definition_and_scripts():
     """M modal_image 的常量与操作链；build_modal_image / manage_modal_sandboxes 的 main(argv)（FakeModal 注入）；--help 离线。"""
     import base64
     import re as _re
+
     from app.infra import modal_image
 
     # —— 常量 ——
@@ -2258,6 +2263,7 @@ def test_k2_member_code_agent_cannot_escape():
     越界读取拿不到内容；delete 工具不存在；转存没有写进宿主机磁盘或 FakeModal 的文件系统；工具名集合恰为 8 个。"""
     from deepagents.backends import StateBackend
     from langchain_core.messages import HumanMessage, ToolMessage
+
     from app.agents.experts import code_agent
     from app.agents.skills import SKILLS_DIR, SKILLS_MEMBER_DIR
 

@@ -6,8 +6,10 @@
 """
 
 import re
-from typing import List, Optional, Sequence
-from langchain_core.messages import HumanMessage, BaseMessage
+from collections.abc import Sequence
+
+from langchain_core.messages import BaseMessage, HumanMessage
+
 from app import config
 from app.memory import store as memory_store
 from app.runtime import image_stash
@@ -28,11 +30,11 @@ def strip_memory_block(text: str) -> str:
 
 def build_initial_messages(
     user_query: str,
-    history_messages: Optional[List[BaseMessage]] = None,
+    history_messages: list[BaseMessage] | None = None,
     *,
     user_id: str,
     image_refs: Sequence[str] = (),
-) -> List[BaseMessage]:
+) -> list[BaseMessage]:
     """
     构造 deepagents 的初始消息列表。长期记忆只从 user_id 自己的集合里检索。
 
@@ -47,8 +49,8 @@ def build_initial_messages(
     additional_kwargs={"image_refs": [...]}；只有 user_query 非空才检索记忆（纯图不检索：拿空串或占位去搜向量库只会召回无关记忆；
     图文用用户原话检索，占位不参与检索）。
     """
-    messages: List[BaseMessage] = []
-    memories: List[str] = []
+    messages: list[BaseMessage] = []
+    memories: list[str] = []
     if user_query.strip():
         memories = memory_store.search_memory(user_query, top_k=config.MEMORY_TOP_K, user_id=user_id)
     body = image_stash.placeholder_text(len(image_refs), user_query) if image_refs else user_query

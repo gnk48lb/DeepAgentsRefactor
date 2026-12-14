@@ -5,10 +5,9 @@
 """
 
 import contextvars
-from typing import Optional
 
-_outbox: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("image_outbox", default=None)
-_file_outbox: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("file_outbox", default=None)   # name -> {"name", "data", "mime"}
+_outbox: contextvars.ContextVar[list | None] = contextvars.ContextVar("image_outbox", default=None)
+_file_outbox: contextvars.ContextVar[dict | None] = contextvars.ContextVar("file_outbox", default=None)   # name -> {"name", "data", "mime"}
 
 def begin() -> list:
     """处理每条用户消息前调用，返回本轮的图片收集列表（文件发件箱同时清空）。"""

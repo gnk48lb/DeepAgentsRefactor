@@ -17,8 +17,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone, tzinfo
-from typing import Optional
+from datetime import UTC, datetime, tzinfo
 from zoneinfo import ZoneInfo
 
 from cronsim import CronSim, CronSimError
@@ -54,7 +53,7 @@ class ScheduleError(ValueError):
 @dataclass(frozen=True)
 class ScheduleSpec:
     kind: str                 # "once" | "cron"
-    cron: Optional[str]       # kind == "cron" 时的规范化 5 段表达式（单空格、大写）
+    cron: str | None       # kind == "cron" 时的规范化 5 段表达式（单空格、大写）
     next_run_at: float        # 第一次触发的 epoch 秒
     timezone: str             # 任务自己的时区名（创建时的 DEFAULT_TIMEZONE）
     key: str                  # 去重用的规格键：in:30 / at:<epoch> / cron:<表达式>
@@ -66,7 +65,7 @@ _tz_cache: dict[str, tzinfo] = {}
 _tz_lock = threading.Lock()
 
 
-def get_tz(name: Optional[str] = None) -> tzinfo:
+def get_tz(name: str | None = None) -> tzinfo:
     """名字（默认 DEFAULT_TIMEZONE）对应的时区；名字无效或系统缺 tzdata 时回落系统本地时区，同名只警告一次。按名字缓存。"""
     key = (name or config.DEFAULT_TIMEZONE or "").strip()
     with _tz_lock:
@@ -76,7 +75,7 @@ def get_tz(name: Optional[str] = None) -> tzinfo:
         try:
             tz = ZoneInfo(key)
         except Exception:   # ZoneInfoNotFoundError / 非法 key 的 ValueError / 缺 tzdata 的 OSError
-            tz = datetime.now().astimezone().tzinfo or timezone.utc
+            tz = datetime.now().astimezone().tzinfo or UTC
             print(f"[WARN] schedule_time: 时区 {key[:60]!r} 不可用（名字无效或缺少 tzdata），回落到系统本地时区")
         _tz_cache[key] = tz
         return tz
@@ -88,22 +87,22 @@ def clear_tz_cache() -> None:
         _tz_cache.clear()
 
 
-def _at(epoch: float, tz_name: Optional[str]) -> datetime:
+def _at(epoch: float, tz_name: str | None) -> datetime:
     return datetime.fromtimestamp(epoch, get_tz(tz_name))
 
 
-def fmt_local(epoch: float, tz_name: Optional[str] = None) -> str:
+def fmt_local(epoch: float, tz_name: str | None = None) -> str:
     """“MM-DD HH:MM”，按给定时区（默认业务时区）。"""
     return _at(epoch, tz_name).strftime("%m-%d %H:%M")
 
 
-def fmt_full(epoch: float, tz_name: Optional[str] = None) -> str:
+def fmt_full(epoch: float, tz_name: str | None = None) -> str:
     """“YYYY-MM-DD HH:MM 星期X”，按给定时区（默认业务时区）。"""
     dt = _at(epoch, tz_name)
     return f"{dt:%Y-%m-%d %H:%M} {_WEEKDAY_FULL[dt.weekday()]}"
 
 
-def fmt_now(now: float, tz_name: Optional[str] = None) -> str:
+def fmt_now(now: float, tz_name: str | None = None) -> str:
     """错误信息里带的“当前业务时间”，帮模型自我纠正（它必须先 get_current_time 再换算 run_at）。"""
     dt = _at(now, tz_name)
     return f"当前业务时间 {dt:%Y-%m-%d %H:%M}，{_WEEKDAY_FULL[dt.weekday()]}，时区 {tz_name or config.DEFAULT_TIMEZONE}"
@@ -111,7 +110,7 @@ def fmt_now(now: float, tz_name: Optional[str] = None) -> str:
 
 # ── 解析 ───────────────────────────────────────────────────
 
-def _err(message: str, now: float, tz_name: Optional[str]) -> ScheduleError:
+def _err(message: str, now: float, tz_name: str | None) -> ScheduleError:
     return ScheduleError(f"{message}（{fmt_now(now, tz_name)}）")
 
 
@@ -128,7 +127,7 @@ def _given(value) -> bool:
     return True
 
 
-def _parse_minutes(value, now: float, tz_name: Optional[str]) -> int:
+def _parse_minutes(value, now: float, tz_name: str | None) -> int:
     hint = "in_minutes 必须是 1～525600 的整数（多少分钟后触发）。几小时后请自己换算成分钟；更久以后请改用 run_at"
     if isinstance(value, bool):
         raise _err(hint, now, tz_name)
@@ -153,7 +152,7 @@ def _parse_minutes(value, now: float, tz_name: Optional[str]) -> int:
     return minutes
 
 
-def _parse_run_at(value, now: float, tz_name: Optional[str]) -> float:
+def _parse_run_at(value, now: float, tz_name: str | None) -> float:
     hint = "run_at 要写本地时间，格式 YYYY-MM-DD HH:MM，例如 2026-11-27 08:30（不要带时区或 Z）"
     if not isinstance(value, str):
         raise _err(hint, now, tz_name)
@@ -171,7 +170,7 @@ def _parse_run_at(value, now: float, tz_name: Optional[str]) -> float:
     tz = get_tz(tz_name)
     aware = naive.replace(tzinfo=tz)
     # 夏令时“跳过”的时刻（如春季 02:30）按墙上时间往返一次会变样：这种时刻不存在，直接报错而不是悄悄挪动
-    if aware.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) != naive:
+    if aware.astimezone(UTC).astimezone(tz).replace(tzinfo=None) != naive:
         raise _err("这个本地时间因夏令时调整而不存在，请换一个时间", now, tz_name)
     epoch = aware.timestamp()
     if epoch < now + RUN_AT_MIN_LEAD_SECONDS:
@@ -189,7 +188,7 @@ def _cron_hint(minutes: int) -> str:
     return "每天一次可写 0 8 * * *（每天 8:00）"
 
 
-def _parse_cron(value, now: float, tz_name: Optional[str]) -> tuple[str, float]:
+def _parse_cron(value, now: float, tz_name: str | None) -> tuple[str, float]:
     format_hint = "cron 必须是 5 段：分 时 日 月 周，用空格隔开。每天 8:30 是 30 8 * * *，工作日 9 点是 0 9 * * 1-5"
     if not isinstance(value, str):
         raise _err(format_hint, now, tz_name)
@@ -241,8 +240,8 @@ def parse_spec(
     in_minutes=None,
     run_at=None,
     cron=None,
-    now: Optional[float] = None,
-    tz_name: Optional[str] = None,
+    now: float | None = None,
+    tz_name: str | None = None,
 ) -> ScheduleSpec:
     """把三选一的时间参数解析成一个规格；不合法抛 ScheduleError（中文，含当前业务时间）。
 
@@ -273,7 +272,7 @@ def parse_spec(
 
 # ── 计算 ───────────────────────────────────────────────────
 
-def next_fire(cron: str, after: float, tz_name: Optional[str] = None) -> Optional[float]:
+def next_fire(cron: str, after: float, tz_name: str | None = None) -> float | None:
     """cron 在 after（epoch 秒）之后的下一次触发，严格晚于 after；没有下一次或表达式不合法返回 None。"""
     try:
         it = CronSim(cron, _at(after, tz_name))
@@ -288,7 +287,7 @@ def next_fire(cron: str, after: float, tz_name: Optional[str] = None) -> Optiona
 
 # ── 描述 ───────────────────────────────────────────────────
 
-def _int_list(field: str, low: int, high: int) -> Optional[list[int]]:
+def _int_list(field: str, low: int, high: int) -> list[int] | None:
     """只含十进制整数、逗号分隔、都在 [low, high] 里 -> 升序去重列表；否则 None。"""
     if not re.fullmatch(r"[0-9]{1,2}(,[0-9]{1,2})*", field):
         return None
@@ -296,7 +295,7 @@ def _int_list(field: str, low: int, high: int) -> Optional[list[int]]:
     return values if all(low <= v <= high for v in values) else None
 
 
-def _dow_days(field: str) -> Optional[list[int]]:
+def _dow_days(field: str) -> list[int] | None:
     """星期字段 -> 升序的 1..7（周日为 7）；含步长 / # / L 等写法返回 None。"""
     days: set[int] = set()
     for token in field.split(","):
@@ -394,7 +393,7 @@ def format_job_line(index: int, job, *, who: str = "") -> str:
     return "｜".join(parts)
 
 
-def describe(kind: str, cron: Optional[str], next_run_at: Optional[float], tz_name: Optional[str] = None) -> str:
+def describe(kind: str, cron: str | None, next_run_at: float | None, tz_name: str | None = None) -> str:
     """“每天 08:30”“每周一、三、五 09:00”“仅一次 11-27 08:30”；认不出的 cron 原样显示。"""
     if kind == "once":
         return "仅一次" if next_run_at is None else f"仅一次 {fmt_local(next_run_at, tz_name)}"

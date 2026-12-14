@@ -22,7 +22,12 @@ from langchain_core.messages import ToolMessage
 from app import config
 from app.agents.budget import build_budget_middleware, tool_limit_for
 from app.agents.prompts import WORKER_BASE_PROMPT
-from app.agents.skills import SKILLS_DIR, SKILLS_MEMBER_DIR, SKILLS_ROUTE, ReadOnlyFilesystemBackend
+from app.agents.skills import (
+    SKILLS_DIR,
+    SKILLS_MEMBER_DIR,
+    SKILLS_ROUTE,
+    ReadOnlyFilesystemBackend,
+)
 from app.infra import modal_sandbox, sandbox
 from app.tools import code_tools
 

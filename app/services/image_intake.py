@@ -16,7 +16,7 @@ import base64
 import binascii
 import re
 import time
-from typing import Sequence
+from collections.abc import Sequence
 
 from app import config
 from app.services import file_staging

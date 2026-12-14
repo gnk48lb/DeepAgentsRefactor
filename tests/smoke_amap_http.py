@@ -22,13 +22,14 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from app import config
 import app.tools.amap as amap
 import app.tools.amap.client as amap_client
+from app import config
 
 if not config.AMAP_API_KEY:  # 离线测试不需要真实 key:仅为通过 validate_config() 而占位
     config.AMAP_API_KEY = "TEST_KEY_FOR_OFFLINE_SMOKE"

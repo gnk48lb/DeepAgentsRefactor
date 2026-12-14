@@ -1,16 +1,17 @@
 """专有媒体库图谱检索与双路召回 (所在层: L2)"""
 
-import os
 import atexit
 import logging
+import os
 import threading
-from typing import List, Dict, Optional
+
 from neo4j import GraphDatabase
+
 from app import config
 from app.infra import models
 from app.infra.milvus_client import get_client
-from app.knowledge.search import execute_hybrid_search, rerank_candidates
 from app.knowledge.media.intent import MediaQueryTranslator
+from app.knowledge.search import execute_hybrid_search, rerank_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ class MediaGraphRetriever:
         self.client = get_client()
         self.collection_name = config.MEDIA_COLLECTION_NAME
         self.initialized = False
-        
+
         if self.client.has_collection(self.collection_name):
             self.client.load_collection(self.collection_name)
             self.initialized = True
@@ -51,16 +52,16 @@ class MediaGraphRetriever:
     def search(self, query: str) -> str:
         if not self.initialized:
             return "❌ [错误] 专有媒体数据库尚未建立，请先执行数据构建脚本。"
-            
+
         intent = self.translator.translate(query)
         logger.info(f"Query Intent: {intent.model_dump_json()}")
-        
+
         graph_candidates = []
         if intent.search_mode == "hybrid_graph":
             graph_candidates = self._graph_search(intent.extracted_entities)
-            
+
         vector_candidates = self._vector_search(query)
-        
+
         merged_candidates = {}
         for c in graph_candidates:
             if c['code'] not in merged_candidates:
@@ -68,17 +69,17 @@ class MediaGraphRetriever:
         for c in vector_candidates:
             if c['code'] not in merged_candidates:
                 merged_candidates[c['code']] = c
-                
+
         candidate_list = list(merged_candidates.values())
         logger.info(f"Merged candidate pool size: {len(candidate_list)}")
-        
+
         if not candidate_list:
             return "未能检索到相关作品。"
 
         texts_for_rerank = [c['text'] for c in candidate_list]
         top_k = 10
         best_hits = rerank_candidates(query, texts_for_rerank, candidate_list, top_k=top_k)
-        
+
         output = []
         for score, hit in best_hits:
             actresses = hit.get('actresses', '')
@@ -86,20 +87,20 @@ class MediaGraphRetriever:
             people = actresses
             if actors:
                 people += f", {actors}" if people else actors
-                
+
             code = hit.get('code', '未知')
             title = hit.get('title', '未知')
             tags = hit.get('tags', '')
-            
+
             output.append(f"- **{code}**: {title} | 主要演员: {people} | 标签: {tags}")
-            
+
         return "\n".join(output)
 
-    def _graph_search(self, entities) -> List[Dict]:
+    def _graph_search(self, entities) -> list[dict]:
         candidates = []
         people = entities.people
         tags = entities.tags
-        
+
         with self.neo4j_driver.session() as session:
             if people or tags:
                 q_weighted = """
@@ -117,7 +118,7 @@ class MediaGraphRetriever:
                 LIMIT 15
                 """
                 records = session.run(q_weighted, people=people, tags=tags, target_type=entities.target_person_type)
-                
+
                 codes = [rec["code"] for rec in records]
                 if codes:
                     codes_str = "[" + ",".join([f"'{c}'" for c in codes]) + "]"
@@ -131,17 +132,17 @@ class MediaGraphRetriever:
                         candidates.append(r)
         return candidates
 
-    def _vector_search(self, query: str) -> List[Dict]:
+    def _vector_search(self, query: str) -> list[dict]:
         results = execute_hybrid_search(
-            query=query, 
+            query=query,
             client=self.client,
             collection_name=self.collection_name,
-            bm25_model=models.av_bm25_ef, 
+            bm25_model=models.av_bm25_ef,
             output_fields=["code", "title", "actresses", "actors", "tags", "text"],
             limit=15,
             embeddings_impl=models.av_embeddings
         )
-        
+
         candidates = []
         for hit in results:
             entity = hit.get('entity', {}) if isinstance(hit, dict) else hit.entity
@@ -157,7 +158,7 @@ class MediaGraphRetriever:
 
 
 _retriever_lock = threading.Lock()
-_cached_media_retriever: Optional[MediaGraphRetriever] = None
+_cached_media_retriever: MediaGraphRetriever | None = None
 
 
 def get_media_retriever() -> MediaGraphRetriever:

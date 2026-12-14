@@ -1,5 +1,6 @@
 import re
-from typing import Any, Awaitable, Callable, Dict, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from app.tools.amap import client
 
@@ -7,7 +8,7 @@ _COORD_RE = re.compile(r"^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$")
 _MAX_GEOCODED_ORIGINS = 10  # maps_distance 一次最多自动地理编码的文字地址个数（防止打爆高德 QPS）
 
 
-def normalize_coordinates(val: Any) -> Optional[str]:
+def normalize_coordinates(val: Any) -> str | None:
     """'经度,纬度' → 规整后的字符串：去空白、全角逗号转半角、小数位超过 6 位时四舍五入（高德要求 ≤6 位）。
     不是坐标返回 None。"""
     if not isinstance(val, str):
@@ -37,7 +38,7 @@ def _city_label(key: tuple) -> str:
     return p + c if c and c != p else (p or c)
 
 
-async def _geocode(text: str, city: Optional[str], label: str) -> tuple[Optional[dict], Optional[str]]:
+async def _geocode(text: str, city: str | None, label: str) -> tuple[dict | None, str | None]:
     """文字地址 → 第一个候选。没给城市且候选横跨多个城市时拒绝（不要悄悄取第一个）。返回 (候选, 错误信息)。"""
     city = (city or "").strip() or None
     geo = await maps_geo(text, city)
@@ -60,8 +61,8 @@ async def _geocode(text: str, city: Optional[str], label: str) -> tuple[Optional
 
 
 async def _resolve_location(
-    val: str, city: Optional[str], label: str
-) -> tuple[Optional[str], Optional[str], bool]:
+    val: str, city: str | None, label: str
+) -> tuple[str | None, str | None, bool]:
     """坐标直接规整，文字地址自动地理编码。返回 (坐标, 错误信息, 是否做了地理编码)。"""
     coord = normalize_coordinates(val)
     if coord:
@@ -75,7 +76,7 @@ async def _resolve_location(
     return cand["location"], None, True
 
 
-async def maps_regeocode(location: str) -> Dict[str, Any]:
+async def maps_regeocode(location: str) -> dict[str, Any]:
     loc = normalize_coordinates(location) or location
     data, err = await client.get("/v3/geocode/regeo", {"location": loc})
     if err:
@@ -89,7 +90,7 @@ async def maps_regeocode(location: str) -> Dict[str, Any]:
     }
 
 
-async def maps_geo(address: str, city: Optional[str] = None) -> Dict[str, Any]:
+async def maps_geo(address: str, city: str | None = None) -> dict[str, Any]:
     params = {"address": address}
     if city:
         params["city"] = city
@@ -117,7 +118,7 @@ async def maps_geo(address: str, city: Optional[str] = None) -> Dict[str, Any]:
     return {"return": results}
 
 
-async def maps_ip_location(ip: str) -> Dict[str, Any]:
+async def maps_ip_location(ip: str) -> dict[str, Any]:
     data, err = await client.get("/v3/ip", {"ip": ip})
     if err:
         return {"error": err}
@@ -131,7 +132,7 @@ async def maps_ip_location(ip: str) -> Dict[str, Any]:
     }
 
 
-async def maps_weather(city: str) -> Dict[str, Any]:
+async def maps_weather(city: str) -> dict[str, Any]:
     code = (city or "").strip()
     if not re.fullmatch(r"\d{6}", code):  # 高德天气接口官方只认 adcode：名称先自动解析
         cand, err = await _geocode(code, None, "city")
@@ -153,7 +154,7 @@ async def maps_weather(city: str) -> Dict[str, Any]:
 
 async def _bicycling_by_coordinates(
     origin: str, destination: str
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     data, err = await client.get(
         "/v4/direction/bicycling",
         {
@@ -195,7 +196,7 @@ async def _bicycling_by_coordinates(
 
 async def _walking_by_coordinates(
     origin: str, destination: str
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/direction/walking",
         {"origin": origin, "destination": destination},
@@ -234,7 +235,7 @@ async def _walking_by_coordinates(
 
 async def _driving_by_coordinates(
     origin: str, destination: str
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/direction/driving",
         {"origin": origin, "destination": destination},
@@ -273,7 +274,7 @@ async def _driving_by_coordinates(
 
 async def _transit_by_coordinates(
     origin: str, destination: str, city: str, cityd: str
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/direction/transit/integrated",
         {
@@ -401,12 +402,12 @@ async def _transit_by_coordinates(
 
 
 async def _route(
-    coord_fn: Callable[[str, str], Awaitable[Dict[str, Any]]],
+    coord_fn: Callable[[str, str], Awaitable[dict[str, Any]]],
     origin: str,
     destination: str,
-    origin_city: Optional[str],
-    destination_city: Optional[str],
-) -> Dict[str, Any]:
+    origin_city: str | None,
+    destination_city: str | None,
+) -> dict[str, Any]:
     try:
         o_loc, err, o_geo = await _resolve_location(origin, origin_city, "origin")
         if err:
@@ -416,7 +417,7 @@ async def _route(
             return {"error": err}
         result = await coord_fn(o_loc, d_loc)
         if "error" not in result and (o_geo or d_geo):
-            addresses: Dict[str, Any] = {}
+            addresses: dict[str, Any] = {}
             if o_geo:
                 addresses["origin"] = {"address": origin, "coordinates": o_loc}
             if d_geo:
@@ -428,40 +429,40 @@ async def _route(
 
 
 async def maps_route_walking(
-    origin: str, destination: str, origin_city: Optional[str] = None, destination_city: Optional[str] = None
-) -> Dict[str, Any]:
+    origin: str, destination: str, origin_city: str | None = None, destination_city: str | None = None
+) -> dict[str, Any]:
     return await _route(_walking_by_coordinates, origin, destination, origin_city, destination_city)
 
 
 async def maps_route_bicycling(
-    origin: str, destination: str, origin_city: Optional[str] = None, destination_city: Optional[str] = None
-) -> Dict[str, Any]:
+    origin: str, destination: str, origin_city: str | None = None, destination_city: str | None = None
+) -> dict[str, Any]:
     return await _route(_bicycling_by_coordinates, origin, destination, origin_city, destination_city)
 
 
 async def maps_route_driving(
-    origin: str, destination: str, origin_city: Optional[str] = None, destination_city: Optional[str] = None
-) -> Dict[str, Any]:
+    origin: str, destination: str, origin_city: str | None = None, destination_city: str | None = None
+) -> dict[str, Any]:
     return await _route(_driving_by_coordinates, origin, destination, origin_city, destination_city)
 
 
 async def maps_route_transit(
-    origin: str, destination: str, origin_city: str = "", destination_city: Optional[str] = None
-) -> Dict[str, Any]:
+    origin: str, destination: str, origin_city: str = "", destination_city: str | None = None
+) -> dict[str, Any]:
     o_city = (origin_city or "").strip()
     if not o_city:
         return {"error": "origin_city 不能为空：公共交通规划必须提供起点所在城市（跨城还要提供 destination_city）"}
     d_city = (destination_city or "").strip() or o_city
 
-    async def _fn(o: str, d: str) -> Dict[str, Any]:
+    async def _fn(o: str, d: str) -> dict[str, Any]:
         return await _transit_by_coordinates(o, d, o_city, d_city)
 
     return await _route(_fn, origin, destination, o_city, d_city)
 
 
 async def maps_distance(
-    origins: str, destination: str, type: str = "1", city: Optional[str] = None
-) -> Dict[str, Any]:
+    origins: str, destination: str, type: str = "1", city: str | None = None
+) -> dict[str, Any]:
     parts = [p.strip() for p in str(origins).split("|") if p.strip()]
     if not parts:
         return {"error": "origins 不能为空"}
@@ -505,8 +506,8 @@ async def maps_distance(
 
 
 async def maps_around_search(
-    location: str, radius: int | str = 1000, keywords: str = "", city: Optional[str] = None
-) -> Dict[str, Any]:
+    location: str, radius: int | str = 1000, keywords: str = "", city: str | None = None
+) -> dict[str, Any]:
     loc, err, _ = await _resolve_location(location, city, "location")
     if err:
         return {"error": err}
@@ -534,7 +535,7 @@ async def maps_around_search(
 
 async def maps_text_search(
     keywords: str, city: str = "", citylimit: str = "false"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/place/text",
         {"keywords": keywords, "city": city, "citylimit": citylimit},
@@ -566,7 +567,7 @@ async def maps_text_search(
     }
 
 
-async def maps_search_detail(id: str) -> Dict[str, Any]:
+async def maps_search_detail(id: str) -> dict[str, Any]:
     data, err = await client.get("/v3/place/detail", {"id": id})
     if err:
         return {"error": err}

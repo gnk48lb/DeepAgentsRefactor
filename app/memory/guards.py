@@ -6,7 +6,8 @@
 
 import re
 import unicodedata
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
+
 from app import config
 
 
@@ -33,7 +34,7 @@ def evidence_in_text(evidence: str, user_text: str) -> bool:
     return norm_evidence in norm_user
 
 
-def check_memory_text(text: str) -> Tuple[bool, str]:
+def check_memory_text(text: str) -> tuple[bool, str]:
     """
     D5 b: 文本护栏：strip 后非空、≤ MEMORY_TEXT_MAX_CHARS、
     不含换行/制表符、不含 "<" 或 ">"、不含 "long_term_memory"。
@@ -55,7 +56,7 @@ def check_memory_text(text: str) -> Tuple[bool, str]:
     return True, ""
 
 
-def validate_statement(text: str, evidence: str, user_text: str) -> Tuple[bool, str]:
+def validate_statement(text: str, evidence: str, user_text: str) -> tuple[bool, str]:
     """校验单条陈述的文本合规性与证据有效性。"""
     ok, reason = check_memory_text(text)
     if not ok:
@@ -66,10 +67,10 @@ def validate_statement(text: str, evidence: str, user_text: str) -> Tuple[bool, 
 
 
 def validate_reconciliation_ops(
-    raw_actions: List[Any],
-    statements_by_alias: Dict[str, Dict[str, Any]],
-    candidates_by_alias: Dict[str, Dict[str, Any]],
-) -> List[Dict[str, Any]]:
+    raw_actions: list[Any],
+    statements_by_alias: dict[str, dict[str, Any]],
+    candidates_by_alias: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
     """
     D5 c/d: 校验阶段2的对账操作。
     - LLM 看到的 id 一律是别名：陈述 S1..Sn、候选 M1..Mk。
@@ -81,7 +82,7 @@ def validate_reconciliation_ops(
     - UPDATE/DELETE 必须提供有效 target 别名。
     - 阶段2 不得产出新文本：文本完全来自阶段1陈述。
     """
-    validated_ops: List[Dict[str, Any]] = []
+    validated_ops: list[dict[str, Any]] = []
     seen_statements: set[str] = set()
     seen_targets: set[int] = set()
 
@@ -112,7 +113,7 @@ def validate_reconciliation_ops(
                 # retract 只能 DELETE/NONE
                 continue
 
-        target_id: Optional[int] = None
+        target_id: int | None = None
         if op_str in ("UPDATE", "DELETE"):
             if not target_alias or target_alias not in candidates_by_alias:
                 # UPDATE/DELETE 必须有在候选列表中的 target

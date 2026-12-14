@@ -5,22 +5,23 @@ import io
 import time
 import traceback
 import zipfile
-from typing import Optional
-from nonebot import on_message, get_driver
+
+from nonebot import get_driver, on_message
 from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import exception as qq_exc
 from nonebot.adapters.qq.event import C2CMessageCreateEvent, MessageEvent
-from nonebot.adapters.qq.message import MessageSegment, Message
+from nonebot.adapters.qq.message import Message, MessageSegment
 from nonebot.adapters.qq.models import Media
 from nonebot.drivers import Request
-from nonebot.matcher import Matcher
 from nonebot.exception import FinishedException
+from nonebot.matcher import Matcher
 
 from app import config
 from app.services import chat_service, scheduler_service
 from app.utils.files import defang_file_names, incoming_files_from_attachments
 from app.utils.identity import resolve_platform_user
 from app.utils.text import URL_REGEX, defang_urls
+
 
 def _strip_urls(text: str) -> str:
     """对文本中的显式 URL 进行脱敏替换，避免 QQ 官方平台因域名白名单拒收消息"""
@@ -208,7 +209,7 @@ def _zipped(file) -> chat_service.OutgoingFile:
     return chat_service.OutgoingFile(f"{stem}.zip", buf.getvalue(), "application/zip")
 
 
-async def _upload_for_delivery(bot: QQBot, openid: str, file) -> Optional[str]:
+async def _upload_for_delivery(bot: QQBot, openid: str, file) -> str | None:
     """上传一个待交付的文件：成功返回 file_info；失败返回 None（已记日志）。"""
     try:
         return await _upload_c2c_file(bot, openid, file, timeout=_DELIVERY_UPLOAD_TIMEOUT_SECONDS)
@@ -228,7 +229,7 @@ async def _upload_for_delivery(bot: QQBot, openid: str, file) -> Optional[str]:
         return None
 
 
-async def _send_delivered_files(matcher: Matcher, event: C2CMessageCreateEvent, bot: Optional[QQBot], files: list, out_msg: Message) -> None:
+async def _send_delivered_files(matcher: Matcher, event: C2CMessageCreateEvent, bot: QQBot | None, files: list, out_msg: Message) -> None:
     """对话里交付成品文件（atomic_files=False）：能发几个发几个，失败降级、保文字；以 matcher.finish() 收尾。
 
     1. 只处理前 QQ_PASSIVE_REPLY_LIMIT - 1 个文件（文字消息占 1 次被动回复），多出的计入“没发出”；
@@ -280,7 +281,7 @@ async def _send_delivered_files(matcher: Matcher, event: C2CMessageCreateEvent, 
 
 
 async def _send_reply_with_files(
-    matcher: Matcher, event: C2CMessageCreateEvent, bot: Optional[QQBot], files: list, out_msg: Message, *, atomic: bool = True
+    matcher: Matcher, event: C2CMessageCreateEvent, bot: QQBot | None, files: list, out_msg: Message, *, atomic: bool = True
 ) -> None:
     """回复里带文件时的发送流程；以 matcher.finish() 收尾（抛 FinishedException，调用方照常向外抛）。
 
@@ -355,7 +356,7 @@ async def shutdown_system():
 chat_matcher = on_message(priority=10, block=False)
 
 @chat_matcher.handle()
-async def handle_chat(matcher: Matcher, event: MessageEvent, bot: Optional[QQBot] = None):
+async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None = None):
     # 只处理好友私聊（C2C）：群 @、频道、频道私信等其他事件一律忽略，只打一行限频日志。
     # 这里用 isinstance 而不是靠类型标注过滤：标注不匹配时 NoneBot 会静默跳过，打不出日志。
     if not isinstance(event, C2CMessageCreateEvent):

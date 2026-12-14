@@ -15,6 +15,7 @@ import tarfile
 import time
 from typing import Any
 from unittest.mock import MagicMock
+
 from PIL import Image
 
 # 保证标准输出统一 UTF-8
@@ -23,21 +24,20 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-from deepagents.backends.protocol import SandboxBackendProtocol
 from deepagents.backends.composite import CompositeBackend
 from deepagents.backends.filesystem import FilesystemBackend
+from deepagents.backends.protocol import SandboxBackendProtocol
 
 from app import config
 from app.infra.sandbox import (
     SandboxUnavailable,
     get_sandbox,
     reset_sandbox,
-    shutdown_sandbox,
     set_docker_client,
+    shutdown_sandbox,
 )
-from app.tools import code_tools
 from app.runtime import outbox
-
+from app.tools import code_tools
 
 # -----------------------------------------------------------------------------
 # 手写 FakeDocker 系列类
@@ -450,6 +450,7 @@ def test_j_concurrency_serialization():
 def test_t_interrupt_does_not_take_lock():
     """T interrupt 不抢沙箱锁：run_python 持锁期间也能杀掉沙箱里的进程；无沙箱时不连 Docker。"""
     import threading
+
     from app.infra import sandbox as sandbox_mod
 
     # 没有沙箱：返回 False，且不创建沙箱 / 不碰 Docker
@@ -699,7 +700,7 @@ def test_q_collect_new_outputs_fingerprint():
         c.mock_outputs_tar = None
 
         # 模拟 find 输出：chart1.png 大小 500, mtime 100.0
-        find_raw = f"chart1.png\t{len(img_bytes)}\t100.0\0".encode("utf-8")
+        find_raw = f"chart1.png\t{len(img_bytes)}\t100.0\0".encode()
         orig_exec_run = c.exec_run
         def mock_exec_run(cmd, **kwargs):
             if "find /work/outputs" in str(cmd):
@@ -723,7 +724,7 @@ def test_q_collect_new_outputs_fingerprint():
         assert len(res2.images) == 0
 
         # 第 3 次扫描：文件 mtime 变更 -> 再次返回
-        find_raw = f"chart1.png\t{len(img_bytes)}\t200.0\0".encode("utf-8")
+        find_raw = f"chart1.png\t{len(img_bytes)}\t200.0\0".encode()
         res3 = sb.collect_new_outputs()
         assert len(res3.images) == 1
     finally:
@@ -733,10 +734,15 @@ def test_q_collect_new_outputs_fingerprint():
 
 def test_r_code_agent_assembly_and_routing():
     """R (A1-A2) CodeAgent 编译图装配：包含 7 个文件工具 + execute_python_code，无 delete，技能与工作区正确路由。"""
-    from langchain_core.language_models.fake_chat_models import FakeListChatModel
-    from app.agents.experts import code_agent
+    from deepagents.backends.protocol import (
+        ExecuteResponse,
+        FileDownloadResponse,
+        FileUploadResponse,
+    )
     from deepagents.backends.sandbox import BaseSandbox
-    from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from app.agents.experts import code_agent
 
     calls_log = []
     class MockSandbox(BaseSandbox):
@@ -776,8 +782,9 @@ def test_r_code_agent_assembly_and_routing():
 def test_s_sandbox_outputs_middleware():
     """S (A3 L4) SandboxOutputsMiddleware：拦截 execute 统一投递并改写 ToolMessage，非 execute 透明透传。"""
     from langchain_core.messages import ToolMessage
+
     from app.agents.experts.code_agent import SandboxOutputsMiddleware
-    from app.infra.sandbox import SandboxImage, OutputsResult
+    from app.infra.sandbox import OutputsResult, SandboxImage
 
     class FakeOutputsSandbox:
         def __init__(self):
@@ -824,6 +831,7 @@ def test_u_owner_tool_unchanged_by_stage2():
     """U 阶段 2 抽出了共享的 _run_code，但 owner 的 execute_python_code 与 TOOLS 必须原样：同样的名字、同样的 docstring（字节级）、
     调用时才去取 sandbox.get_sandbox()（现有测试靠运行时 monkeypatch 它）。"""
     import hashlib
+
     from app.infra import sandbox as sandbox_module
     description = code_tools.execute_python_code.description
     assert hashlib.sha256(description.encode("utf-8")).hexdigest() == _OWNER_TOOL_DESCRIPTION_SHA256, "owner 工具的描述被改动了"

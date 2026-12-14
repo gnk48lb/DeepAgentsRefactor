@@ -21,7 +21,8 @@ import threading
 import time
 import traceback
 import types
-from typing import Annotated, List
+from typing import Annotated
+
 from typing_extensions import TypedDict
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -714,7 +715,7 @@ RESET_TEXT = "对话上下文已清空"
 
 
 class _GS(TypedDict):
-    messages: Annotated[List[BaseMessage], operator.add]
+    messages: Annotated[list[BaseMessage], operator.add]
 
 
 def _build_agent(saver, calls):
@@ -1359,6 +1360,7 @@ EXPORT_FAILED = "导出文件发送失败，请稍后重试。"
 def _load_chat_plugin():
     """不启动 NoneBot：把 on_message / get_driver 换成桩后，按文件路径加载 plugins/chat.py，拿到真实的 handle_chat（同 smoke_multiuser）。"""
     import importlib.util
+
     import nonebot
 
     class _Driver:
@@ -1476,7 +1478,7 @@ class _PluginEnv:
 
 
 def _export_files(n=1):
-    return [cs.OutgoingFile(f"会话_abcd1234_标题{i}.md", f"# 记录{i}\n用户：你好 https://example.com/{i}\n".encode("utf-8")) for i in range(1, n + 1)]
+    return [cs.OutgoingFile(f"会话_abcd1234_标题{i}.md", f"# 记录{i}\n用户：你好 https://example.com/{i}\n".encode()) for i in range(1, n + 1)]
 
 
 def test_d1_files_uploaded_then_text_then_media():
@@ -1580,6 +1582,7 @@ def test_d5_no_files_path_unchanged():
 def test_d6_adapter_contract():
     """适配器契约：发文件依赖的内部接口都在，行为没变。升级 nonebot-adapter-qq 时这条会第一个变红。"""
     import inspect
+
     from nonebot.adapters.qq import Adapter
     from nonebot.adapters.qq import Bot as QQBot
     from nonebot.adapters.qq.event import C2CMessageCreateEvent
@@ -1642,7 +1645,7 @@ def test_e1_cli_save_files_stays_in_outbox():
             mod.save_files([])
         assert not os.path.exists(outbox), "没有文件时不创建目录"
         files = [
-            cs.OutgoingFile("会话_abcd1234_标题.md", "正常内容\n".encode("utf-8")),
+            cs.OutgoingFile("会话_abcd1234_标题.md", "正常内容\n".encode()),
             cs.OutgoingFile("../../escape.md", b"x"),
             cs.OutgoingFile("..\\..\\escape2.md", b"y"),
             cs.OutgoingFile("C:\\Windows\\win.md", b"z"),
@@ -1659,7 +1662,7 @@ def test_e1_cli_save_files_stays_in_outbox():
         assert "file" in written and len(written) == 5, written          # ".." 与空名都被清洗成 file（后写的覆盖先写的），其余各自一个文件
         assert all(os.sep not in n and n not in ("", ".", "..") for n in written), written
         with open(os.path.join(outbox, "会话_abcd1234_标题.md"), "rb") as fh:
-            assert fh.read() == "正常内容\n".encode("utf-8")
+            assert fh.read() == "正常内容\n".encode()
         assert out.count("[文件已保存]") == 6 and "[文件保存失败]" not in out and outbox in out and "字节" in out, out
         # _print_reply：有 files 时打印“收到 N 个文件”并落盘；没有时不打印
         buf = io.StringIO()

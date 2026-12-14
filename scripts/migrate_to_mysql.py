@@ -1,9 +1,9 @@
 import json
-import pymysql
 
 # Add project root to sys.path
 import os
 
+import pymysql
 
 from app import config
 
@@ -31,7 +31,7 @@ def init_mysql_tables():
                 height INT
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """)
-            
+
             # 创建作品表（从 work.jsonl 中洗出）
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS works (
@@ -40,7 +40,7 @@ def init_mysql_tables():
                 year INT
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """)
-            
+
             # 创建作品-演员关联表（多对多桥梁表）
             # 注意：这里只对 work_code 建立了外键约束。
             # 不给 actress_name 建立硬外键约束，是为了防止在 actresses 表没收录某些小众女优时导致作品关联整行报错。
@@ -68,7 +68,7 @@ def import_actresses(file_path):
             VALUES (%s, %s, %s, %s)
             """
             batch_data = []
-            with open(file_path, 'r', encoding='utf-8') as f:
+            with open(file_path, encoding='utf-8') as f:
                 for line in f:
                     if not line.strip(): continue
                     row = json.loads(line)
@@ -78,7 +78,7 @@ def import_actresses(file_path):
                         row.get("cup_size"),
                         row.get("height")
                     ))
-            
+
             if batch_data:
                 cursor.executemany(sql, batch_data)
                 conn.commit()
@@ -95,36 +95,36 @@ def import_works_and_relations(file_path):
         with conn.cursor() as cursor:
             sql_work = "INSERT IGNORE INTO works (code, title, year) VALUES (%s, %s, %s)"
             sql_relation = "INSERT IGNORE INTO work_actress (work_code, actress_name) VALUES (%s, %s)"
-            
+
             works_batch = []
             relations_batch = []
-            
-            with open(file_path, 'r', encoding='utf-8') as f:
+
+            with open(file_path, encoding='utf-8') as f:
                 for line in f:
                     if not line.strip(): continue
                     row = json.loads(line)
                     code = row.get("code")
                     if not code: continue
-                    
+
                     # 1. 抽取作品信息
                     works_batch.append((
                         code,
                         row.get("title"),
                         row.get("year") # 如果1.jsonl里没有year，MySQL会自动存为 NULL
                     ))
-                    
+
                     # 2. 抽取多对多关联关系
                     actresses = row.get("actresses", [])
                     for actress in actresses:
                         if actress and actress.strip(): # 确保名字非空
                             relations_batch.append((code, actress.strip()))
-            
+
             # 批量安全写入 works 表
             if works_batch:
                 cursor.executemany(sql_work, works_batch)
                 conn.commit()
                 print(f"✅ [MySQL] 成功从作品源清洗并导入 {len(works_batch)} 条作品数据！")
-                
+
             # 批量安全写入 work_actress 关联表
             if relations_batch:
                 cursor.executemany(sql_relation, relations_batch)

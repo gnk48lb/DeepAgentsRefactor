@@ -31,7 +31,8 @@ import time
 import traceback
 import types
 from pathlib import Path
-from typing import Annotated, List, Optional
+from typing import Annotated
+
 from typing_extensions import TypedDict
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -42,21 +43,21 @@ if hasattr(sys.stderr, "reconfigure"):
 # 本机 .env 里可能是 DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以这一行能压过它（本测试针对 desktop 形态）。
 os.environ["DEPLOY_MODE"] = "desktop"
 
-from PIL import Image
+from deepagents import (
+    CompiledSubAgent,
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
-from deepagents import (
-    create_deep_agent,
-    CompiledSubAgent,
-    register_harness_profile,
-    HarnessProfile,
-    GeneralPurposeSubagentProfile,
-)
+from PIL import Image
 
 # ── 桩模块：必须在 import app.services.chat_service 之前安装，避免 import 时需要 API Key / Milvus ──
 import app
@@ -102,12 +103,18 @@ _extractor_stub = _stub(
 _stub(app.services, "startup", run_global_database_init=lambda: None)
 
 from app import config
-from app.services import chat_service as cs
-from app.services import session_log
 from app.agents.experts import file_agent
-from app.infra import checkpointer, modal_sandbox, sandbox, schedule_store, session_store
+from app.infra import (
+    checkpointer,
+    modal_sandbox,
+    sandbox,
+    schedule_store,
+    session_store,
+)
 from app.infra.session_store import SessionStore
 from app.runtime import hitl, image_stash, outbox
+from app.services import chat_service as cs
+from app.services import session_log
 from app.utils.context import get_request_context
 from app.utils.identity import owner_identity, resolve_platform_user
 
@@ -128,10 +135,10 @@ def _sid(user_id: str = OWNER) -> str:
 
 class ScriptedModel(BaseChatModel):
     """按脚本依次返回 AIMessage；delay 用来模拟慢模型；seen 记录每次调用收到的输入文本。"""
-    script: List[AIMessage]
+    script: list[AIMessage]
     idx: int = 0
     delay: float = 0.0
-    seen: List[str] = []
+    seen: list[str] = []
 
     @property
     def _llm_type(self) -> str:
@@ -175,7 +182,7 @@ FA_DONE = AIMessage(content="【内部专家汇报 - 来源：FileAgent】完成
 
 
 class _S(TypedDict):
-    messages: Annotated[List[BaseMessage], operator.add]
+    messages: Annotated[list[BaseMessage], operator.add]
 
 
 def _desktop_like():
@@ -203,7 +210,7 @@ class _Env:
         self.store = None
 
 
-_env: Optional[_Env] = None
+_env: _Env | None = None
 
 
 async def _open_stack(env: _Env):

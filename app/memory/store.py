@@ -7,14 +7,16 @@ owner 沿用现有集合 user_memory_v2（零迁移，含旧集合平滑迁移�
 
 import hashlib
 import os
-import time
 import threading
-from typing import List, Optional, Dict, Any
+import time
+from typing import Any
+
 from pymilvus import DataType
+
 from app import config
 from app.infra import models
 from app.infra.milvus_client import get_client
-from app.memory.guards import normalize_text, check_memory_text
+from app.memory.guards import check_memory_text, normalize_text
 from app.utils.identity import OWNER_USER_ID, validate_user_id
 
 _write_lock = threading.RLock()
@@ -43,7 +45,7 @@ def collection_name(user_id: str) -> str:
     return f"{owner_name}_u_{hashlib.sha256(user_id.encode('utf-8')).hexdigest()[:16]}"
 
 
-def _member_collection_names(c) -> List[str]:
+def _member_collection_names(c) -> list[str]:
     """库里所有 member 的记忆集合（以 `<owner集合名>_u_` 开头的集合）。"""
     prefix = f"{collection_name(OWNER_USER_ID)}_u_"
     try:
@@ -218,7 +220,7 @@ def _ensure_loaded(c, coll_name: str) -> None:
         pass
 
 
-def _resolve_collection(c, user_id: str, *, create: bool) -> Optional[str]:
+def _resolve_collection(c, user_id: str, *, create: bool) -> str | None:
     """返回该用户的集合名；集合不存在时：
     - owner：走 init_memory_collection()（含旧集合平滑迁移，行为与改造前完全一致）；
     - member：create=True 时惰性创建（调用方必须已持有 _write_lock），否则返回 None，调用方当作“没有任何记忆”。
@@ -236,7 +238,7 @@ def _resolve_collection(c, user_id: str, *, create: bool) -> Optional[str]:
     return name
 
 
-def search_memory(query: str, top_k: int = 3, min_score: Optional[float] = None, *, user_id: str) -> List[str]:
+def search_memory(query: str, top_k: int = 3, min_score: float | None = None, *, user_id: str) -> list[str]:
     """检索该用户的长期记忆，只返回相似度 >= 阈值的有效事实（status=active 且 kind=fact），按相似度从高到低。"""
     validate_user_id(user_id)            # 在 try 之外：编程错误要响亮地抛出，而不是被吞成“没有记忆”
     if min_score is None:
@@ -272,7 +274,7 @@ def search_memory(query: str, top_k: int = 3, min_score: Optional[float] = None,
         return []
 
 
-def recall_similar(text: str, top_k: Optional[int] = None, *, user_id: str) -> List[Dict[str, Any]]:
+def recall_similar(text: str, top_k: int | None = None, *, user_id: str) -> list[dict[str, Any]]:
     """
     阶段2对账候选召回：按向量相似度从该用户自己的集合里召回 top-K 条 active+fact 候选记忆，不设分数下限。
     返回每条候选的 dict: {"id": hit_id, "text": hit_text, "score": hit_score}
@@ -313,10 +315,10 @@ def add_memory(
     text: str,
     *,
     evidence: str,
-    vector: Optional[List[float]] = None,
+    vector: list[float] | None = None,
     source: str = "user_msg",
     user_id: str,
-) -> Optional[int]:
+) -> int | None:
     """
     在该用户自己的集合里新增一条原子事实记忆（status=active, supersedes=-1）；member 的集合在首次写入时惰性创建。
     D5 e: ADD 前做'规范化文本完全相同'的幂等检查（与任一 active 记忆相同 → 跳过）。
@@ -374,9 +376,9 @@ def supersede_memory(
     new_text: str,
     *,
     evidence: str,
-    vector: Optional[List[float]] = None,
+    vector: list[float] | None = None,
     user_id: str,
-) -> Optional[int]:
+) -> int | None:
     """
     更新事实记忆（原子化版本演进），只在该用户自己的集合里查 old_id（别人的 id 一律当作不存在）：
     1. 锁内确认 old 记忆仍处于 active 状态。
@@ -539,7 +541,7 @@ def restore_memory(mem_id: int, *, user_id: str) -> bool:
             return False
 
 
-def list_memories(include_inactive: bool = False, *, user_id: str) -> List[Dict[str, Any]]:
+def list_memories(include_inactive: bool = False, *, user_id: str) -> list[dict[str, Any]]:
     """查询该用户的事实记忆列表。默认只返回 active，include_inactive=True 则包含 superseded 与 deleted。"""
     validate_user_id(user_id)
     try:
@@ -563,7 +565,7 @@ def list_memories(include_inactive: bool = False, *, user_id: str) -> List[Dict[
         return []
 
 
-def purge_memories(ids: List[int], *, user_id: str) -> int:
+def purge_memories(ids: list[int], *, user_id: str) -> int:
     """物理清除该用户集合里指定 ID 的记忆（仅供运维脚本显式命令调用）。"""
     validate_user_id(user_id)
     if not ids:

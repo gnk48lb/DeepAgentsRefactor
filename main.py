@@ -11,14 +11,13 @@ import collections
 import logging
 import os
 import threading
-from typing import Optional
 
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s - %(levelname)s - %(message)s")
 
-from app.services import chat_service, scheduler_service
 from app import config
-from app.utils.identity import Identity, cli_member_identity, owner_identity
+from app.services import chat_service, scheduler_service
 from app.utils.files import sanitize_filename
+from app.utils.identity import Identity, cli_member_identity, owner_identity
 from app.utils.images import guess_mime_type
 
 
@@ -147,7 +146,7 @@ def _report_turn(turn: asyncio.Task, stop_sent: bool) -> None:
     _print_reply(reply)
 
 
-async def _wait_line_or_turn(turn: asyncio.Task, queue: asyncio.Queue) -> tuple[Optional[str], bool]:
+async def _wait_line_or_turn(turn: asyncio.Task, queue: asyncio.Queue) -> tuple[str | None, bool]:
     """任务运行期间并发等“这一轮结束”或“又来一行输入”。返回 (行, 是否取到了一行)；EOF 的行是 None。"""
     getter = asyncio.ensure_future(queue.get())
     try:
@@ -200,7 +199,7 @@ async def main():
     print("输入 'exit' 或 'quit' 退出；任务运行中输入 /stop 可中止。")
     print("=" * 60)
 
-    turn: Optional[asyncio.Task] = None
+    turn: asyncio.Task | None = None
     progress_token = None
     try:
         await chat_service.init_service()

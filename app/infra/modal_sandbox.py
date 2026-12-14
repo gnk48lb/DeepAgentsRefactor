@@ -30,16 +30,17 @@ import posixpath
 import re
 import threading
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Optional
+from typing import Any
 
-from PIL import Image
 from deepagents.backends.protocol import (
     ExecuteResponse,
     FileDownloadResponse,
     FileUploadResponse,
 )
 from deepagents.backends.sandbox import BaseSandbox
+from PIL import Image
 
 from app import config
 from app.infra.sandbox import (
@@ -53,7 +54,6 @@ from app.infra.sandbox import (
 from app.utils import delivery as file_rules
 from app.utils.context import get_request_context
 from app.utils.identity import OWNER_USER_ID, validate_user_id
-
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 常量与文案
@@ -123,8 +123,8 @@ def redact(text: Any) -> str:
     return _redact(text)
 
 
-def sandbox_create_kwargs(modal_mod: Any, app: Any, *, tags: dict, image_name: Optional[str] = None,
-                          timeout: Optional[int] = None, idle_timeout: Optional[int] = None) -> dict:
+def sandbox_create_kwargs(modal_mod: Any, app: Any, *, tags: dict, image_name: str | None = None,
+                          timeout: int | None = None, idle_timeout: int | None = None) -> dict:
     """Sandbox.create 的关键字参数（除入口命令 'sleep infinity' 外）：运行时、镜像验收脚本、真机验收脚本共用这一份，
     保证“验收时用的创建参数”就是“运行时用的创建参数”。不挂 secrets / volumes / 端口 / pty，环境变量只有四项白名单。"""
     return dict(
@@ -149,7 +149,7 @@ def _deepest_cause(exc: BaseException) -> BaseException:
     """沿 __cause__ / __context__ 链找出最底层的那个异常。"""
     best: BaseException = exc
     seen: set[int] = set()
-    cur: Optional[BaseException] = exc
+    cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
         nxt = cur.__cause__ or cur.__context__
@@ -184,7 +184,7 @@ def _proxy_support_missing(exc: BaseException) -> bool:
     Modal 走系统代理时需要 python-socks（modal[api-proxy-support]）；缺了它时 SDK 会把 ImportError
     包成 ConnectionError("Could not connect to the Modal server.")，只有沿 __cause__ 链才看得到。
     """
-    cur: Optional[BaseException] = exc
+    cur: BaseException | None = exc
     seen: set[int] = set()
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
@@ -220,12 +220,12 @@ def _console(message: str) -> None:
 
 _AUDIT_FIELD_CHARS = 500          # 命令 / 代码截断到 500 字符；其余字符串字段同样封顶
 _audit_lock = threading.Lock()
-_audit_logger: Optional[logging.Logger] = None
+_audit_logger: logging.Logger | None = None
 _audit_disabled = False
 _audit_warned = False
 
 
-def _get_audit_logger() -> Optional[logging.Logger]:
+def _get_audit_logger() -> logging.Logger | None:
     """惰性创建审计 logger（第一次写才建目录与 handler）；创建失败就关掉审计并只提示一次。"""
     global _audit_logger, _audit_disabled, _audit_warned
     with _audit_lock:
@@ -302,7 +302,7 @@ class _CreateTimeout(Exception):
     """创建沙箱超过 MODAL_STARTUP_TIMEOUT_SECONDS。"""
 
 
-def _modal_exc(modal_mod: Any, name: str) -> Optional[type]:
+def _modal_exc(modal_mod: Any, name: str) -> type | None:
     """取 modal.exception 里的异常类（modal 的 ConnectionError / TimeoutError 与内建同名，必须经这里取，不能裸写）。"""
     cls = getattr(getattr(modal_mod, "exception", None), name, None)
     return cls if isinstance(cls, type) else None
@@ -406,7 +406,7 @@ def _kill_wrapper_trees(proc_root="/proc", *, self_pid=None, kill=None):
     return sorted(killed)
 
 
-def _kill_script() -> Optional[str]:
+def _kill_script() -> str | None:
     try:
         return inspect.getsource(_kill_wrapper_trees) + "\nprint(_kill_wrapper_trees())\n"
     except Exception:
@@ -442,7 +442,7 @@ class _Run:
 
     __slots__ = ("exit_code", "timed_out", "duration", "notes", "alive")
 
-    def __init__(self, exit_code: Optional[int], timed_out: bool, duration: float, notes: list[str], alive: bool):
+    def __init__(self, exit_code: int | None, timed_out: bool, duration: float, notes: list[str], alive: bool):
         self.exit_code = exit_code
         self.timed_out = timed_out
         self.duration = duration
@@ -516,7 +516,7 @@ class ModalSandbox:
     def dead(self) -> bool:
         return self._closed or self._dead
 
-    def generation(self, *, check_remote: bool = True) -> Optional[str]:
+    def generation(self, *, check_remote: bool = True) -> str | None:
         """当前这一代云端沙箱的标识（modal 沙箱的 object_id）：沙箱被回收 / 重建 / 重置后标识就变了，
         /work 里的文件也随之消失，所以它可以用来判断“之前上传的文件还在不在”。
         只读：不创建沙箱、不取 _lock（别被长命令堵住）、不调用 _mark_dead、永不抛异常。"""
@@ -652,12 +652,12 @@ class ModalSandbox:
 
     # ── 辅助命令 ─────────────────────────────────────────────────────────────
 
-    def _simple_exec(self, sb: Any, argv: tuple, timeout: int) -> Optional[int]:
+    def _simple_exec(self, sb: Any, argv: tuple, timeout: int) -> int | None:
         """跑一条短命令并丢弃输出，返回退出码（-1 = 客户端兜底到点）。异常往上抛。"""
         proc = sb.exec(*argv, workdir="/work", timeout=timeout, text=False)
         return proc.wait()
 
-    def _capture(self, sb: Any, argv: tuple, timeout: int, max_bytes: int = 1024 * 1024) -> tuple[Optional[int], bytes]:
+    def _capture(self, sb: Any, argv: tuple, timeout: int, max_bytes: int = 1024 * 1024) -> tuple[int | None, bytes]:
         """跑一条短命令并取回 stdout（最多 max_bytes）。异常往上抛。"""
         proc = sb.exec(*argv, workdir="/work", timeout=timeout, text=False)
         chunks: list[bytes] = []
@@ -716,8 +716,8 @@ class ModalSandbox:
         buf_lock = threading.Lock()
         capped = threading.Event()
         reader_errors: list[BaseException] = []
-        code: Optional[int] = None
-        failure: Optional[BaseException] = None
+        code: int | None = None
+        failure: BaseException | None = None
         threads: list[threading.Thread] = []
         latch = _Latch(0)
         try:
@@ -806,7 +806,7 @@ class ModalSandbox:
         except Exception:
             pass
 
-    def run_python(self, code: str, *, timeout: Optional[int] = None) -> RunResult:
+    def run_python(self, code: str, *, timeout: int | None = None) -> RunResult:
         """在沙箱里执行 Python 代码。创建失败时抛 SandboxUnavailable（由 execute_python_code 转成文本）。"""
         with self._lock:
             self._run_count += 1
@@ -895,7 +895,7 @@ class ModalSandbox:
                 files=files,
             )
 
-    def execute(self, command: str, *, timeout: Optional[int] = None) -> ExecuteResponse:
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         """执行 Shell 命令，满足 BaseSandbox 契约且绝不向外抛异常（创建失败也返回带说明的结果）。"""
         try:
             with self._lock:
@@ -922,7 +922,7 @@ class ModalSandbox:
     # ── 文件 ─────────────────────────────────────────────────────────────────
 
     @staticmethod
-    def _check_upload_path(path: Any) -> tuple[Optional[str], Optional[str]]:
+    def _check_upload_path(path: Any) -> tuple[str | None, str | None]:
         """返回 (规范化后的路径, 错误码)。只允许写 /work 与 /tmp（精确前缀判断，/workfoo 不放行）。"""
         if not isinstance(path, str) or not path or "\x00" in path or not path.startswith("/"):
             return None, "invalid_path：路径必须是绝对路径，且只能写入 /work/ 或 /tmp/"
@@ -933,11 +933,11 @@ class ModalSandbox:
             return norm, None
         return None, "invalid_path：只能写入 /work/ 或 /tmp/"
 
-    def upload_files(self, files: list[tuple[str, bytes]], *, max_bytes: Optional[int] = None) -> list[FileUploadResponse]:
+    def upload_files(self, files: list[tuple[str, bytes]], *, max_bytes: int | None = None) -> list[FileUploadResponse]:
         """上传文件到沙箱：逐个文件分别捕获异常，绝不向外抛异常。
         max_bytes 只给宿主机自己的上传入口（QQ 文件接收）用；agent 侧（ModalRoutedSandbox）不传，仍是 _MAX_UPLOAD_BYTES。"""
         limit = _MAX_UPLOAD_BYTES if max_bytes is None else max(1, int(max_bytes))
-        responses: list[Optional[FileUploadResponse]] = [None] * len(files)
+        responses: list[FileUploadResponse | None] = [None] * len(files)
         todo: list[tuple[int, str, str, bytes]] = []
         for i, item in enumerate(files):
             try:
@@ -986,7 +986,7 @@ class ModalSandbox:
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         """从沙箱下载文件：逐个文件分别捕获异常，绝不向外抛异常。"""
-        responses: list[Optional[FileDownloadResponse]] = [None] * len(paths)
+        responses: list[FileDownloadResponse | None] = [None] * len(paths)
         todo: list[tuple[int, str, str]] = []
         for i, path in enumerate(paths):
             if not isinstance(path, str) or not path or "\x00" in path or not path.startswith("/"):
@@ -1236,13 +1236,13 @@ class ModalSandboxPool:
         self._app_lock = threading.Lock()
         self._breaker_lock = threading.Lock()
         self._fail_count = 0
-        self._open_until: Optional[float] = None
+        self._open_until: float | None = None
         self._probing = False
 
     # ── 租用 ─────────────────────────────────────────────────────────────────
 
     @contextmanager
-    def lease(self, user_id: str, session_id: str, *, create: bool = True) -> Iterator[Optional[ModalSandbox]]:
+    def lease(self, user_id: str, session_id: str, *, create: bool = True) -> Iterator[ModalSandbox | None]:
         """唯一的取用方式：租用期间条目的 busy 计数 +1，不会被驱逐。create=False 时条目不存在就交出 None。"""
         entry = self._acquire(user_id, session_id, create)
         try:
@@ -1253,7 +1253,7 @@ class ModalSandboxPool:
                     entry.busy -= 1
                     entry.last_used = self._clock()
 
-    def _acquire(self, user_id: str, session_id: str, create: bool) -> Optional[_Entry]:
+    def _acquire(self, user_id: str, session_id: str, create: bool) -> _Entry | None:
         to_close: list[tuple[_Entry, str]] = []
         try:
             with self._lock:
@@ -1293,7 +1293,7 @@ class ModalSandboxPool:
             for victim_entry, reason in to_close:        # 被摘掉的条目在池锁之外终止
                 victim_entry.sandbox.close(reason)
 
-    def _oldest_idle(self, match: Callable[[tuple[str, str]], bool]) -> Optional[tuple[str, str]]:
+    def _oldest_idle(self, match: Callable[[tuple[str, str]], bool]) -> tuple[str, str] | None:
         candidates = [(e.last_used, k) for k, e in self._entries.items() if match(k) and e.busy == 0]
         return min(candidates)[1] if candidates else None
 
@@ -1437,7 +1437,7 @@ class ModalRoutedSandbox(BaseSandbox):
             raise SandboxUnavailable(text)
         return ctx.user_id, ctx.session_id
 
-    def execute(self, command: str, *, timeout: Optional[int] = None) -> ExecuteResponse:
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         try:
             uid, sid = self._target()
             with get_pool().lease(uid, sid) as sb:
@@ -1448,7 +1448,7 @@ class ModalRoutedSandbox(BaseSandbox):
             _console(f"⚠️ [modal] execute 路由异常（非致命）: {_safe_text(e)}")
             return ExecuteResponse(output=f"[云端沙箱不可用] {_MSG_UNAVAILABLE}", exit_code=1, truncated=False)
 
-    def run_python(self, code: str, *, timeout: Optional[int] = None) -> RunResult:
+    def run_python(self, code: str, *, timeout: int | None = None) -> RunResult:
         """拒绝或创建失败时抛 SandboxUnavailable（和 Docker 版一致，由 execute_python_code 转成文本）。"""
         uid, sid = self._target()
         with get_pool().lease(uid, sid) as sb:
@@ -1494,9 +1494,9 @@ class ModalRoutedSandbox(BaseSandbox):
 # ══════════════════════════════════════════════════════════════════════════════
 
 _modal_override: Any = None
-_pool: Optional[ModalSandboxPool] = None
+_pool: ModalSandboxPool | None = None
 _pool_lock = threading.Lock()
-_routed: Optional[ModalRoutedSandbox] = None
+_routed: ModalRoutedSandbox | None = None
 
 
 def _modal_uses_proxy() -> bool:
@@ -1514,7 +1514,7 @@ def _modal_uses_proxy() -> bool:
         return False
 
 
-def _proxy_misconfigured(*, has_python_socks: Optional[bool] = None) -> bool:
+def _proxy_misconfigured(*, has_python_socks: bool | None = None) -> bool:
     """系统代理会被用于 Modal，但缺少 Modal 走代理所需的 python-socks —— 这时 Modal 一定连不上。
 
     只读本地状态，不联网、不导入 modal。has_python_socks 只给测试用（默认现场判断）。
@@ -1601,7 +1601,7 @@ _MSG_UPLOAD_TOO_LARGE = "文件超过云端工作区允许的大小上限"
 
 
 def upload_session_file(user_id: str, session_id: str, remote_path: str, data: bytes,
-                        *, max_bytes: Optional[int] = None) -> tuple[bool, str]:
+                        *, max_bytes: int | None = None) -> tuple[bool, str]:
     """把一个用户上传的文件写进这个 (用户, 会话) 的沙箱（desktop 下 member 专用，owner 绝不能走到这里；cloud 下 owner 是普通租户）。
     成功 -> (True, 沙箱代标识)；失败 -> (False, 给用户看的中文短句)。永不抛异常，返回的文案不含内部细节。
     阻塞调用：调用方用 asyncio.to_thread。"""
@@ -1630,7 +1630,7 @@ def upload_session_file(user_id: str, session_id: str, remote_path: str, data: b
         return False, _MSG_UPLOAD_FAILED
 
 
-def session_sandbox_generation(user_id: str, session_id: str, *, check_remote: bool = True) -> Optional[str]:
+def session_sandbox_generation(user_id: str, session_id: str, *, check_remote: bool = True) -> str | None:
     """该会话当前那一代沙箱的标识；池没创建 / 没有这个会话的沙箱 / 已死 -> None。
     绝不创建沙箱、绝不 import modal（不调用 get_pool），永不抛异常。"""
     try:

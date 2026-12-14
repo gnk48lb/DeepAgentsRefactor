@@ -54,26 +54,32 @@ from langchain_core.messages import SystemMessage  # noqa: E402
 from langgraph.checkpoint.memory import MemorySaver  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from _support import member_context, owner_context  # noqa: E402
 from app import config  # noqa: E402
-from app.infra import mcp_service, models, modal_sandbox  # noqa: E402
-from app.infra import sandbox as docker_sandbox  # noqa: E402
-from app.infra.sandbox import SandboxUnavailable  # noqa: E402
 from app.agents import orchestrator, prompts  # noqa: E402
 from app.agents.experts import code_agent, knowledge_agent  # noqa: E402
+from app.infra import mcp_service, modal_sandbox, models  # noqa: E402
+from app.infra import sandbox as docker_sandbox  # noqa: E402
+from app.infra.sandbox import SandboxUnavailable  # noqa: E402
 from app.runtime.cli_logger import _identify_agent  # noqa: E402
 from app.tools import knowledge_tools, session_tools  # noqa: E402
-from app.tools.knowledge_tools import _build_context, _data_file, read_webpage_content, rag  # noqa: E402
-from _support import member_context, owner_context  # noqa: E402
+from app.tools.knowledge_tools import (  # noqa: E402
+    _build_context,
+    _data_file,
+    rag,
+    read_webpage_content,
+)
+
 # 钉死的哈希、禁用词清单、FakeModal 注入等夹具直接复用 smoke_orchestrator 的，保证两边是同一份事实
 from smoke_orchestrator import (  # noqa: E402
-    FORBIDDEN_TOOLS,
-    MEMBER_ORDER,
     _CODE_FORBIDDEN_WORDS,
     _MAIN_PROMPT_SHA256,
     _NEUTRAL_ADDRESS,
     _SCHED_BANNED_WORDS,
     _STAGE1_MEMBER_PROMPT_SHA256,
     _TAIPEI_ADDRESS,
+    FORBIDDEN_TOOLS,
+    MEMBER_ORDER,
     _assert_sched_prompt,
     _code_enabled,
     _dummy_tool,
@@ -663,6 +669,7 @@ def test_c10_steering_middleware():
     只有 cloud 主图（且 STEERING_ENABLED）再在末尾追加 SteeringMiddleware，ToolCallLimitMiddleware 仍是第一项；
     cloud 下开关关闭、desktop 的各张图都不带 steering；两种形态的 scheduled 图不挂任何识图或插话中间件（无人值守，没有用户图片）。"""
     from langchain.agents.middleware import ToolCallLimitMiddleware
+
     from app.runtime import image_stash, steering
 
     kinds = lambda g: [type(m) for m in g["middleware"]]

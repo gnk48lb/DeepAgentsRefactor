@@ -22,9 +22,9 @@ import os
 import shutil
 import time
 import uuid
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional, Sequence
 from urllib.parse import urljoin
 
 import httpx
@@ -98,8 +98,8 @@ class FileNotice:
 # ── 运行时状态（asyncio 原语绑定事件循环，测试里多次 asyncio.run 之间要靠 reset_runtime_state 清掉）──
 _inflight: dict[str, int] = {}                  # user_id -> 在途 stage_incoming 个数
 _idle_events: dict[str, asyncio.Event] = {}     # user_id -> 在途清零时 set
-_sem: Optional[asyncio.Semaphore] = None
-_last_cleanup: Optional[float] = None
+_sem: asyncio.Semaphore | None = None
+_last_cleanup: float | None = None
 
 
 def reset_runtime_state() -> None:
@@ -198,7 +198,7 @@ async def _download(
     *,
     limit: int,
     on_chunk: Callable[[bytes], None],
-    timeout: Optional[float] = None,
+    timeout: float | None = None,
     noun: str = "文件",
 ) -> int:
     """流式下载，每读到一块调用 on_chunk，返回总字节数。出错一律抛 FileStageError，文案固定、不含 URL。
@@ -367,7 +367,7 @@ async def _stage_member(url: str, *, display: str, limit: int, user_id: str, ses
             asyncio.to_thread(modal_sandbox.upload_session_file, user_id, session_id, remote, data, max_bytes=limit),
             timeout=config.MODAL_STARTUP_TIMEOUT_SECONDS + 30,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise FileStageError("云端工作区响应超时，请稍后重新发送") from None
     if not ok:
         raise FileStageError(info)
@@ -539,7 +539,7 @@ async def collect_pending_notices(session_id: str, user_id: str, *, upto_seq: in
         if not picked:
             return []
         host = uses_host_inbox(user_id == OWNER_USER_ID)     # desktop 下的 owner 看宿主机 inbox；其余（含 cloud 下的 owner）比对沙箱代标识
-        current_gen: Optional[str] = None
+        current_gen: str | None = None
         if not host:                                # 沙箱的代标识只查一次，所有文件共用
             try:
                 current_gen = await asyncio.wait_for(
@@ -676,7 +676,7 @@ def _newest_mtime(directory: str) -> float:
     return max(mtimes) if mtimes else newest
 
 
-def cleanup_expired_inbox(now: Optional[float] = None) -> int:
+def cleanup_expired_inbox(now: float | None = None) -> int:
     """删掉 inbox 下"最新文件的 mtime 早于 TTL"的会话目录，返回删掉的个数。
     只处理名字合法的真实目录（不跟随符号链接）；单个失败不影响其余。"""
     ttl_days = config.QQ_INBOX_TTL_DAYS

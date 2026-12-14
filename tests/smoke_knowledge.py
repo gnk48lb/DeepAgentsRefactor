@@ -118,7 +118,7 @@ def test_e_idempotent():
 
 
 def test_f_reranker_threshold_and_fallback():
-    from app.tools.knowledge_tools import rag, is_below_threshold
+    from app.tools.knowledge_tools import is_below_threshold, rag
     orig_reranker = models._cache.get("reranker")
     orig_threshold = config.RAG_MIN_RERANK_SCORE
     try:

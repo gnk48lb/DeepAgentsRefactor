@@ -1,7 +1,7 @@
 """专家智能体规范数据结构定义 (所在层: L4)"""
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Callable, Sequence
 
 from app.agents.budget import build_budget_middleware, tool_limit_for
 

@@ -17,9 +17,9 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable, Optional
 
 from app import config
 from app.utils import schedule_time
@@ -103,13 +103,13 @@ class Job:
     mode: str
     prompt: str
     kind: str
-    cron: Optional[str]
+    cron: str | None
     timezone: str
     status: str
-    paused_reason: Optional[str]
+    paused_reason: str | None
     next_run_at: float
-    last_run_at: Optional[float]
-    last_status: Optional[str]
+    last_run_at: float | None
+    last_status: str | None
     consecutive_failures: int
     run_count: int
     spec_key: str
@@ -131,9 +131,9 @@ class Run:
     job_id: str
     scheduled_for: float
     started_at: float
-    finished_at: Optional[float]
+    finished_at: float | None
     status: str
-    error: Optional[str]
+    error: str | None
 
 
 @dataclass(frozen=True)
@@ -253,12 +253,12 @@ class ScheduleStore:
         mode: str,
         prompt: str,
         kind: str,
-        cron: Optional[str],
+        cron: str | None,
         timezone: str,
         next_run_at: float,
         spec_key: str,
         max_jobs: int,
-        now: Optional[float] = None,
+        now: float | None = None,
     ) -> tuple[Job, bool]:
         """创建任务，返回 (任务, 是否新建)。
 
@@ -299,12 +299,12 @@ class ScheduleStore:
         self._notify()
         return job, True
 
-    def get_job(self, job_id: str) -> Optional[Job]:
+    def get_job(self, job_id: str) -> Job | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _job_from_row(row) if row else None
 
-    def list_jobs(self, user_id: Optional[str] = None, *, limit: Optional[int] = None) -> list[Job]:
+    def list_jobs(self, user_id: str | None = None, *, limit: int | None = None) -> list[Job]:
         """user_id 给了只列该用户的，None 列全部（仅 owner 的 /tasks all 与调度器用）。
 
         顺序固定：进行中 / 暂停的在前、已完成的在后，同组按创建时间。序号（resolve 的 1 开始的编号）就是这个顺序里的位置。"""
@@ -360,7 +360,7 @@ class ScheduleStore:
 
     # ── 取消 / 暂停 / 恢复 ────────────────────────────────────
 
-    def cancel_job(self, job_id: str, *, user_id: Optional[str] = None) -> bool:
+    def cancel_job(self, job_id: str, *, user_id: str | None = None) -> bool:
         """取消 = 删除该任务及其全部 run。传了 user_id 时只删该用户自己的。返回是否删到了。"""
         sql, args = "DELETE FROM jobs WHERE id = ?", [job_id]
         if user_id is not None:
@@ -374,13 +374,13 @@ class ScheduleStore:
             self._notify()
         return bool(deleted)
 
-    def _owned_row(self, c: sqlite3.Connection, job_id: str, user_id: Optional[str]) -> sqlite3.Row:
+    def _owned_row(self, c: sqlite3.Connection, job_id: str, user_id: str | None) -> sqlite3.Row:
         row = c.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None or (user_id is not None and row["user_id"] != validate_user_id(user_id)):
             raise JobStateError("没有找到这个任务")
         return row
 
-    def pause_job(self, job_id: str, reason: str = "user", *, user_id: Optional[str] = None) -> Job:
+    def pause_job(self, job_id: str, reason: str = "user", *, user_id: str | None = None) -> Job:
         """暂停；已暂停的任务保持暂停（reason 为 admin 时升级成 admin，之后 member 不能自己恢复）。已完成的任务抛 JobStateError。"""
         if reason not in _PAUSE_REASONS:
             raise ValueError("暂停原因不合法")
@@ -402,9 +402,9 @@ class ScheduleStore:
         self,
         job_id: str,
         *,
-        now: Optional[float] = None,
+        now: float | None = None,
         is_owner: bool = False,
-        user_id: Optional[str] = None,
+        user_id: str | None = None,
     ) -> Job:
         """恢复一个暂停的任务：cron 从现在重算下次触发（并清零连续失败）；已过期的一次性任务拒绝并提示重建。
 
@@ -461,7 +461,7 @@ class ScheduleStore:
         *,
         cli: bool,
         limit: int = 20,
-        grace: Optional[float] = None,
+        grace: float | None = None,
     ) -> tuple[list[Claim], list[Job]]:
         """在一个 BEGIN IMMEDIATE 事务里认领到点的任务，返回 (认领列表, 被判错过的一次性任务列表)。
 
@@ -518,12 +518,12 @@ class ScheduleStore:
         run_id: int,
         status: str,
         *,
-        error: Optional[str] = None,
-        now: Optional[float] = None,
+        error: str | None = None,
+        now: float | None = None,
         count_failure: bool = True,
-        max_failures: Optional[int] = None,
-        pause_reason: Optional[str] = None,
-    ) -> Optional[Job]:
+        max_failures: int | None = None,
+        pause_reason: str | None = None,
+    ) -> Job | None:
         """收尾一次 claimed 的 run，并更新任务的 last_run_at / last_status / run_count / consecutive_failures。
 
         status：ok / failed / skipped。只有 claimed 的 run 会被更新：已经被别处收尾的（如 stop() 写成了 cancelled）
@@ -568,7 +568,7 @@ class ScheduleStore:
             )
             return _job_from_row(c.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone())
 
-    def next_due_at(self, *, cli: bool) -> Optional[float]:
+    def next_due_at(self, *, cli: bool) -> float | None:
         """这个调度器（cli 或 QQ）最早的下一次触发时刻；没有进行中的任务返回 None。"""
         with self._lock:
             row = self._conn.execute(
@@ -581,8 +581,8 @@ class ScheduleStore:
         self,
         now: float,
         *,
-        stale_after: Optional[float] = None,
-        cli: Optional[bool] = None,
+        stale_after: float | None = None,
+        cli: bool | None = None,
     ) -> list[Job]:
         """启动时把超过 AGENT_TURN_TIMEOUT_SECONDS + 300 秒仍是 claimed 的 run 标成 failed(process_restart)，不重跑。
 
@@ -606,7 +606,7 @@ class ScheduleStore:
                     affected.append(_job_from_row(row))
         return affected
 
-    def purge_done(self, now: float, *, retention: Optional[float] = None) -> int:
+    def purge_done(self, now: float, *, retention: float | None = None) -> int:
         """删除完成超过 retention 秒（默认 30 天）的一次性任务及其 run；返回删了几个。"""
         cutoff = now - (DONE_RETENTION_SECONDS if retention is None else float(retention))
         with self._tx() as c:
@@ -622,7 +622,7 @@ class ScheduleStore:
             rows = self._conn.execute("SELECT * FROM runs WHERE job_id = ? ORDER BY id", (job_id,)).fetchall()
         return [_run_from_row(r) for r in rows]
 
-    def get_run(self, run_id: int) -> Optional[Run]:
+    def get_run(self, run_id: int) -> Run | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return _run_from_row(row) if row else None
@@ -638,7 +638,7 @@ class ScheduleStore:
 
 # ── 模块级单例（惰性创建；测试用 set_schedule_store 注入，风格同 session_store.set_store）──
 
-_store: Optional[ScheduleStore] = None
+_store: ScheduleStore | None = None
 _store_lock = threading.Lock()
 
 
@@ -650,7 +650,7 @@ def get_schedule_store() -> ScheduleStore:
         return _store
 
 
-def set_schedule_store(store: Optional[ScheduleStore]) -> None:
+def set_schedule_store(store: ScheduleStore | None) -> None:
     global _store
     with _store_lock:
         _store = store

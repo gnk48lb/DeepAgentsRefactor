@@ -1,14 +1,19 @@
 """多模态文档解析与切分加载器 (所在层: L2)"""
 
-import os
 import hashlib
+import os
+
 import fitz  # PyMuPDF
-from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from langchain_core.messages import HumanMessage
+from langchain_text_splitters import (
+    MarkdownHeaderTextSplitter,
+    RecursiveCharacterTextSplitter,
+)
+
 from app import config
 from app.infra import models
-from app.utils.text import extract_text
 from app.utils.images import compress_image_to_base64
+from app.utils.text import extract_text
 
 
 def get_file_sha256(byte_data: bytes) -> str:
@@ -21,16 +26,16 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
         source_dir = config.SOURCE_DIR
     os.makedirs(config.PIPELINE_IMAGES_DIR, exist_ok=True)
     os.makedirs(config.PIPELINE_SUMMARIES_DIR, exist_ok=True)
-    
+
     active_hashes = set()
     newly_created_hashes = set()
-    
+
     for root, _, files in os.walk(source_dir):
         for file in files:
             file_path = os.path.join(root, file)
             file_base, ext = os.path.splitext(file)
             ext = ext.lower()
-            
+
             if ext == ".pdf":
                 try:
                     pdf_doc = fitz.open(file_path)
@@ -39,16 +44,16 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                         pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
                         img_bytes = pix.tobytes("png")
                         img_hash = get_file_sha256(img_bytes)
-                        
+
                         img_name = f"{img_hash}.png"
                         img_path = os.path.join(config.PIPELINE_IMAGES_DIR, img_name)
                         summary_path = os.path.join(config.PIPELINE_SUMMARIES_DIR, f"{img_hash}.md")
-                        
+
                         is_new = not os.path.exists(summary_path)
                         if is_new:
                             newly_created_hashes.add(img_hash)
                         active_hashes.add(img_hash)
-                        
+
                         if not os.path.exists(img_path):
                             with open(img_path, "wb") as f:
                                 f.write(img_bytes)
@@ -59,15 +64,15 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                 with open(file_path, "rb") as f:
                     img_bytes = f.read()
                 img_hash = get_file_sha256(img_bytes)
-                
+
                 img_path = os.path.join(config.PIPELINE_IMAGES_DIR, f"{img_hash}{ext}")
                 summary_path = os.path.join(config.PIPELINE_SUMMARIES_DIR, f"{img_hash}.md")
-                
+
                 is_new = not os.path.exists(summary_path)
                 if is_new:
                     newly_created_hashes.add(img_hash)
                 active_hashes.add(img_hash)
-                
+
                 if not os.path.exists(img_path):
                     with open(img_path, "wb") as f:
                         f.write(img_bytes)
@@ -79,20 +84,20 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
             file_path = os.path.join(root, file)
             file_base, ext = os.path.splitext(file)
             ext = ext.lower()
-            
+
             if ext in [".png", ".jpg", ".jpeg"]:
                 if file_base not in active_hashes:
                     continue
-                
+
                 summary_path = os.path.join(config.PIPELINE_SUMMARIES_DIR, f"{file_base}.md")
                 if os.path.exists(summary_path):
                     continue
-                
+
                 print(f"Generating VLM summary for {file_path}...")
                 base64_img = compress_image_to_base64(file_path)
                 if not base64_img:
                     continue
-                
+
                 prompt = (
                     "请极其详尽地描述这张图片。这是一份用于知识库检索的‘小作文’。\n"
                     "如果图片是图表，请提取所有数据点、趋势、坐标轴含义。\n"
@@ -100,14 +105,14 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                     "如果是示意图或流程图，请详细描述各个节点和它们之间的关系。\n"
                     "请使用 Markdown 格式组织内容（可使用标题采用、列表、表格等）。"
                 )
-                
+
                 msg = HumanMessage(
                     content=[
                         {"type": "text", "text": prompt},
                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_img}"}}
                     ]
                 )
-                
+
                 try:
                     res = models.ingestion_vlm.invoke([msg])
                     content_res = extract_text(res.content)
@@ -119,7 +124,7 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                     newly_created_hashes.add(file_base)
                 except Exception as e:
                     print(f"❌ Failed to generate summary for {file_path}: {e}")
-                    
+
     return newly_created_hashes if is_incremental else active_hashes
 
 def load_and_split_markdown(data_dir=None, is_incremental=False):
@@ -140,41 +145,41 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
         headers_to_split_on=headers_to_split_on,
         strip_headers=False
     )
-    
+
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
         chunk_overlap=100
     )
 
     docs = []
-    
+
     # 构造待处理的文件列表，避免扫描非本次增量涉及的 VLM 摘要
     files_to_process = []
-    
+
     # 1. 递归扫描 data_dir 下的 Markdown 文件
     if os.path.exists(data_dir):
         for root, _, files in os.walk(data_dir):
             for file in files:
                 if file.endswith(".md"):
                     files_to_process.append((os.path.join(root, file), False))
-                    
+
     # 2. 仅扫描本批次活跃图片所生成的 VLM 摘要
     for img_hash in active_hashes:
         summary_path = os.path.join(config.PIPELINE_SUMMARIES_DIR, f"{img_hash}.md")
         if os.path.exists(summary_path):
             files_to_process.append((summary_path, True))
-        
+
     for file_path, is_summary in files_to_process:
         rel_path = os.path.relpath(file_path, config.DATA_DIR)
         source_id = rel_path.replace("\\", "_").replace("/", "_").replace(".", "_")
-        
+
         content_type = "image_description" if is_summary else "text"
         image_path = ""
-        
+
         try:
-            with open(file_path, "r", encoding="utf-8") as f_md:
+            with open(file_path, encoding="utf-8") as f_md:
                 content_md = f_md.read()
-                
+
             if is_summary:
                 base_name = os.path.splitext(os.path.basename(file_path))[0]
                 found_image = False
@@ -184,14 +189,14 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
                         image_path = os.path.relpath(potential_img, config.DATA_DIR)
                         found_image = True
                         break
-                
+
                 if not found_image:
                     print(f"⚠️ [Loader] 找不到摘要 {rel_path} 对应的原图，将作为普通文本处理。")
                     content_type = "text"
-                
+
             md_header_splits = markdown_splitter.split_text(content_md)
             level_ids = {1: None, 2: None, 3: None, 4: None}
-            
+
             chunk_counter = 0
             for header_split in md_header_splits:
                 current_level = 0
@@ -202,24 +207,24 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
                         current_level = i
                         h_val = header_split.metadata[h_key]
                         breadcrumb_parts.append(f"{'#' * i} {h_val}")
-                
+
                 breadcrumb = " > ".join(breadcrumb_parts)
                 header_split.page_content = f"{breadcrumb}\n{header_split.page_content}"
-                
+
                 parent_id = None
                 if current_level > 1:
                     parent_id = level_ids.get(current_level - 1)
-                
+
                 splits = text_splitter.split_documents([header_split])
-                
+
                 for i, split in enumerate(splits):
                     logical_id = f"{source_id}_{chunk_counter:03d}"
-                    
+
                     if i == 0 and current_level > 0:
                         level_ids[current_level] = logical_id
                         for low_level in range(current_level + 1, 5):
                             level_ids[low_level] = None
-                    
+
                     split.metadata.update({
                         "chunk_id": logical_id,
                         "source_id": source_id,
@@ -230,12 +235,12 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
                     })
                     docs.append(split)
                     chunk_counter += 1
-                    
+
         except Exception as e:
             print(f"Error processing file {file_path}: {e}")
             import traceback
             traceback.print_exc()
-                        
+
     return docs
 
 if __name__ == "__main__":

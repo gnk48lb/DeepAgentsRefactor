@@ -16,6 +16,7 @@ Windows 生成的 Milvus Lite 目录复制到 Linux 之后，必须先跑本脚�
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse

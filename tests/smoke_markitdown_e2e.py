@@ -8,17 +8,15 @@ tests/smoke_markitdown_e2e.py
 """
 
 import asyncio
-
-
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-from app import config
 import app.infra.mcp_service as mcp_service
 import app.tools.markitdown_tool as markitdown_tool
 from _support import owner_context
+from app import config
 
 
 async def main():

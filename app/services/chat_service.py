@@ -36,24 +36,37 @@ import dataclasses
 import re
 import time
 import traceback
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Optional, Sequence, Set, Any
+from typing import Any
 
-from langchain_core.messages import HumanMessage, AIMessage, RemoveMessage
-from langgraph.types import Command
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
 
 from app import config
 from app.agents import orchestrator
-from app.memory import injector, extractor
-from app.services import startup, session_log, file_staging, scheduler_service, task_commands, image_intake
-from app.runtime import outbox, hitl, cli_logger, steering, image_stash, progress
-from app.infra import models, session_store, checkpointer, modal_sandbox, schedule_store
-from app.utils.text import extract_text
-from app.utils.files import IncomingFile, format_file_size
+from app.infra import checkpointer, modal_sandbox, models, schedule_store, session_store
+from app.memory import extractor, injector
+from app.runtime import cli_logger, hitl, image_stash, outbox, progress, steering
+from app.services import (
+    file_staging,
+    image_intake,
+    scheduler_service,
+    session_log,
+    startup,
+    task_commands,
+)
 from app.utils import schedule_time
-from app.utils.context import RequestContext, set_request_context, reset_request_context
-from app.utils.identity import OWNER_USER_ID, Identity, invalid_owner_ids, validate_user_id
+from app.utils.context import RequestContext, reset_request_context, set_request_context
+from app.utils.files import IncomingFile, format_file_size
+from app.utils.identity import (
+    OWNER_USER_ID,
+    Identity,
+    invalid_owner_ids,
+    validate_user_id,
+)
+from app.utils.text import extract_text
 
 
 @dataclass(frozen=True)
@@ -83,11 +96,11 @@ _checkpointer = None
 # 同一用户同一时刻只处理一条消息（防止连发消息并发踩同一会话 / HITL 中断状态）；不同用户互不影响
 _user_locks: dict[str, asyncio.Lock] = {}
 # member 全局并发上限（owner 不占用）；惰性创建，容量取 config.MAX_CONCURRENT_MEMBER_TURNS
-_member_sem: Optional[asyncio.Semaphore] = None
+_member_sem: asyncio.Semaphore | None = None
 # member 图是否编译进了云端 CodeAgent（init_service 之后以真正编译出来的结果为准）：用于启动提示、/whoami 与文件接收的门控，
 # 不用来门控任何生命周期钩子；cloud 下 owner 与 member 是同一张图，它同时代表 owner 的可用性
 _member_code_enabled: bool = False
-_background_tasks: Set[asyncio.Task] = set()
+_background_tasks: set[asyncio.Task] = set()
 
 _SLASH_COMMANDS = {
     "/new", "/sessions", "/switch", "/reset", "/stop", "/archive", "/export",
@@ -185,7 +198,7 @@ def _identity_consistent(identity: Any) -> bool:
         return False
 
 
-def _image_sources(image_url: Optional[str | Sequence[str]]) -> tuple[str, ...]:
+def _image_sources(image_url: str | Sequence[str] | None) -> tuple[str, ...]:
     """process_message 的 image_url 可以是单个字符串（一张图）或字符串序列（多张）：归一成去重保序的元组，空值与空白项丢弃。"""
     if not image_url:
         return ()
@@ -352,7 +365,7 @@ async def run_scheduled_turn(
     lock = _user_lock(user_id)
     try:
         await asyncio.wait_for(lock.acquire(), timeout=config.SCHEDULER_LOCK_WAIT_SECONDS)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return scheduler_service.AgentRunResult(False, "", "busy")
     thread_id = f"sched-{job_id[:8]}-{run_ref}"
     try:
@@ -394,7 +407,7 @@ async def _scheduled_body(agent: Any, user_id: str, target_openid: str, thread_i
                 if sem is not None:
                     sem.release()
             state = await agent.aget_state(_state_config(thread_id))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return scheduler_service.AgentRunResult(False, "", "timeout")
         except GraphRecursionError:
             return scheduler_service.AgentRunResult(False, "", "error")
@@ -455,12 +468,12 @@ async def shutdown_service() -> None:
 # 斜杠命令（在 HITL 判断之前拦截；回复一律纯文本，QQ 不渲染 Markdown）
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _command_reply(text: str, turn_start: float, awaiting: bool = False, files: Optional[list] = None) -> ChatReply:
+def _command_reply(text: str, turn_start: float, awaiting: bool = False, files: list | None = None) -> ChatReply:
     cli_logger.log_turn_end(text, 0, awaiting, time.perf_counter() - turn_start)
     return ChatReply(text, [], awaiting_approval=awaiting, files=list(files or []))
 
 
-def _parse_command(text: str) -> Optional[tuple[str, str]]:
+def _parse_command(text: str) -> tuple[str, str] | None:
     """按首个空白分隔的词精确匹配；以 / 开头但不是命令的文本（如路径）按普通消息处理。"""
     parts = text.strip().split(None, 1)
     if not parts:
@@ -865,9 +878,9 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
 
 async def _prepare_images(
     text: str,
-    image_url: Optional[str | Sequence[str]],
+    image_url: str | Sequence[str] | None,
     turn_start: float,
-) -> tuple[Optional[list[str]], Optional[ChatReply]]:
+) -> tuple[list[str] | None, ChatReply | None]:
     """新消息前置准备：把用户的图片校验 / 下载 / 缩放重编码成 data URI。返回 (data_uris, 提前结束的回复)。
 
     - 没有图片：返回 ([], None)；无文字也无图的空消息返回 (None, None)，调用方静默结束；
@@ -885,7 +898,7 @@ async def _prepare_images(
         return None, ChatReply(e.user_message, [])
 
 
-def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Sequence[str]) -> Optional[int]:
+def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Sequence[str]) -> int | None:
     """写 user_message 事件；有图时先把图放进暂存，事件写入后立即把引用绑定到 (会话, seq)。返回事件 seq。
 
     必须是同步函数：put -> emit_event -> bind_event 三步之间不能有 await——在途那一轮的 steering 中间件随时可能来拉这个事件，
@@ -908,8 +921,8 @@ def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Seq
 
 
 async def _run_turn(
-    uid: str, sid: str, text: str, image_url: Optional[str | Sequence[str]], turn_start: float, *, raw_id: str = ""
-) -> Optional[ChatReply]:
+    uid: str, sid: str, text: str, image_url: str | Sequence[str] | None, turn_start: float, *, raw_id: str = ""
+) -> ChatReply | None:
     """一轮普通对话（HITL 检查 -> Y/N 恢复 / 准备图片 -> 写入入站事件 -> wake）。
 
     跑在 _run_cancellable 创建的独立 task 里，/stop 只取消这个 task，不会波及调用方。
@@ -937,7 +950,7 @@ async def _run_turn(
     return await wake(sid, turn_start=turn_start, raw_id=raw_id)
 
 
-async def _run_cancellable(coro, user_id: str, session_id: str, turn_start: float, source: str = "chat") -> Optional[ChatReply]:
+async def _run_cancellable(coro, user_id: str, session_id: str, turn_start: float, source: str = "chat") -> ChatReply | None:
     """把一轮对话放进独立 task 并登记该用户的句柄，使 /stop 能在用户锁之外取消它。
 
     被 /stop 取消的那一轮返回 None（plugins/chat.py 对 None 直接 return，不会多发一条回复）。
@@ -1103,11 +1116,11 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
 
 async def process_message(
     text: str,
-    image_url: Optional[str | Sequence[str]] = None,
+    image_url: str | Sequence[str] | None = None,
     *,
     identity: Identity,
-    files: Optional[Sequence[IncomingFile]] = None,
-) -> Optional[ChatReply]:
+    files: Sequence[IncomingFile] | None = None,
+) -> ChatReply | None:
     """处理单条用户消息。不依赖 NoneBot，纯业务逻辑层。
 
     image_url 是用户随消息发来的图片：一个字符串（https 链接或 data:image/...;base64,...）表示一张，字符串序列表示多张
@@ -1146,8 +1159,8 @@ async def process_message(
 
 
 async def _process_with_files(
-    text: str, image_url: Optional[str | Sequence[str]], identity: Identity, files: Optional[Sequence[IncomingFile]]
-) -> Optional[ChatReply]:
+    text: str, image_url: str | Sequence[str] | None, identity: Identity, files: Sequence[IncomingFile] | None
+) -> ChatReply | None:
     """文件接收的分流：纯文件消息在锁外落地并回确定性回执（不调 LLM、不占用户锁）；
     其余消息先等本用户在途的文件下载（/stop 除外），之后与没有文件时完全一致。"""
     uid = identity.user_id
@@ -1192,7 +1205,7 @@ async def _process_with_files(
     return reply
 
 
-def _busy_reply(turn: Optional[_TurnHandle]) -> ChatReply:
+def _busy_reply(turn: _TurnHandle | None) -> ChatReply:
     """用户锁被占用时的忙提示（文案逐字不变）。turn 是正在跑的那一轮的句柄，没有就不带“已运行 n 秒”。"""
     busy = "上一条消息还在处理中，请稍候再发。"
     if turn is not None:
@@ -1235,8 +1248,8 @@ def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
 
 
 async def _queue_followup(
-    text: str, image_url: Optional[str | Sequence[str]], identity: Identity, lock: asyncio.Lock
-) -> Optional[ChatReply]:
+    text: str, image_url: str | Sequence[str] | None, identity: Identity, lock: asyncio.Lock
+) -> ChatReply | None:
     """运行中插话（仅 cloud 且 STEERING_ENABLED）：该用户的锁被一轮普通对话占着时，补充不回忙提示，而是把消息写进事件日志后站在锁外等。
 
     有三种结局，全程不用 QQ 主动推送，回复一律走本条消息自己的被动 matcher：
@@ -1297,7 +1310,7 @@ async def _queue_followup(
         _uncount()
 
 
-async def _run_taken_over(uid: str, sid: str, my_seq: int, turn_start: float, raw_id: str) -> Optional[ChatReply]:
+async def _run_taken_over(uid: str, sid: str, my_seq: int, turn_start: float, raw_id: str) -> ChatReply | None:
     """补充自己接管一轮：它的事件已经在 _queue_followup 里写好，跳过了 _run_turn，所以这里补上 _run_turn 的 HITL 防御。
     cloud 图里没有 HITL 工具，正常走不到，仅防御。"""
     store = session_store.get_store()
@@ -1314,8 +1327,8 @@ async def _run_taken_over(uid: str, sid: str, my_seq: int, turn_start: float, ra
 
 
 async def _process_unblocked(
-    text: str, image_url: Optional[str | Sequence[str]], identity: Identity
-) -> Optional[ChatReply]:
+    text: str, image_url: str | Sequence[str] | None, identity: Identity
+) -> ChatReply | None:
     uid = identity.user_id
     parsed = _parse_command(text)
 
@@ -1386,7 +1399,7 @@ def _failure_reason(exc: BaseException, user_id: str) -> tuple[str, str]:
     return "error", f"{type(exc).__name__}: {str(exc)[:200]}"
 
 
-async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: str = "") -> Optional[ChatReply]:
+async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str = "") -> ChatReply | None:
     """按需触发（用户消息 / Y-N 审批）：读取该会话 seq > processed_seq 的入站事件，逐条处理。
 
     不携带载荷；没有待处理事件返回 None（幂等）；返回最后一条事件的 ChatReply。
@@ -1410,7 +1423,7 @@ async def wake(session_id: str, *, turn_start: Optional[float] = None, raw_id: s
     is_owner = user_id == OWNER_USER_ID
     token = set_request_context(RequestContext(user_id=user_id, session_id=session_id, is_owner=is_owner, raw_id=raw_id))
     sem = None if is_owner else _member_semaphore()
-    reply: Optional[ChatReply] = None
+    reply: ChatReply | None = None
     steer = steer_token = None
     progress_ch = progress_token = None
     turn_ok = False
@@ -1683,7 +1696,7 @@ async def _finalize_round(
     agent: Any,
     cfg: dict,
     turn_start: float,
-    memory_text: Optional[str],
+    memory_text: str | None,
 ) -> ChatReply:
     """回合收尾：镜像事件日志、检查中断状态、提取最终回复、收集发件箱图片并调度后台记忆提取。"""
     store = session_store.get_store()

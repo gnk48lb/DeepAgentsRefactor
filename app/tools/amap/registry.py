@@ -1,7 +1,8 @@
 import asyncio
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, List
+
 from langchain_core.tools import BaseTool, StructuredTool
 
 from app.tools.amap import impl
@@ -46,11 +47,11 @@ def _make_coroutine(tool_name: str, fn: Callable):
     return _coro
 
 
-def get_tools() -> List[BaseTool]:
+def get_tools() -> list[BaseTool]:
     if not _SNAPSHOT_PATH.exists():
         raise FileNotFoundError(f"找不到高德工具快照文件：{_SNAPSHOT_PATH}")
 
-    with open(_SNAPSHOT_PATH, "r", encoding="utf-8") as f:
+    with open(_SNAPSHOT_PATH, encoding="utf-8") as f:
         snapshots = json.load(f)
 
     tools = []

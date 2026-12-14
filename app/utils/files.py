@@ -8,8 +8,9 @@ import ipaddress
 import mimetypes
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any
 from urllib.parse import urlsplit
 
 
@@ -47,7 +48,7 @@ def classify_content_type(content_type: Any) -> str:
     return "file"
 
 
-def normalize_download_url(raw: Any) -> Optional[str]:
+def normalize_download_url(raw: Any) -> str | None:
     """校验并规范化下载地址：统一成 https://、拒绝内网 / IP / 带 userinfo / 非默认端口。不合格返回 None。
     返回值与 None 都绝不写进日志。"""
     try:

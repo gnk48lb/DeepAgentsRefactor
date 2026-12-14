@@ -1,12 +1,14 @@
 """专有媒体库与知识图谱数据构建器 (所在层: L2)"""
 
-import os
 import json
 import logging
+import os
 import shutil
-from typing import List, Dict, Any
+from typing import Any
+
 from neo4j import GraphDatabase
 from pymilvus import DataType
+
 from app import config
 from app.infra import models
 from app.infra.milvus_client import get_client
@@ -50,7 +52,7 @@ def init_av_graph_rag():
         db_builder = MediaDataBuilder()
         c = get_client()
         coll_name = db_builder.collection_name
-        
+
         # 检查数据量，如果为空且存在源文件则构建数据
         is_empty = True
         if c.has_collection(coll_name):
@@ -60,7 +62,7 @@ def init_av_graph_rag():
                     is_empty = False
             except Exception:
                 pass
-        
+
         if is_empty:
             data_file = config.MEDIA_SOURCE_FILE
             if os.path.exists(data_file):
@@ -72,7 +74,7 @@ def init_av_graph_rag():
         else:
             ensure_graph_schema(db_builder.neo4j_driver)
             print(f"✅ 专有媒体库 '{coll_name}' 已就绪。")
-            
+
     except Exception as e:
         print(f"❌ [专有媒体库初始化失败]: {e}")
     finally:
@@ -84,7 +86,7 @@ class MediaDataBuilder:
     def __init__(self):
         # Neo4j Setup
         self.neo4j_driver = GraphDatabase.driver(config.NEO4J_URI, auth=(config.NEO4J_USER, config.NEO4J_PASSWORD))
-        
+
         # Milvus Setup
         self.client = get_client()
         self.collection_name = config.MEDIA_COLLECTION_NAME
@@ -109,7 +111,7 @@ class MediaDataBuilder:
 
         if not self.client.has_collection(self.collection_name):
             logger.info(f"--- [初始化] 正在 Windows 本地一键创建混合检索媒体集合 '{self.collection_name}' ---")
-            
+
             schema = self.client.create_schema(auto_id=True, enable_dynamic_field=True)
             schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True)
             schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=1024)
@@ -148,15 +150,15 @@ class MediaDataBuilder:
         ensure_graph_schema(self.neo4j_driver)
         records = []
         all_texts = []
-        
+
         logger.info("First pass: collecting texts for BM25 fitting...")
-        with open(file_path, 'r', encoding='utf-8') as f:
+        with open(file_path, encoding='utf-8') as f:
             for line in f:
                 if line.strip():
                     row = json.loads(line)
                     text = self._format_text(row)
                     all_texts.append(text)
-                    
+
         logger.info(f"Fitting BM25 model on {len(all_texts)} records...")
         models.av_bm25_ef.fit(all_texts)
         os.makedirs(config.STORAGE_DIR, exist_ok=True)
@@ -164,28 +166,28 @@ class MediaDataBuilder:
         logger.info("BM25 model saved.")
 
         logger.info("Second pass: batch insert...")
-        with open(file_path, 'r', encoding='utf-8') as f:
+        with open(file_path, encoding='utf-8') as f:
             for line in f:
                 if line.strip():
                     records.append(json.loads(line))
-                    
+
                 if len(records) >= batch_size:
                     self._process_batch(records)
                     records = []
-                    
+
         if records:
             self._process_batch(records)
-            
+
         self._compute_graph_weights()
         logger.info("Data building complete.")
 
-    def _format_text(self, row: Dict[str, Any]) -> str:
+    def _format_text(self, row: dict[str, Any]) -> str:
         actresses_str = ", ".join(row.get('actresses', []))
         actors_str = ", ".join(row.get('actors', []))
         tags_str = ", ".join(row.get('tags', []))
         return f"[作品] 编号: {row.get('code', '')} | 标题: {row.get('title', '')} | 女优: {actresses_str} | 男优: {actors_str} | 标签: {tags_str}"
 
-    def _process_batch(self, batch: List[Dict[str, Any]]):
+    def _process_batch(self, batch: list[dict[str, Any]]):
         with self.neo4j_driver.session() as session:
             session.execute_write(self._neo4j_merge_batch, batch)
         self._milvus_insert_batch(batch)
@@ -227,27 +229,27 @@ class MediaDataBuilder:
     def _compute_graph_weights(self):
         compute_graph_weights(self.neo4j_driver)
 
-    def _milvus_insert_batch(self, batch: List[Dict[str, Any]]):
+    def _milvus_insert_batch(self, batch: list[dict[str, Any]]):
         codes = []
         titles = []
         actresses_list = []
         actors_list = []
         tags_list = []
         texts = []
-        
+
         for row in batch:
             actresses_str = ", ".join(row.get('actresses', []))
             actors_str = ", ".join(row.get('actors', []))
             tags_str = ", ".join(row.get('tags', []))
             text = self._format_text(row)
-            
+
             codes.append(row.get('code', ''))
             titles.append(row.get('title', ''))
             actresses_list.append(actresses_str)
             actors_list.append(actors_str)
             tags_list.append(tags_str)
             texts.append(text)
-            
+
         vectors = []
         hf_batch_size = 32
         for i in range(0, len(texts), hf_batch_size):
@@ -256,23 +258,23 @@ class MediaDataBuilder:
             if sub_vectors is None:
                 raise ValueError(f"HuggingFace Embedding failed for batch chunk {i // hf_batch_size}")
             vectors.extend(sub_vectors)
-            
+
         sparse_matrices = models.av_bm25_ef.encode_documents(texts)
-        
+
         if not vectors or sparse_matrices is None:
             raise ValueError(f"Embedding failed: vectors is {type(vectors)}, sparse_matrices is {type(sparse_matrices)}")
-            
+
         data = []
         for i in range(len(texts)):
             row_sp = sparse_matrices[i].tocsr()
             indices = row_sp.indices
             values = row_sp.data
-            
+
             if indices is None or values is None:
                 sp_dict = {}
             else:
                 sp_dict = {int(k): float(v) for k, v in zip(indices, values)}
-            
+
             data.append({
                 "code": codes[i],
                 "title": titles[i],
@@ -283,7 +285,7 @@ class MediaDataBuilder:
                 "vector": vectors[i],
                 "sparse_vector": sp_dict
             })
-            
+
         self.client.insert(collection_name=self.collection_name, data=data)
 
 
@@ -336,14 +338,14 @@ def rebuild_graph_from_file(file_path: str, *, batch_size: int = 500, driver=Non
 
         stats = {"rows": 0, "skipped": 0, "batches": 0}
 
-        def _flush(batch: List[Dict[str, Any]]) -> None:
+        def _flush(batch: list[dict[str, Any]]) -> None:
             with driver.session() as session:
                 session.execute_write(MediaDataBuilder._neo4j_merge_batch, batch)
             stats["rows"] += len(batch)
             stats["batches"] += 1
 
-        batch: List[Dict[str, Any]] = []
-        with open(file_path, "r", encoding="utf-8") as f:
+        batch: list[dict[str, Any]] = []
+        with open(file_path, encoding="utf-8") as f:
             for lineno, line in enumerate(f, 1):
                 if not line.strip():
                     continue

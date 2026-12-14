@@ -7,9 +7,9 @@ chat_service.wake 在进入图之前设置 RequestContext，工具层靠它做�
 """
 
 import contextvars
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterator, Optional
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class RequestContext:
     is_scheduled: bool = False
 
 
-_current: contextvars.ContextVar[Optional[RequestContext]] = contextvars.ContextVar(
+_current: contextvars.ContextVar[RequestContext | None] = contextvars.ContextVar(
     "request_context", default=None
 )
 
@@ -50,7 +50,7 @@ def request_context(ctx: RequestContext) -> Iterator[RequestContext]:
         reset_request_context(token)
 
 
-def get_request_context() -> Optional[RequestContext]:
+def get_request_context() -> RequestContext | None:
     return _current.get()
 
 

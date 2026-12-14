@@ -19,7 +19,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,8 +35,8 @@ LAYER_MAP = {
 }
 
 
-def _collect_py_files(dirs: List[str]) -> List[Path]:
-    files: List[Path] = []
+def _collect_py_files(dirs: list[str]) -> list[Path]:
+    files: list[Path] = []
     for d in dirs:
         p = ROOT / d
         if p.is_file() and p.suffix == ".py":
@@ -226,7 +225,16 @@ def test_d_prompt_uniqueness_and_identity():
 
     # 2. 验证 _identify_agent 准确性
     from langchain_core.messages import SystemMessage
-    from app.runtime.cli_logger import _identify_agent
+
+    from app.agents.experts import (
+        browser_agent,
+        code_agent,
+        desktop_agent,
+        file_agent,
+        knowledge_agent,
+        map_agent,
+        media_agent,
+    )
     from app.agents.prompts import (
         MAIN_AGENT_PROMPT,
         MAIN_AGENT_PROMPT_SCHED,
@@ -237,15 +245,7 @@ def test_d_prompt_uniqueness_and_identity():
         SCHEDULED_MAIN_AGENT_PROMPT,
     )
     from app.memory.extractor import MEMORY_EXTRACTOR_PROMPT, MEMORY_RECONCILER_PROMPT
-    from app.agents.experts import (
-        knowledge_agent,
-        media_agent,
-        map_agent,
-        code_agent,
-        browser_agent,
-        desktop_agent,
-        file_agent,
-    )
+    from app.runtime.cli_logger import _identify_agent
 
     def ident(p: str) -> str:
         return _identify_agent([[SystemMessage(content=p)]], None, None)
@@ -276,14 +276,15 @@ def test_d_prompt_uniqueness_and_identity():
 def test_e_expert_spec_table():
     """E 专家规格表契约验证。"""
     import json
-    from app.agents.experts import (
-        knowledge_agent,
-        media_agent,
-        map_agent,
-        code_agent,
-        browser_agent,
-    )
+
     from app.agents import orchestrator
+    from app.agents.experts import (
+        browser_agent,
+        code_agent,
+        knowledge_agent,
+        map_agent,
+        media_agent,
+    )
 
     expected_specs = [
         (knowledge_agent.SPEC, "KnowledgeAgent", "knowledge_llm", ["rag", "web_search"], ()),

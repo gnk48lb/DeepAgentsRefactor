@@ -1,7 +1,9 @@
 import argparse
 import asyncio
 import os
+
 from playwright.async_api import async_playwright
+
 from app import config
 
 # 定义浏览器数据的持久化保存目录

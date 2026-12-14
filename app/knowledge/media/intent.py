@@ -1,20 +1,21 @@
 """专有媒体库查询意图解析与实体抽取 (所在层: L2)"""
 
 import logging
-from typing import List, Optional
-from pydantic import BaseModel, Field
-from langchain_core.prompts import ChatPromptTemplate
+
 from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, Field
+
 from app.infra import models
 
 logger = logging.getLogger(__name__)
 
 
 class ExtractedEntities(BaseModel):
-    works: List[str] = Field(default_factory=list, description="Extracted work codes or titles")
-    people: List[str] = Field(default_factory=list, description="Extracted actor or actress names")
-    tags: List[str] = Field(default_factory=list, description="Extracted tag names")
-    target_person_type: Optional[str] = Field(None, description="The specific type of person the user is looking for (e.g., 'Actress' or 'Actor'). If not specified, leave as null.")
+    works: list[str] = Field(default_factory=list, description="Extracted work codes or titles")
+    people: list[str] = Field(default_factory=list, description="Extracted actor or actress names")
+    tags: list[str] = Field(default_factory=list, description="Extracted tag names")
+    target_person_type: str | None = Field(None, description="The specific type of person the user is looking for (e.g., 'Actress' or 'Actor'). If not specified, leave as null.")
 
 
 class QueryIntent(BaseModel):
@@ -25,16 +26,16 @@ class QueryIntent(BaseModel):
 class MediaQueryTranslator:
     def __init__(self):
         self.llm = models.utility_llm
-        
+
     def translate(self, query: str) -> QueryIntent:
         parser = PydanticOutputParser(pydantic_object=QueryIntent)
-        
+
         tag_library = ("室内, 户外, 家庭, 卧室, 浴室, 厨房, 客厅, 阳台, 厕所, 洗手间, 豪宅, 办公室, 学校, 教室, 体育馆, 酒店, 温泉, 旅馆, 医院, 诊所, 更衣室, 按摩店, 摄影棚, 公交, 飞机, "
                        "学生, 老师, 上司, 下属, 同事, 秘书, 护士, 医生, 店员, 客户, 警察, 空姐, 偶像, 模特, 保姆, 家政服务, 人妻, 女友, 前女友, 陌生人, 邻居, 青梅竹马, 联谊对象, "
                        "姐姐, 妹妹, 母亲, 继母, 义妹, 痴汉, 痴女, 辣妹, 大小姐, 情侣, 出轨, 不伦, 婚外情, NTR, 搭讪, 约会, 初次见面, 重逢, 联谊, 勾引, 女方主动, 被动, 胁迫, 还债, 催眠, 身体检查, "
                        "剧情向, 纪录片风格, 企划, 特定挑战, 多P, 群交, 巨乳, 贫乳, 美腿, 连裤袜, 黑丝, 玩具, 中出, 潮吹, 女上位, 舌吻, 亲吻, 制服, 职业装, 西装, 便装, 运动服, 体操服, 泳装, 和服, 浴衣, 婚纱, 睡衣, "
                        "女仆, OL, JK, 女高中生, 旗袍, 护士服, 教师服, 兔女郎, 熟女, 清纯, 新人, 素人, 单体, 气质, 娇小")
-        
+
         prompt = ChatPromptTemplate.from_messages([
             ("system", "You are a technical data parser for a media database. Your task is to extract metadata entities from the user request.\n"
                        "Standard Tag Library: {tag_library}\n\n"
@@ -55,11 +56,11 @@ class MediaQueryTranslator:
                        "{format_instructions}"),
             ("user", "{query}")
         ])
-        
+
         chain = prompt | self.llm | parser
         try:
             return chain.invoke({
-                "query": query, 
+                "query": query,
                 "tag_library": tag_library,
                 "format_instructions": parser.get_format_instructions()
             })

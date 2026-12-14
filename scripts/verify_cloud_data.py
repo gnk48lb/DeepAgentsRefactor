@@ -18,6 +18,7 @@ Milvus Lite 目录同一时刻只允许一个进程打开：跑之前先 sudo sy
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse
@@ -95,7 +96,7 @@ def mysql_grants_read_only(lines) -> tuple:
 def count_work_rows(path: str) -> int:
     """work.jsonl 里有非空 code 的行数：空行忽略，没有 code 的行不算。某行不是合法 JSON 抛 ValueError（只带行号）。"""
     n = 0
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             if not line.strip():
                 continue
@@ -124,7 +125,7 @@ def metadata_paths(rows) -> list:
 
 def find_missing_metadata_files(rows) -> list:
     """用检索时同一个解析函数把元数据路径落到 DATA_DIR 下，解析不出来或文件不存在的就是缺失。返回缺失的路径（元数据里的原样）。"""
-    from app.tools import knowledge_tools                 # 重依赖，用到才 import
+    from app.tools import knowledge_tools  # 重依赖，用到才 import
     missing = []
     for rel in metadata_paths(rows):
         with contextlib.redirect_stdout(io.StringIO()):   # _data_file 对不合规的路径会打印一条警告
@@ -135,7 +136,7 @@ def find_missing_metadata_files(rows) -> list:
 
 
 def load_expected(path: str) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("期望值文件的顶层必须是 JSON 对象")

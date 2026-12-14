@@ -43,13 +43,10 @@ for _role in ("WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM", "INGESTION_VLM"
 from langchain_core.tools import tool  # noqa: E402
 from langgraph.checkpoint.memory import MemorySaver  # noqa: E402
 
+from _fake_modal import FakeModal  # noqa: E402
 from app import config  # noqa: E402
-from app.infra import mcp_service, models, modal_sandbox  # noqa: E402
-from app.infra import sandbox as docker_sandbox  # noqa: E402
 from app.agents import orchestrator  # noqa: E402
 from app.agents.experts import code_agent  # noqa: E402
-from app.agents.skills import SKILLS_DIR, SKILLS_MEMBER_DIR, ReadOnlyFilesystemBackend  # noqa: E402
-from _fake_modal import FakeModal  # noqa: E402
 from app.agents.prompts import (  # noqa: E402
     MAIN_AGENT_PROMPT,
     MAIN_AGENT_PROMPT_SCHED,
@@ -59,6 +56,9 @@ from app.agents.prompts import (  # noqa: E402
     MEMBER_MAIN_AGENT_PROMPT_SCHED,
     SCHEDULED_MAIN_AGENT_PROMPT,
 )
+from app.agents.skills import SKILLS_DIR, SKILLS_MEMBER_DIR, ReadOnlyFilesystemBackend  # noqa: E402
+from app.infra import mcp_service, modal_sandbox, models  # noqa: E402
+from app.infra import sandbox as docker_sandbox  # noqa: E402
 
 EXPECTED_ORDER = ["KnowledgeAgent", "MediaAgent", "MapAgent", "CodeAgent",
                   "BrowserAgent", "FileAgent", "DesktopAgent"]
@@ -158,7 +158,11 @@ def test_c_harness_profile():
 
 
 def test_d_time_tool_and_budgets():
-    from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
+    from langchain.agents.middleware import (
+        ModelCallLimitMiddleware,
+        ToolCallLimitMiddleware,
+    )
+
     from app import config
 
     # 主管直接挂载 get_current_time + 两个只读会话回溯工具（顺序固定）
@@ -200,7 +204,11 @@ def _expect_runtime_error(fn, *args):
 
 def test_e_owner_and_member_graphs():
     """E owner 图仍是 7 个专家 + MAIN_AGENT_PROMPT；member 图恰为 Knowledge / Media / Map，主管工具与预算齐全。"""
-    from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
+    from langchain.agents.middleware import (
+        ModelCallLimitMiddleware,
+        ToolCallLimitMiddleware,
+    )
+
     from app import config
 
     # owner 图：构造路径与单用户时代等价
@@ -709,7 +717,9 @@ def test_l_scheduled_graph():
     """L 无人值守的第三张图：只有 Knowledge / Media / Map 三个声明式专家，监督者工具只有 get_current_time，
     用 SCHEDULED_MAIN_AGENT_PROMPT；owner 与 member 的任务都走它；开关关闭时不编译；启动期断言逐项拒绝违规的图。"""
     import dataclasses
+
     from langchain.agents.middleware import ToolCallLimitMiddleware
+
     from app.agents.prompts import SCHEDULED_MAIN_AGENT_PROMPT
     from app.tools import knowledge_tools, session_tools
 

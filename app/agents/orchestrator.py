@@ -16,25 +16,32 @@ cloud 形态（DEPLOY_MODE=cloud，config.is_cloud_mode()，调用时现读）�
 desktop 形态（默认）的构建顺序、调用次数与传给 create_deep_agent 的提示词常量与引入 cloud 之前完全一致。
 """
 
-from dataclasses import dataclass
-from typing import Any, Optional
 import os
+from dataclasses import dataclass
+from typing import Any
+
 from deepagents import (
-    create_deep_agent,
     CompiledSubAgent,
-    register_harness_profile,
-    HarnessProfile,
-    GeneralPurposeSubagentProfile,
     FilesystemPermission,
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
 )
 from deepagents.backends import CompositeBackend, StateBackend
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 
 from app import config
-from app.infra import models, mcp_service, modal_sandbox
-from app.runtime import image_stash, progress, steering
-from app.tools import amap, knowledge_tools, markitdown_tool, schedule_tools, session_tools
+from app.agents.experts import (
+    browser_agent,
+    code_agent,
+    desktop_agent,
+    file_agent,
+    knowledge_agent,
+    map_agent,
+    media_agent,
+)
 from app.agents.prompts import (
     CLOUD_MAIN_AGENT_PROMPT,
     CLOUD_MAIN_AGENT_PROMPT_CODE,
@@ -58,14 +65,14 @@ from app.agents.skills import (
     build_member_skills_backend,
     build_skills_backend,
 )
-from app.agents.experts import (
-    knowledge_agent,
-    media_agent,
-    map_agent,
-    code_agent,
-    browser_agent,
-    file_agent,
-    desktop_agent,
+from app.infra import mcp_service, modal_sandbox, models
+from app.runtime import image_stash, progress, steering
+from app.tools import (
+    amap,
+    knowledge_tools,
+    markitdown_tool,
+    schedule_tools,
+    session_tools,
 )
 
 # 与 provider 无关的第二道保险:主管永远不写文件。
@@ -95,7 +102,6 @@ def _register_harness_profiles():
 _register_harness_profiles()
 
 from langchain.agents.middleware import ToolCallLimitMiddleware
-
 
 _DECLARATIVE_SPECS = [
     knowledge_agent.SPEC,
@@ -449,7 +455,7 @@ async def _build_owner_agent(checkpointer: BaseCheckpointSaver):
 
 
 async def build_main_agents(
-    checkpointer: Optional[BaseCheckpointSaver] = None,
+    checkpointer: BaseCheckpointSaver | None = None,
 ) -> MainAgents:
     """编译 owner 与 member 两张主图（共用同一个 checkpointer）。
 

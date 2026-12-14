@@ -10,11 +10,13 @@
 """
 
 from app import bootstrap
+
 bootstrap.apply()
 
 import argparse
 import sys
 import time
+
 from app.infra import session_store
 from app.memory import store
 from app.utils.identity import OWNER_USER_ID, validate_user_id

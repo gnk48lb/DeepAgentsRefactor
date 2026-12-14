@@ -13,7 +13,7 @@ import contextlib
 import queue
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 HANG_GUARD_SECONDS = 20.0         # 任何内部阻塞等待的总时限
 
@@ -113,7 +113,7 @@ class Out:
     stdout: bytes = b""
     stderr: bytes = b""
     exit: int = 0
-    chunks: Optional[int] = None
+    chunks: int | None = None
 
 
 class Hang:
@@ -167,7 +167,7 @@ class _Stream:
     def __init__(self, fake: "FakeModal", text: bool):
         self._fake = fake
         self._text = text
-        self._q: "queue.Queue" = queue.Queue()
+        self._q: queue.Queue = queue.Queue()
 
     def put(self, chunk: bytes) -> None:
         self._q.put(("data", chunk))
@@ -205,8 +205,8 @@ class FakeProcess:
         self.stdout = _Stream(fake, text)
         self.stderr = _Stream(fake, text)
         self._done = threading.Event()
-        self._code: Optional[int] = None
-        self._exc: Optional[BaseException] = None
+        self._code: int | None = None
+        self._exc: BaseException | None = None
         self._waited = False
         self._lock = threading.Lock()
         self.deadline_fired = False
@@ -223,7 +223,7 @@ class FakeProcess:
             raise self._exc
         return self._code
 
-    def poll(self) -> Optional[int]:
+    def poll(self) -> int | None:
         self._fake._maybe_raise("poll")
         if not self._done.is_set():
             return None
@@ -243,7 +243,7 @@ class FakeProcess:
 
     # ── 测试控制 ─────────────────────────────────────────────────────────────
 
-    def _finish(self, code: int, *, stdout: bytes = b"", stderr: bytes = b"", chunks: Optional[int] = None) -> bool:
+    def _finish(self, code: int, *, stdout: bytes = b"", stderr: bytes = b"", chunks: int | None = None) -> bool:
         with self._lock:
             if self._done.is_set():
                 return False
@@ -303,7 +303,7 @@ class FakeFilesystem:
         self._files: dict[str, tuple[bytes, float]] = {}
         self._dirs: set[str] = {"/", "/work", "/tmp"}
         self._lock = threading.RLock()
-        self.fs_max_bytes: Optional[int] = None          # 单文件大小上限（None = 不限）
+        self.fs_max_bytes: int | None = None          # 单文件大小上限（None = 不限）
 
     # ── 内部 ─────────────────────────────────────────────────────────────────
 
@@ -408,7 +408,7 @@ class FakeFilesystem:
         with self._lock:
             return path in self._files or path in self._dirs
 
-    def get(self, path: str) -> Optional[bytes]:
+    def get(self, path: str) -> bytes | None:
         with self._lock:
             return self._files[path][0] if path in self._files else None
 
@@ -462,12 +462,12 @@ class FakeSandbox:
         self.exec_calls: list[ExecCall] = []
         self.softkill_scripts: list[str] = []
         self.softkill_effect = "ok"                     # ok / fail / hang / raise
-        self.terminate_block: Optional[threading.Event] = None
+        self.terminate_block: threading.Event | None = None
         self.terminate_calls = 0
         self.terminated_by_terminate = False
         self._rules: list[tuple[Any, Any]] = list(fake.sandbox_rules)      # 之后创建的每个沙箱都带上 fake.on_exec_all 登记的行为
-        self._dead_code: Optional[int] = None
-        self._dead_reason: Optional[str] = None
+        self._dead_code: int | None = None
+        self._dead_reason: str | None = None
         self._lock = threading.RLock()
         self._exec_cond = threading.Condition()
         self._procs: list[FakeProcess] = []
@@ -480,7 +480,7 @@ class FakeSandbox:
     def object_id(self) -> str:
         return self._object_id
 
-    def poll(self) -> Optional[int]:
+    def poll(self) -> int | None:
         self.fake._maybe_raise("poll_sandbox")
         return self._dead_code
 
@@ -490,7 +490,7 @@ class FakeSandbox:
     def set_tags(self, tags, *, client=None) -> None:
         self.tags = dict(tags)
 
-    def terminate(self, *, wait: bool = False, **kwargs) -> Optional[int]:
+    def terminate(self, *, wait: bool = False, **kwargs) -> int | None:
         if kwargs:
             raise TypeError(f"terminate() got an unexpected keyword argument {sorted(kwargs)[0]!r}")
         self.fake._maybe_raise("terminate")
@@ -528,7 +528,7 @@ class FakeSandbox:
         with self._lock:
             self._rules.insert(0, (matcher, behavior))
 
-    def wait_for_proc(self, match=None, *, timeout: float = 5.0, nth: int = 0) -> Optional[FakeProcess]:
+    def wait_for_proc(self, match=None, *, timeout: float = 5.0, nth: int = 0) -> FakeProcess | None:
         """等到第 nth 个（从 0 起）匹配的 exec 出现，返回它的进程；超时返回 None。"""
         def find():
             hits = [c for c in self.exec_calls if match is None or self._matches(match, c.inner)]
@@ -554,7 +554,7 @@ class FakeSandbox:
         return self._dead_code is None
 
     @property
-    def dead_reason(self) -> Optional[str]:
+    def dead_reason(self) -> str | None:
         return self._dead_reason
 
     # ── 内部 ─────────────────────────────────────────────────────────────────

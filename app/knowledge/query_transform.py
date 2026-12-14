@@ -1,7 +1,9 @@
 """知识库检索查询改写与路由策略 (所在层: L2)"""
 
 import re
+
 from langchain_core.messages import HumanMessage, SystemMessage
+
 from app.infra import models
 from app.utils.text import extract_text
 
@@ -86,7 +88,7 @@ Output exactly 3 lines, each line containing one query. Do not include numbering
             cleaned = re.sub(r'^[0-9\.\-\*]+\s*', '', line)
             if cleaned:
                 clean_lines.append(cleaned)
-        
+
         # We only want at most 3
         return clean_lines[:3]
     except Exception:

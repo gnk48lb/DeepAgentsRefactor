@@ -9,7 +9,6 @@ Interrupt、Command）都在内置安全清单里或是纯 dict，重启恢复�
 """
 
 import os
-from typing import Optional
 
 import aiosqlite
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -21,7 +20,7 @@ from app import config
 _CHECKPOINT_TABLES = ("checkpoints", "writes")
 
 
-async def open_checkpointer(path: Optional[str] = None) -> AsyncSqliteSaver:
+async def open_checkpointer(path: str | None = None) -> AsyncSqliteSaver:
     """打开 checkpoints.db。必须在运行中的事件循环里调用：saver 绑定创建它时的事件循环。"""
     path = path or config.CHECKPOINT_DB_PATH
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -36,7 +35,7 @@ async def open_checkpointer(path: Optional[str] = None) -> AsyncSqliteSaver:
     return saver
 
 
-async def close_checkpointer(saver: Optional[AsyncSqliteSaver]) -> None:
+async def close_checkpointer(saver: AsyncSqliteSaver | None) -> None:
     """幂等关闭。不关 aiosqlite 连接会让进程退出时挂住。"""
     if saver is None:
         return

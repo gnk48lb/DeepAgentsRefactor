@@ -36,6 +36,8 @@ os.environ["DEPLOY_MODE"] = "desktop"
 import httpx
 from langchain_core.messages import AIMessage, HumanMessage
 
+from _fake_modal import Fail, FakeModal
+from _support import member_context
 from app import config
 from app.infra import modal_sandbox, session_store
 from app.infra.session_store import SessionStore
@@ -44,8 +46,6 @@ from app.tools import session_tools
 from app.utils import files as F
 from app.utils.files import IncomingFile
 from app.utils.identity import Identity, owner_identity
-from _fake_modal import Fail, FakeModal
-from _support import member_context
 
 ROOT = Path(__file__).resolve().parents[1]
 MB = 1024 * 1024
@@ -1453,11 +1453,12 @@ def test_17_architecture():
 # ═════════════════════════════════════════════════════════════════════
 import types
 
+from langgraph.types import Command
+
 import app
 import app.agents
 import app.memory
 import app.services
-from langgraph.types import Command
 
 
 def _stub(pkg, name, **attrs):
@@ -1486,8 +1487,8 @@ _stub(app.memory, "injector", build_initial_messages=_fake_build_initial_message
 _stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
 _stub(app.services, "startup", run_global_database_init=lambda: None)
 
-from app.services import chat_service as cs
 from app.infra import sandbox as docker_sandbox
+from app.services import chat_service as cs
 
 docker_sandbox.reset_sandbox = lambda: RESET_CALLS.append(1)          # 不碰真正的 Docker
 
@@ -1871,6 +1872,7 @@ def test_16_prompts_and_skill():
 def _load_chat_plugin():
     """不启动 NoneBot：把 on_message / get_driver 换成桩后按文件路径加载 plugins/chat.py，拿到真实的 handle_chat（做法同 smoke_multiuser）。"""
     import importlib.util
+
     import nonebot
 
     class _Driver:
@@ -1897,8 +1899,12 @@ def _load_chat_plugin():
 
 
 def test_13_qq_plugin_files():
-    from nonebot.adapters.qq.event import C2CMessageCreateEvent, GroupAtMessageCreateEvent
-    from nonebot.adapters.qq.message import Attachment as AttachmentSeg, Message
+    from nonebot.adapters.qq.event import (
+        C2CMessageCreateEvent,
+        GroupAtMessageCreateEvent,
+    )
+    from nonebot.adapters.qq.message import Attachment as AttachmentSeg
+    from nonebot.adapters.qq.message import Message
     from nonebot.adapters.qq.models import FriendAuthor
     from nonebot.adapters.qq.models.qq import Attachment as AttachmentModel
     from nonebot.exception import FinishedException

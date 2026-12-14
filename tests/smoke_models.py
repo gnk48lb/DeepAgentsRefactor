@@ -20,10 +20,11 @@ os.environ["MAGPIE_API_KEY"] = "local"
 os.environ["MAGPIE_BASE_URL"] = "http://127.0.0.1:3425"
 os.environ["MAGPIE_MODEL"] = "minimax-code-global/MiniMax-M3.1-Flash"
 
-from app import config  # noqa: E402
-from app.infra import models  # noqa: E402
 from langchain_anthropic import ChatAnthropic  # noqa: E402
 from langchain_google_genai import ChatGoogleGenerativeAI  # noqa: E402
+
+from app import config  # noqa: E402
+from app.infra import models  # noqa: E402
 
 
 def test_default_magpie_roles():

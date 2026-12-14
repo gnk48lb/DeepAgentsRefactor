@@ -8,14 +8,19 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 import pytest
+from deepagents import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from langchain.agents.middleware import AgentMiddleware, ToolCallLimitMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from deepagents import create_deep_agent, register_harness_profile, HarnessProfile, GeneralPurposeSubagentProfile
 from langgraph.errors import GraphRecursionError
 
 from app import config
@@ -590,8 +595,8 @@ register_harness_profile(
 
 class ProgressScriptedModel(BaseChatModel):
     """steps 依次返回（AIMessage 或 str）；pauses[i] 是第 i 次调用前先睡多久（秒）。只用 ainvoke，所以只实现 _agenerate。"""
-    steps: List[Any] = []
-    pauses: List[float] = []
+    steps: list[Any] = []
+    pauses: list[float] = []
     idx: int = 0
 
     @property
