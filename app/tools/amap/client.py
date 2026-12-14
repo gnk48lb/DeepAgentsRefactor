@@ -1,5 +1,6 @@
 import json
 import re
+from typing import Any
 
 import httpx
 
@@ -47,12 +48,20 @@ def validate_config() -> None:
         raise ValueError("AMAP_API_KEY 未配置或配置无效，请在 .env 中设置 AMAP_API_KEY。")
 
 
-async def get(path: str, params: dict) -> tuple[dict | None, str | None]:
+async def get(path: str, params: dict) -> tuple[dict[str, Any] | None, str | None]:
+    """请求高德 REST 接口。成功返回 (响应 JSON 对象, None)，失败返回 (None, 错误信息)：两者恰好一个是 None。
+
+    调用方用 if data is None 判失败（而不是 if err），这样 mypy 能把 data 收窄成 dict。
+    响应能解析成 JSON 但不是对象（null、数组、字符串……）也算失败，否则调用方取 data["status"] 会抛 TypeError。
+    """
     validate_config()
     key = config.AMAP_API_KEY
     try:
         resp = await _get_client().get(path, params={**params, "key": key})
         resp.raise_for_status()
-        return resp.json(), None
+        body = resp.json()
     except (httpx.HTTPError, json.JSONDecodeError) as e:
         return None, f"Request failed: {redact(str(e))}"
+    if not isinstance(body, dict):
+        return None, f"Request failed: unexpected response (expected a JSON object, got {type(body).__name__})"
+    return body, None

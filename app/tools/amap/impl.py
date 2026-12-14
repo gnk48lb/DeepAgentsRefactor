@@ -68,7 +68,7 @@ async def _resolve_location(val: str, city: str | None, label: str) -> tuple[str
     if not text:
         return None, f"{label} 不能为空", False
     cand, err = await _geocode(text, city, label)
-    if err:
+    if cand is None:
         return None, err, True
     return cand["location"], None, True
 
@@ -76,7 +76,7 @@ async def _resolve_location(val: str, city: str | None, label: str) -> tuple[str
 async def maps_regeocode(location: str) -> dict[str, Any]:
     loc = normalize_coordinates(location) or location
     data, err = await client.get("/v3/geocode/regeo", {"location": loc})
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"RGeocoding failed: {data.get('info') or data.get('infocode')}"}
@@ -92,7 +92,7 @@ async def maps_geo(address: str, city: str | None = None) -> dict[str, Any]:
     if city:
         params["city"] = city
     data, err = await client.get("/v3/geocode/geo", params)
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"Geocoding failed: {data.get('info') or data.get('infocode')}"}
@@ -117,7 +117,7 @@ async def maps_geo(address: str, city: str | None = None) -> dict[str, Any]:
 
 async def maps_ip_location(ip: str) -> dict[str, Any]:
     data, err = await client.get("/v3/ip", {"ip": ip})
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"IP Location failed: {data.get('info') or data.get('infocode')}"}
@@ -133,13 +133,14 @@ async def maps_weather(city: str) -> dict[str, Any]:
     code = (city or "").strip()
     if not re.fullmatch(r"\d{6}", code):  # 高德天气接口官方只认 adcode：名称先自动解析
         cand, err = await _geocode(code, None, "city")
-        if err:
+        if cand is None:
             return {"error": err}
-        code = cand.get("adcode")
-        if not isinstance(code, str) or not code:
+        adcode = cand.get("adcode")
+        if not isinstance(adcode, str) or not adcode:
             return {"error": f"Could not resolve adcode for city '{city}'"}
+        code = adcode
     data, err = await client.get("/v3/weather/weatherInfo", {"city": code, "extensions": "all"})
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"Get weather failed: {data.get('info') or data.get('infocode')}"}
@@ -157,7 +158,7 @@ async def _bicycling_by_coordinates(origin: str, destination: str) -> dict[str, 
             "destination": destination,
         },
     )
-    if err:
+    if data is None:
         return {"error": err}
     if data.get("errcode") != 0:
         return {"error": f"Direction bicycling failed: {data.get('info') or data.get('infocode')}"}
@@ -194,7 +195,7 @@ async def _walking_by_coordinates(origin: str, destination: str) -> dict[str, An
         "/v3/direction/walking",
         {"origin": origin, "destination": destination},
     )
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"Direction Walking failed: {data.get('info') or data.get('infocode')}"}
@@ -231,7 +232,7 @@ async def _driving_by_coordinates(origin: str, destination: str) -> dict[str, An
         "/v3/direction/driving",
         {"origin": origin, "destination": destination},
     )
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"Direction Driving failed: {data.get('info') or data.get('infocode')}"}
@@ -273,7 +274,7 @@ async def _transit_by_coordinates(origin: str, destination: str, city: str, city
             "cityd": cityd,
         },
     )
-    if err:
+    if data is None:
         return {"error": err}
     if data.get("status") != "1":
         return {"error": f"Direction Transit Integrated failed: {data.get('info') or data.get('infocode')}"}
@@ -399,10 +400,10 @@ async def _route(
 ) -> dict[str, Any]:
     try:
         o_loc, err, o_geo = await _resolve_location(origin, origin_city, "origin")
-        if err:
+        if o_loc is None:
             return {"error": err}
         d_loc, err, d_geo = await _resolve_location(destination, destination_city, "destination")
-        if err:
+        if d_loc is None:
             return {"error": err}
         result = await coord_fn(o_loc, d_loc)
         if "error" not in result and (o_geo or d_geo):
@@ -458,18 +459,18 @@ async def maps_distance(origins: str, destination: str, type: str = "1", city: s
     resolved = []
     for i, part in enumerate(parts, 1):
         loc, err, _ = await _resolve_location(part, city, f"origin #{i}")
-        if err:
+        if loc is None:
             return {"error": err}
         resolved.append(loc)
     dest_loc, err, _ = await _resolve_location(destination, city, "destination")
-    if err:
+    if dest_loc is None:
         return {"error": err}
 
     data, http_err = await client.get(
         "/v3/distance",
         {"origins": "|".join(resolved), "destination": dest_loc, "type": str(type)},
     )
-    if http_err:
+    if data is None:
         return {"error": http_err}
     if data["status"] != "1":
         return {"error": f"Direction Distance failed: {data.get('info') or data.get('infocode')}"}
@@ -496,13 +497,13 @@ async def maps_around_search(
     location: str, radius: int | str = 1000, keywords: str = "", city: str | None = None
 ) -> dict[str, Any]:
     loc, err, _ = await _resolve_location(location, city, "location")
-    if err:
+    if loc is None:
         return {"error": err}
     data, http_err = await client.get(
         "/v3/place/around",
         {"location": loc, "radius": str(int(float(radius))), "keywords": keywords},
     )
-    if http_err:
+    if data is None:
         return {"error": http_err}
     if data["status"] != "1":
         return {"error": f"Around Search failed: {data.get('info') or data.get('infocode')}"}
@@ -525,7 +526,7 @@ async def maps_text_search(keywords: str, city: str = "", citylimit: str = "fals
         "/v3/place/text",
         {"keywords": keywords, "city": city, "citylimit": citylimit},
     )
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"Text Search failed: {data.get('info') or data.get('infocode')}"}
@@ -554,7 +555,7 @@ async def maps_text_search(keywords: str, city: str = "", citylimit: str = "fals
 
 async def maps_search_detail(id: str) -> dict[str, Any]:
     data, err = await client.get("/v3/place/detail", {"id": id})
-    if err:
+    if data is None:
         return {"error": err}
     if data["status"] != "1":
         return {"error": f"Get poi detail failed: {data.get('info') or data.get('infocode')}"}
