@@ -26,12 +26,12 @@ from app.utils import schedule_time
 from app.utils.identity import validate_user_id
 
 _SCHEMA_VERSION = 1
-CLI_TARGET = "cli"                      # target_openid 的保留值：只由 main.py --run-scheduler 的 CLI 调度器领取
-RUN_HISTORY_PER_JOB = 20                # 每个任务只留最近这么多条 run
-DEDUPE_WINDOW_SECONDS = 300             # 同一用户这段时间内完全相同的创建请求视为模型重复调用
-DONE_RETENTION_SECONDS = 30 * 86400     # 已完成的一次性任务保留多久
+CLI_TARGET = "cli"  # target_openid 的保留值：只由 main.py --run-scheduler 的 CLI 调度器领取
+RUN_HISTORY_PER_JOB = 20  # 每个任务只留最近这么多条 run
+DEDUPE_WINDOW_SECONDS = 300  # 同一用户这段时间内完全相同的创建请求视为模型重复调用
+DONE_RETENTION_SECONDS = 30 * 86400  # 已完成的一次性任务保留多久
 _OPENID_RE = re.compile(r"[A-Za-z0-9]{8,64}")
-_REF_INDEX_MAX_DIGITS = 3               # 不超过 3 位的纯数字按“序号”解释，否则按 id 前缀
+_REF_INDEX_MAX_DIGITS = 3  # 不超过 3 位的纯数字按“序号”解释，否则按 id 前缀
 _PAUSE_REASONS = ("user", "admin", "push_refused", "failures")
 _MODES = ("reminder", "agent")
 _KINDS = ("once", "cron")
@@ -139,6 +139,7 @@ class Run:
 @dataclass(frozen=True)
 class Claim:
     """claim_due 认领到的一次执行：job 是认领那一刻的快照（next_run_at 已在库里推进，快照里仍是本次的 scheduled_for）。"""
+
     job: Job
     run_id: int
     scheduled_for: float
@@ -185,7 +186,9 @@ class ScheduleStore:
             row = self._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
             if row is None:
                 with self._tx() as c:
-                    c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(_SCHEMA_VERSION),))
+                    c.execute(
+                        "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(_SCHEMA_VERSION),)
+                    )
             elif int(row["value"]) > _SCHEMA_VERSION:
                 raise RuntimeError(
                     f"schedules.db 的 schema 版本 {row['value']} 高于当前代码支持的 {_SCHEMA_VERSION}，请升级代码后再打开"
@@ -292,8 +295,21 @@ class ScheduleStore:
             c.execute(
                 "INSERT INTO jobs(id, user_id, target_openid, title, mode, prompt, kind, cron, timezone, status,"
                 " next_run_at, spec_key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?, 'active', ?,?,?,?)",
-                (job_id, user_id, target_openid, title, mode, prompt, kind, cron, timezone, float(next_run_at),
-                 spec_key, now, now),
+                (
+                    job_id,
+                    user_id,
+                    target_openid,
+                    title,
+                    mode,
+                    prompt,
+                    kind,
+                    cron,
+                    timezone,
+                    float(next_run_at),
+                    spec_key,
+                    now,
+                    now,
+                ),
             )
             job = _job_from_row(c.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
         self._notify()
@@ -390,8 +406,10 @@ class ScheduleStore:
             if row["status"] == "done":
                 raise JobStateError("这个任务已经执行完了，没有需要暂停的")
             if row["status"] == "active":
-                c.execute("UPDATE jobs SET status = 'paused', paused_reason = ?, updated_at = ? WHERE id = ?",
-                          (reason, now, job_id))
+                c.execute(
+                    "UPDATE jobs SET status = 'paused', paused_reason = ?, updated_at = ? WHERE id = ?",
+                    (reason, now, job_id),
+                )
             elif reason == "admin":
                 c.execute("UPDATE jobs SET paused_reason = 'admin', updated_at = ? WHERE id = ?", (now, job_id))
             job = _job_from_row(c.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
@@ -476,7 +494,8 @@ class ScheduleStore:
         with self._tx() as c:
             rows = c.execute(
                 "SELECT * FROM jobs WHERE status = 'active' AND next_run_at <= ? AND "
-                + self._target_clause(cli) + " ORDER BY next_run_at, rowid LIMIT ?",
+                + self._target_clause(cli)
+                + " ORDER BY next_run_at, rowid LIMIT ?",
                 (now, CLI_TARGET, int(limit)),
             ).fetchall()
             for row in rows:
@@ -504,7 +523,7 @@ class ScheduleStore:
                     " (SELECT id FROM runs WHERE job_id = ? ORDER BY id DESC LIMIT ?)",
                     (job.id, job.id, RUN_HISTORY_PER_JOB),
                 )
-                if not inserted:        # 同一 (job, scheduled_for) 已经有记录：只推进，不重复执行
+                if not inserted:  # 同一 (job, scheduled_for) 已经有记录：只推进，不重复执行
                     continue
                 if missed:
                     if job.kind == "once":
@@ -589,8 +608,10 @@ class ScheduleStore:
         这个阈值保证第二个进程启动时不会误伤第一个进程正在跑的任务。返回受影响的一次性任务（用来通知用户“当时没有执行”），
         重复任务静默。cli 给了就只处理对应调度器的任务（True 只处理 CLI 的，False 只处理 QQ 的）。"""
         threshold = (config.AGENT_TURN_TIMEOUT_SECONDS + 300) if stale_after is None else float(stale_after)
-        sql = ("SELECT r.id AS run_id, r.started_at AS run_started, j.* FROM runs r JOIN jobs j ON j.id = r.job_id"
-               " WHERE r.status = 'claimed' AND r.started_at < ?")
+        sql = (
+            "SELECT r.id AS run_id, r.started_at AS run_started, j.* FROM runs r JOIN jobs j ON j.id = r.job_id"
+            " WHERE r.status = 'claimed' AND r.started_at < ?"
+        )
         args: list = [now - threshold]
         if cli is not None:
             sql += " AND " + ("j.target_openid = ?" if cli else "j.target_openid != ?")
@@ -598,10 +619,14 @@ class ScheduleStore:
         affected: list[Job] = []
         with self._tx() as c:
             for row in c.execute(sql, args).fetchall():
-                c.execute("UPDATE runs SET status = 'failed', finished_at = ?, error = 'process_restart' WHERE id = ?",
-                          (now, row["run_id"]))
-                c.execute("UPDATE jobs SET last_status = 'failed', last_run_at = ?, updated_at = ? WHERE id = ?",
-                          (row["run_started"], now, row["id"]))
+                c.execute(
+                    "UPDATE runs SET status = 'failed', finished_at = ?, error = 'process_restart' WHERE id = ?",
+                    (now, row["run_id"]),
+                )
+                c.execute(
+                    "UPDATE jobs SET last_status = 'failed', last_run_at = ?, updated_at = ? WHERE id = ?",
+                    (row["run_started"], now, row["id"]),
+                )
                 if row["kind"] == "once":
                     affected.append(_job_from_row(row))
         return affected
@@ -610,8 +635,10 @@ class ScheduleStore:
         """删除完成超过 retention 秒（默认 30 天）的一次性任务及其 run；返回删了几个。"""
         cutoff = now - (DONE_RETENTION_SECONDS if retention is None else float(retention))
         with self._tx() as c:
-            ids = [r["id"] for r in c.execute(
-                "SELECT id FROM jobs WHERE status = 'done' AND updated_at < ?", (cutoff,)).fetchall()]
+            ids = [
+                r["id"]
+                for r in c.execute("SELECT id FROM jobs WHERE status = 'done' AND updated_at < ?", (cutoff,)).fetchall()
+            ]
             for job_id in ids:
                 c.execute("DELETE FROM runs WHERE job_id = ?", (job_id,))
                 c.execute("DELETE FROM jobs WHERE id = ?", (job_id,))

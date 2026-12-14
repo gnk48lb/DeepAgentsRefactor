@@ -36,7 +36,22 @@ _IMPORT_CHECK = (
     "httpx, requests, bs4, lxml, PIL, pypdf, pdfplumber, docx, pptx, xlsxwriter, networkx, statsmodels, "
     "pymupdf, pymupdf4llm, weasyprint"
 )
-_CLI_TOOLS = ("rg", "jq", "unzip", "zip", "file", "tree", "git", "curl", "wget", "pdftotext", "sqlite3", "dot", "timeout", "bash")
+_CLI_TOOLS = (
+    "rg",
+    "jq",
+    "unzip",
+    "zip",
+    "file",
+    "tree",
+    "git",
+    "curl",
+    "wget",
+    "pdftotext",
+    "sqlite3",
+    "dot",
+    "timeout",
+    "bash",
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -44,7 +59,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description="构建并发布 Modal 云端沙箱镜像，然后在临时沙箱里验收（会产生少量 Modal 费用）"
     )
     parser.add_argument("--name", default=None, help="要发布的镜像名 NAME[:TAG]（默认取 MODAL_IMAGE_NAME）")
-    parser.add_argument("--with-optional", action="store_true", help="额外安装 ffmpeg / nodejs / npm（体积大，默认不装）")
+    parser.add_argument(
+        "--with-optional", action="store_true", help="额外安装 ffmpeg / nodejs / npm（体积大，默认不装）"
+    )
     parser.add_argument("--force", action="store_true", help="强制重建镜像（默认命中缓存时不会重建）")
     parser.add_argument("--check-only", action="store_true", help="只做验收，不构建也不发布")
     parser.add_argument("--yes", action="store_true", help="跳过交互确认")
@@ -96,7 +113,7 @@ def _freeze_map(text: str) -> dict:
 # 每一项都是一段在验收沙箱里用 `python -c` 跑的内联 Python：造输入、调 /opt/delivery/* 里的脚本、回读断言；
 # 通过时最后打印哨兵行 DELIVERY_CHECK_OK:<名字>（退出码 0 但没有哨兵也算失败）。
 # 路径用 @@D@@（脚本目录）与 @@W@@（工作根目录）占位，生成代码时替换，这样离线也能用别的目录把它们真跑一遍。
-_CHECK_PRELUDE = r'''
+_CHECK_PRELUDE = r"""
 import io, json, os, shutil, subprocess, sys, zipfile
 CHECK_NAME = "@@NAME@@"
 D, W = "@@D@@", "@@W@@"
@@ -113,12 +130,12 @@ def tool(script, *args):
     except Exception:
         data = {"ok": False, "error": (r.stdout + r.stderr)[-300:]}
     return r.returncode, data
-'''
+"""
 
-_CHECK_POSTLUDE = r'''
+_CHECK_POSTLUDE = r"""
 shutil.rmtree(CHECK, ignore_errors=True)
 print("DELIVERY_CHECK_OK:" + CHECK_NAME, DETAIL)
-'''
+"""
 
 # 中文 Markdown（表格 + 代码块 + 一张 matplotlib 图）：docx 与 pdf / html 两项共用
 _CHECK_DOC_SETUP = r'''
@@ -146,7 +163,9 @@ print("你好")
 """)
 '''
 
-_CHECK_MD_DOCX = _CHECK_DOC_SETUP + r'''
+_CHECK_MD_DOCX = (
+    _CHECK_DOC_SETUP
+    + r"""
 code, res = tool("mdconv", CHECK + "/report.md", "--to", "docx", "--out-dir", CHECK, "--name", "校验报告")
 assert code == 0 and res.get("ok"), res
 assert res["images_embedded"] == 1 and not res["images_missing"], res
@@ -160,9 +179,12 @@ assert len(document.inline_shapes) >= 1, "没有内嵌图片"
 styles = [s for s in document.styles if s.name == "Table"]
 assert styles and "w:tblBorders" in styles[0].element.xml, "Table 样式没有边框定义"
 DETAIL = "docx %d 字节，表格 %d 个，图片 %d 张" % (os.path.getsize(CHECK + "/校验报告.docx"), len(document.tables), len(document.inline_shapes))
-'''
+"""
+)
 
-_CHECK_MD_PDF_HTML = _CHECK_DOC_SETUP + r'''
+_CHECK_MD_PDF_HTML = (
+    _CHECK_DOC_SETUP
+    + r"""
 code, res = tool("mdconv", CHECK + "/report.md", "--to", "pdf", "--to", "html", "--out-dir", CHECK, "--name", "校验报告", "--toc")
 assert code == 0 and res.get("ok"), res
 pdf = [o for o in res["outputs"] if o["path"].endswith(".pdf")][0]
@@ -178,9 +200,10 @@ assert 'id="TOC"' in html and 'href="#' in html, "--toc 没有生成目录（pan
 for bad in ('src="http', "src='http", 'href="http', "href='http", "<link", "@import", "<script"):
     assert bad not in html, "HTML 含外部引用：" + bad
 DETAIL = "pdf %d 页 %d 字节，html %d 字节" % (pdf["pages"], pdf["bytes"], len(html.encode("utf-8")))
-'''
+"""
+)
 
-_CHECK_PDFTOOL = r'''
+_CHECK_PDFTOOL = r"""
 import pymupdf
 def make(path, pages, noisy=False):
     doc = pymupdf.open()
@@ -234,9 +257,9 @@ doc.close()
 code, res = tool("pdftool", "info", enc)
 assert code == 3 and "加密" in res["error"], ("加密 PDF 应退出码 3", code, res)
 DETAIL = "合并 / 水印 / 压缩（%s）/ 转图 / 转 Markdown / 加密 PDF 退出码 3" % compress_detail
-'''
+"""
 
-_CHECK_OFFICE2MD = r'''
+_CHECK_OFFICE2MD = r"""
 import docx
 from pptx import Presentation
 prs = Presentation()
@@ -262,9 +285,9 @@ open(CHECK + "/old.doc", "wb").write(b"x")
 code, res = tool("office2md", CHECK + "/old.doc")
 assert code == 2 and "旧版" in res["error"], ("旧版 .doc 应退出码 2", code, res)
 DETAIL = "pptx、docx 转 Markdown 正常，旧版 .doc 退出码 2"
-'''
+"""
 
-_CHECK_SAFE_UNZIP = r'''
+_CHECK_SAFE_UNZIP = r"""
 raw = "文档.txt".encode("gbk")
 placeholder = b"G" * len(raw)
 path = CHECK + "/gbk.zip"
@@ -283,12 +306,24 @@ assert os.path.isfile(dest + "/ok/a.txt")
 assert [s["reason"] for s in res["skipped"] if s["name"] == "../evil.txt"] == ["路径含 .."], res["skipped"]
 assert not os.path.exists(CHECK + "/evil.txt"), "路径穿越的条目被写到了目录之外"
 DETAIL = "GBK 文件名已修回，../evil.txt 被拒"
-'''
+"""
 
 _DELIVERY_CHECKS = (
-    ("md_docx", "中文 Markdown（表格 / 代码块 / matplotlib 图）→ docx，回读文本、表格、图片与 Table 边框", _CHECK_MD_DOCX),
-    ("md_pdf_html", "同一份 Markdown → pdf（页数、中文可抽取、< 3 MB）与 html（含 data:image、无外链）", _CHECK_MD_PDF_HTML),
-    ("pdftool", "pdftool：合并 / 水印 / 压缩 / 转图（≤ 4 页与 > 4 页）/ 转 Markdown / 加密 PDF 退出码 3", _CHECK_PDFTOOL),
+    (
+        "md_docx",
+        "中文 Markdown（表格 / 代码块 / matplotlib 图）→ docx，回读文本、表格、图片与 Table 边框",
+        _CHECK_MD_DOCX,
+    ),
+    (
+        "md_pdf_html",
+        "同一份 Markdown → pdf（页数、中文可抽取、< 3 MB）与 html（含 data:image、无外链）",
+        _CHECK_MD_PDF_HTML,
+    ),
+    (
+        "pdftool",
+        "pdftool：合并 / 水印 / 压缩 / 转图（≤ 4 页与 > 4 页）/ 转 Markdown / 加密 PDF 退出码 3",
+        _CHECK_PDFTOOL,
+    ),
     ("office2md", "office2md：pptx 与 docx 转 Markdown，旧版 .doc 退出码 2", _CHECK_OFFICE2MD),
     ("safe_unzip", "safe_unzip：GBK 文件名修复与 ../evil 被拒", _CHECK_SAFE_UNZIP),
 )
@@ -312,7 +347,11 @@ def _delivery_acceptance(sb: Any, c: "_Check", frozen: dict) -> None:
     expected = (*modal_image.DELIVERY_ASSETS, "reference.docx")
     listing = f"for f in {' '.join(expected)}; do test -f {modal_image.DELIVERY_DIR}/$f || echo MISSING:$f; done"
     code, out, _ = _run(sb, ("bash", "-c", listing))
-    c.expect(f"{modal_image.DELIVERY_DIR} 里的脚本、样式与 reference.docx 齐全", code == 0 and "MISSING" not in out, out.strip()[:200])
+    c.expect(
+        f"{modal_image.DELIVERY_DIR} 里的脚本、样式与 reference.docx 齐全",
+        code == 0 and "MISSING" not in out,
+        out.strip()[:200],
+    )
 
     code, out, _ = _run(sb, ("pandoc", "--version"))
     first = out.splitlines()[0] if out.strip() else ""
@@ -331,7 +370,17 @@ def _delivery_acceptance(sb: Any, c: "_Check", frozen: dict) -> None:
         c.expect(f"pip freeze 里有 {package}", package in frozen, frozen.get(package, "缺少"))
     print("  —— 文件交付相关版本（写进 PR 说明 / 记下来以便以后钉版本）——")
     print(f"     {first or 'pandoc 版本未取到'}")
-    for package in ("pymupdf", "pymupdf4llm", "pymupdf-layout", "onnxruntime", "weasyprint", "python-docx", "python-pptx", "pillow", "pypdf"):
+    for package in (
+        "pymupdf",
+        "pymupdf4llm",
+        "pymupdf-layout",
+        "onnxruntime",
+        "weasyprint",
+        "python-docx",
+        "python-pptx",
+        "pillow",
+        "pypdf",
+    ):
         print(f"     {package}=={frozen.get(package, '（未安装）')}")
 
 
@@ -342,10 +391,15 @@ def _acceptance(modal: Any, app: Any, image_name: str) -> int:
     try:
         try:
             sb = modal.Sandbox.create(
-                "sleep", "infinity",
+                "sleep",
+                "infinity",
                 **modal_sandbox.sandbox_create_kwargs(
-                    modal, app, tags={"svc": "gnk48", "role": "image-check"},
-                    image_name=image_name, timeout=600, idle_timeout=120,
+                    modal,
+                    app,
+                    tags={"svc": "gnk48", "role": "image-check"},
+                    image_name=image_name,
+                    timeout=600,
+                    idle_timeout=120,
                 ),
             )
         except Exception as e:
@@ -382,7 +436,11 @@ def _acceptance(modal: Any, app: Any, image_name: str) -> int:
             name, _, version = line.partition("==")
             if frozen.get(_norm(name)) != version.strip():
                 mismatched.append(f"{name}: 期望 {version.strip()}，实际 {frozen.get(_norm(name))}")
-        c.expect("pip freeze 与 deploy/sandbox/requirements.txt 的固定版本一致", code == 0 and not mismatched, "; ".join(mismatched))
+        c.expect(
+            "pip freeze 与 deploy/sandbox/requirements.txt 的固定版本一致",
+            code == 0 and not mismatched,
+            "; ".join(mismatched),
+        )
         print("  —— pip freeze（想钉 PIP_EXTRA 的版本时参考）——")
         for line in out.splitlines():
             print(f"     {line}")
@@ -410,7 +468,11 @@ def _acceptance(modal: Any, app: Any, image_name: str) -> int:
                 png_ok = len(data) > 0
             except Exception as e:
                 err = f"取回或校验 PNG 失败: {type(e).__name__}"
-        c.expect("中文与负号出图（无 Glyph missing / findfont 噪声）", code == 0 and png_ok, (err.strip()[-200:] if not png_ok else ""))
+        c.expect(
+            "中文与负号出图（无 Glyph missing / findfont 噪声）",
+            code == 0 and png_ok,
+            (err.strip()[-200:] if not png_ok else ""),
+        )
         _run(sb, ("rm", "-f", "/work/outputs/selftest.png"))
 
         _delivery_acceptance(sb, c, frozen)
@@ -419,7 +481,12 @@ def _acceptance(modal: Any, app: Any, image_name: str) -> int:
             print("  ℹ️ MODAL_BLOCK_NETWORK=true，跳过公网检查")
         else:
             code, out, err = _run(
-                sb, ("python", "-c", "import urllib.request; print(urllib.request.urlopen('https://pypi.org', timeout=10).status)"),
+                sb,
+                (
+                    "python",
+                    "-c",
+                    "import urllib.request; print(urllib.request.urlopen('https://pypi.org', timeout=10).status)",
+                ),
             )
             if code == 0 and out.strip() == "200":
                 c.ok("公网可达（pypi.org）")

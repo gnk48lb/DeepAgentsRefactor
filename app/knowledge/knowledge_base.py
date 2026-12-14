@@ -55,11 +55,7 @@ def init_knowledge_base(data_dir=None):
             index_params.add_index(field_name="vector", index_type="FLAT", metric_type="IP")
             index_params.add_index(field_name="sparse_vector", index_type="SPARSE_INVERTED_INDEX", metric_type="IP")
 
-            c.create_collection(
-                collection_name=coll_name,
-                schema=schema,
-                index_params=index_params
-            )
+            c.create_collection(collection_name=coll_name, schema=schema, index_params=index_params)
             print(f"✅ 混合检索集合与双路索引已在 Windows 本地一键初始化成功！")
         else:
             c.load_collection(collection_name=coll_name)
@@ -113,11 +109,7 @@ def init_knowledge_base(data_dir=None):
                 row_sp = sparse_vectors[i].tocsr()
                 sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data, strict=True)}
 
-                row = {
-                    "vector": vectors[i],
-                    "sparse_vector": sp_dict,
-                    "text": txt
-                }
+                row = {"vector": vectors[i], "sparse_vector": sp_dict, "text": txt}
                 row.update(metadatas[i])
                 data.append(row)
 
@@ -189,18 +181,17 @@ def process_incremental_knowledge():
                 for i, r in enumerate(old_records):
                     row_sp = new_sparse_vectors[i].tocsr()
                     sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data, strict=True)}
-                    upsert_data.append({
-                        "id": r["id"],
-                        "sparse_vector": sp_dict
-                    })
+                    upsert_data.append({"id": r["id"], "sparse_vector": sp_dict})
 
                 batch_size = 500
                 for i in range(0, len(upsert_data), batch_size):
                     # partial_update=True: 只更新 sparse_vector，保留 vector/text 等其余字段。
                     # 默认 upsert 是整行替换，缺字段会抛 DataNotMatchException。
-                    c.upsert(collection_name=coll_name, data=upsert_data[i:i+batch_size], partial_update=True)
+                    c.upsert(collection_name=coll_name, data=upsert_data[i : i + batch_size], partial_update=True)
                 print(f"✅ 已成功局部更新 {len(upsert_data)} 条历史数据的稀疏向量字段！")
-                print("BM25模型已全量重新拟合，旧数据的稀疏索引已局部更新完毕。请在 config.py 中将 REFRESH_BM25 改回 False，避免下次重复运行。")
+                print(
+                    "BM25模型已全量重新拟合，旧数据的稀疏索引已局部更新完毕。请在 config.py 中将 REFRESH_BM25 改回 False，避免下次重复运行。"
+                )
 
     if not has_files:
         return
@@ -229,11 +220,7 @@ def process_incremental_knowledge():
             row_sp = sparse_vectors[i].tocsr()
             sp_dict = {int(k): float(v) for k, v in zip(row_sp.indices, row_sp.data, strict=True)}
 
-            row = {
-                "vector": vectors[i],
-                "sparse_vector": sp_dict,
-                "text": txt
-            }
+            row = {"vector": vectors[i], "sparse_vector": sp_dict, "text": txt}
             row.update(metadatas[i])
             data.append(row)
 

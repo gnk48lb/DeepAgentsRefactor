@@ -70,7 +70,7 @@ SANDBOX_FS_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"
 
 _OUTPUTS_PREFIX = "/work/outputs/"
 _FILE_WRITE_TOOLS = ("write_file", "edit_file")
-_MAX_NOTICE_REASONS = 8                  # 一次最多给模型列几条“没交付”的原因，别把结果刷满
+_MAX_NOTICE_REASONS = 8  # 一次最多给模型列几条“没交付”的原因，别把结果刷满
 
 
 def _targets_outputs(tool_call: Any) -> bool:
@@ -131,9 +131,7 @@ class SandboxOutputsMiddleware(AgentMiddleware):
                 deliver = config.file_delivery_active()
                 files = getattr(outputs, "files", None) if deliver else None
                 if outputs.images or outputs.notes or outputs.other_files or files:
-                    sent_names, model_blocks, fail_notes = code_tools.publish_images(
-                        outputs.images, outputs.notes
-                    )
+                    sent_names, model_blocks, fail_notes = code_tools.publish_images(outputs.images, outputs.notes)
                     file_lines = self._file_notice(outputs, fail_notes) if deliver else []
                     if isinstance(result, ToolMessage) and (sent_names or model_blocks):
                         orig_text = result.content if isinstance(result.content, str) else ""
@@ -225,6 +223,7 @@ def build_code_agent_runnable(
 # MEMBER_DESCRIPTION / MEMBER_PROMPT 是它们在 import 时的快照（编译进图的用这两个常量）。
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _idle_minutes() -> int:
     return max(1, (config.MODAL_IDLE_TIMEOUT_SECONDS + 30) // 60)
 
@@ -303,7 +302,9 @@ def build_member_prompt(cloud_files: bool = False) -> str:
         + "3. 你看不到用户电脑上的任何文件；要处理的数据来自任务描述，或来自用户通过聊天上传、由系统放进沙箱的文件"
         + "（在 /work/uploads/ 下，任务描述会给出完整路径；该目录里没有的文件就是没有）。数据缺失时如实汇报缺什么，不要编造数据。\n"
         + "4. /skills/ 是只读技能目录，只能用 read_file(limit=1000) 读，它不属于沙箱文件系统，在沙箱 shell 里看不到。\n"
-        + "5. " + net_rule + "\n"
+        + "5. "
+        + net_rule
+        + "\n"
         + "6. 环境：Python 3.13；预装 pandas、numpy、matplotlib、scipy、seaborn、scikit-learn、statsmodels、sympy、openpyxl、networkx、Pillow、"
         + "requests、httpx、beautifulsoup4、lxml、pypdf、pdfplumber、python-docx、python-pptx 等，以及 rg、jq、unzip、zip、file、tree、git、curl、wget、pdftotext 等命令行工具。\n"
         + f"7. 资源限制：单次执行默认 {config.MODAL_EXEC_TIMEOUT_SECONDS} 秒、最长 {config.MODAL_EXEC_MAX_TIMEOUT_SECONDS} 秒（execute 可用 timeout 参数调整）；"
@@ -314,7 +315,9 @@ def build_member_prompt(cloud_files: bool = False) -> str:
         + f"默认 {config.MODAL_EXEC_TIMEOUT_SECONDS} 秒，可用 timeout 参数至多 {config.MODAL_EXEC_MAX_TIMEOUT_SECONDS} 秒。\n"
         + "3. 多文件/多步脚本 → 用 write_file 写到 /work/xxx.py → execute('python3 /work/xxx.py') 运行 → 局部微调优先用 edit_file 避免整文件重写 → 再次运行。\n"
         + "4. 读取与检索 → 用 ls / glob / grep / read_file；grep 是字面精确匹配，正则表达式搜索请用 execute('rg <regex> ...')；"
-        + "PDF/Word 等富文档可用 pypdf / pdfplumber / python-docx 在沙箱里读" + read_hint + "。\n"
+        + "PDF/Word 等富文档可用 pypdf / pdfplumber / python-docx 在沙箱里读"
+        + read_hint
+        + "。\n"
         + files_tools
         + "【行为红线与禁止事项】\n"
         + "1. 严禁用沙箱做以下事：挖矿；对任何第三方的端口扫描、攻击、压力测试、暴力破解；批量注册、刷量、发送垃圾信息；"
@@ -341,12 +344,15 @@ CLOUD_CODE_PROMPT = build_member_prompt(cloud_files=True)
 @dataclass(frozen=True)
 class MemberCodeAgentBuild:
     """member 的云端 CodeAgent 的构建物：编排层的启动期断言会逐项检查它（工具集、后端、路由）。"""
+
     runnable: Any
-    backend: Any                    # 构建时用的 CompositeBackend
-    tool_names: frozenset           # {execute_python_code} ∪ SANDBOX_FS_TOOLS，恰为 8 个，不含 delete
+    backend: Any  # 构建时用的 CompositeBackend
+    tool_names: frozenset  # {execute_python_code} ∪ SANDBOX_FS_TOOLS，恰为 8 个，不含 delete
 
 
-def build_member_code_agent_runnable(llm, system_prompt: str, checkpointer=None, max_tool_calls=None) -> MemberCodeAgentBuild:
+def build_member_code_agent_runnable(
+    llm, system_prompt: str, checkpointer=None, max_tool_calls=None
+) -> MemberCodeAgentBuild:
     """member 的云端 CodeAgent：结构与 build_code_agent_runnable 一致，只改四处——
     ① 沙箱用 ModalRoutedSandbox（按请求上下文路由到这个用户这个会话自己的云端沙箱），不接受外部传入的后端；
     ② /skills/ 路由到只读的 skills_member/；③ 工具是云端版 execute_python_code；④ execute 的超时上限用 MODAL_EXEC_MAX_TIMEOUT_SECONDS。

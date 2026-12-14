@@ -76,18 +76,19 @@ def _start_stdin_reader(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue) -
 
     每读到一行就投进 queue，EOF 投 None。这样任务运行期间主 task 也能读到 /stop。
     """
+
     def _post(item) -> bool:
         try:
             loop.call_soon_threadsafe(queue.put_nowait, item)
             return True
-        except RuntimeError:        # 事件循环已关闭
+        except RuntimeError:  # 事件循环已关闭
             return False
 
     def _reader() -> None:
         while True:
             try:
                 line = input()
-            except Exception:       # EOFError 或 stdin 被关闭
+            except Exception:  # EOFError 或 stdin 被关闭
                 _post(None)
                 return
             if not _post(line):
@@ -140,7 +141,7 @@ def _report_turn(turn: asyncio.Task, stop_sent: bool) -> None:
         print(f"❌ 运行出错: {e}")
         return
     if reply is None:
-        if not stop_sent:           # 被 /stop 中止的那一轮也返回 None，不是“空回复”
+        if not stop_sent:  # 被 /stop 中止的那一轮也返回 None，不是“空回复”
             print("🤖 [Reply]: (空)")
         return
     _print_reply(reply)
@@ -156,13 +157,15 @@ async def _wait_line_or_turn(turn: asyncio.Task, queue: asyncio.Queue) -> tuple[
         raise
     if getter.done() and not getter.cancelled():
         return getter.result(), True
-    getter.cancel()                 # Queue.get 被取消不会丢数据
+    getter.cancel()  # Queue.get 被取消不会丢数据
     return None, False
 
 
 async def main():
     parser = argparse.ArgumentParser(description="GNK48-Agent Chat CLI")
-    parser.add_argument("--image", type=str, action="append", default=None, help="图片路径或 URL，可重复（附带在第一条消息）")
+    parser.add_argument(
+        "--image", type=str, action="append", default=None, help="图片路径或 URL，可重复（附带在第一条消息）"
+    )
     parser.add_argument("--rebuild", action="store_true", help="强制重建知识库索引")
     parser.add_argument(
         "--member",
@@ -170,13 +173,13 @@ async def main():
         default=None,
         metavar="NAME",
         help="以 member 身份运行（不开 QQ 就能在终端体验 member：没有文件 / 命令 / 桌面 / 浏览器能力；代码只能在云端沙箱里跑）；"
-             "NAME 只能由字母、数字、下划线组成。不写则以 owner 身份运行",
+        "NAME 只能由字母、数字、下划线组成。不写则以 owner 身份运行",
     )
     parser.add_argument(
         "--run-scheduler",
         action="store_true",
         help="在本进程里运行 CLI 定时任务调度器（需要 SCHEDULER_ENABLED=true）。它只领取目标为命令行的任务"
-             "（owner 在命令行里创建的任务），不会领取任何 QQ 用户的任务，所以不会“偷走”提醒",
+        "（owner 在命令行里创建的任务），不会领取任何 QQ 用户的任务，所以不会“偷走”提醒",
     )
     args = parser.parse_args()
 
@@ -191,7 +194,7 @@ async def main():
         config.REFRESH_COLLECTION = True
         print("🚀 检测到 --rebuild 参数，将强制重建知识库索引！")
 
-    first_images = args.image or []            # --image 可重复；只附在第一条消息上
+    first_images = args.image or []  # --image 可重复；只附在第一条消息上
 
     print("=" * 60)
     print("启动 Chat CLI...")
@@ -204,7 +207,7 @@ async def main():
     try:
         await chat_service.init_service()
         if config.progress_active():
-            progress_token = chat_service.bind_progress_sink(_cli_progress)   # 之后创建的 process_message 任务都会继承它
+            progress_token = chat_service.bind_progress_sink(_cli_progress)  # 之后创建的 process_message 任务都会继承它
         if args.run_scheduler:
             if not config.SCHEDULER_ENABLED:
                 print("⚠️ 定时任务开关（SCHEDULER_ENABLED）没有打开，--run-scheduler 已忽略。")
@@ -213,7 +216,7 @@ async def main():
                 print("⏰ CLI 定时任务调度器已启动（只领取目标为命令行的任务）。")
 
         queue: asyncio.Queue = asyncio.Queue()
-        backlog: collections.deque = collections.deque()   # 运行结束时恰好已取出、还没处理的行
+        backlog: collections.deque = collections.deque()  # 运行结束时恰好已取出、还没处理的行
         _start_stdin_reader(asyncio.get_running_loop(), queue)
 
         is_first = True
@@ -224,7 +227,7 @@ async def main():
                     # ── 空闲：等下一行输入 ──
                     print("\n请输入消息: ", end="", flush=True)
                     line = backlog.popleft() if backlog else await queue.get()
-                    if line is None:                        # EOF
+                    if line is None:  # EOF
                         print("\n👋 退出 CLI。")
                         break
                     user_input = line.strip()
@@ -244,7 +247,9 @@ async def main():
                         for path in pending_images:
                             print(f"📷 附带图片: {path}")
                         converted = [_local_image_to_data_uri(path) for path in pending_images]
-                        current_img = converted[0] if len(converted) == 1 else tuple(converted)     # 1 张传 str，多张传 tuple
+                        current_img = (
+                            converted[0] if len(converted) == 1 else tuple(converted)
+                        )  # 1 张传 str，多张传 tuple
 
                     turn = asyncio.create_task(
                         chat_service.process_message(text=user_input, image_url=current_img, identity=identity)
@@ -260,13 +265,13 @@ async def main():
                 if turn.done():
                     _report_turn(turn, stop_sent)
                     turn = None
-                    if got_line:                            # 先打印这一轮的结果，这一行留给空闲阶段
+                    if got_line:  # 先打印这一轮的结果，这一行留给空闲阶段
                         backlog.appendleft(line)
                     continue
                 if not got_line:
                     continue
 
-                if line is None:                            # 运行期间读到 EOF：视为 /stop 后退出
+                if line is None:  # 运行期间读到 EOF：视为 /stop 后退出
                     reply = await chat_service.process_message(text="/stop", identity=identity)
                     if reply is not None:
                         _print_reply(reply)
@@ -295,7 +300,7 @@ async def main():
     finally:
         if progress_token is not None:
             chat_service.reset_progress_sink(progress_token)
-        await scheduler_service.stop()                      # 没启动过就是空操作；先停调度器再关服务
+        await scheduler_service.stop()  # 没启动过就是空操作；先停调度器再关服务
         await chat_service.shutdown_service()
         if turn is not None and not turn.done():
             turn.cancel()

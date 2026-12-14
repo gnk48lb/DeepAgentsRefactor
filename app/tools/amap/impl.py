@@ -52,17 +52,14 @@ async def _geocode(text: str, city: str | None, label: str) -> tuple[dict | None
         if len(keys) > 1:
             names = "、".join(_city_label(k) for k in keys[:4])
             return None, (
-                f"{label} '{text}' 有歧义：匹配到多个城市（{names}）。"
-                f"请在地址里写明城市，或填写对应的城市参数后重试。"
+                f"{label} '{text}' 有歧义：匹配到多个城市（{names}）。请在地址里写明城市，或填写对应的城市参数后重试。"
             )
     if not cands[0].get("location"):
         return None, f"Could not extract coordinates for {label} '{text}'"
     return cands[0], None
 
 
-async def _resolve_location(
-    val: str, city: str | None, label: str
-) -> tuple[str | None, str | None, bool]:
+async def _resolve_location(val: str, city: str | None, label: str) -> tuple[str | None, str | None, bool]:
     """坐标直接规整，文字地址自动地理编码。返回 (坐标, 错误信息, 是否做了地理编码)。"""
     coord = normalize_coordinates(val)
     if coord:
@@ -152,9 +149,7 @@ async def maps_weather(city: str) -> dict[str, Any]:
     return {"city": forecasts[0]["city"], "forecasts": forecasts[0]["casts"]}
 
 
-async def _bicycling_by_coordinates(
-    origin: str, destination: str
-) -> dict[str, Any]:
+async def _bicycling_by_coordinates(origin: str, destination: str) -> dict[str, Any]:
     data, err = await client.get(
         "/v4/direction/bicycling",
         {
@@ -194,9 +189,7 @@ async def _bicycling_by_coordinates(
     }
 
 
-async def _walking_by_coordinates(
-    origin: str, destination: str
-) -> dict[str, Any]:
+async def _walking_by_coordinates(origin: str, destination: str) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/direction/walking",
         {"origin": origin, "destination": destination},
@@ -233,9 +226,7 @@ async def _walking_by_coordinates(
     }
 
 
-async def _driving_by_coordinates(
-    origin: str, destination: str
-) -> dict[str, Any]:
+async def _driving_by_coordinates(origin: str, destination: str) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/direction/driving",
         {"origin": origin, "destination": destination},
@@ -272,9 +263,7 @@ async def _driving_by_coordinates(
     }
 
 
-async def _transit_by_coordinates(
-    origin: str, destination: str, city: str, cityd: str
-) -> dict[str, Any]:
+async def _transit_by_coordinates(origin: str, destination: str, city: str, cityd: str) -> dict[str, Any]:
     data, err = await client.get(
         "/v3/direction/transit/integrated",
         {
@@ -460,9 +449,7 @@ async def maps_route_transit(
     return await _route(_fn, origin, destination, o_city, d_city)
 
 
-async def maps_distance(
-    origins: str, destination: str, type: str = "1", city: str | None = None
-) -> dict[str, Any]:
+async def maps_distance(origins: str, destination: str, type: str = "1", city: str | None = None) -> dict[str, Any]:
     parts = [p.strip() for p in str(origins).split("|") if p.strip()]
     if not parts:
         return {"error": "origins 不能为空"}
@@ -533,9 +520,7 @@ async def maps_around_search(
     return {"pois": pois}
 
 
-async def maps_text_search(
-    keywords: str, city: str = "", citylimit: str = "false"
-) -> dict[str, Any]:
+async def maps_text_search(keywords: str, city: str = "", citylimit: str = "false") -> dict[str, Any]:
     data, err = await client.get(
         "/v3/place/text",
         {"keywords": keywords, "city": city, "citylimit": citylimit},

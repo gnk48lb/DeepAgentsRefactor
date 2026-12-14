@@ -23,7 +23,7 @@ import stat
 from dataclasses import dataclass, field
 
 MANIFEST_NAME = "manifest.json"
-_PATH_PATTERN = re.compile(r"[\w.\-/\\]+")                 # 整体只含字母数字下划线点减号斜杠反斜杠的字符串才算“路径”
+_PATH_PATTERN = re.compile(r"[\w.\-/\\]+")  # 整体只含字母数字下划线点减号斜杠反斜杠的字符串才算“路径”
 _STRING_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)  # JSON 文本里的一个字符串字面量（含两侧引号）
 _TEMP_SUFFIX = ".fixing"
 
@@ -46,16 +46,16 @@ def host_is_windows() -> bool:
 
 @dataclass
 class ManifestReport:
-    path: str                                              # 绝对路径
-    rel: str                                               # 相对 Lite 目录，统一用斜杠
-    collection: str                                        # manifest 所在目录名，也就是集合名
-    error: str = ""                                        # 读不了或不是合法 JSON 时的说明；此时其余字段都是空的
-    to_convert: list = field(default_factory=list)         # [(原字符串, 分区名或 None)]，每个 JSON 值一项
-    missing: list = field(default_factory=list)            # 转换后找不到文件的原字符串
-    unwritable: list = field(default_factory=list)         # 原文里没法原样转换的原字符串
-    others: list = field(default_factory=list)             # 其它含反斜杠的字符串（带盘符、带空格等；字典的键含反斜杠也算）
-    text: str = ""                                         # 扫描时读到的原文
-    new_text: str = ""                                     # 转换后的全文（没有问题且有要转换的才有）
+    path: str  # 绝对路径
+    rel: str  # 相对 Lite 目录，统一用斜杠
+    collection: str  # manifest 所在目录名，也就是集合名
+    error: str = ""  # 读不了或不是合法 JSON 时的说明；此时其余字段都是空的
+    to_convert: list = field(default_factory=list)  # [(原字符串, 分区名或 None)]，每个 JSON 值一项
+    missing: list = field(default_factory=list)  # 转换后找不到文件的原字符串
+    unwritable: list = field(default_factory=list)  # 原文里没法原样转换的原字符串
+    others: list = field(default_factory=list)  # 其它含反斜杠的字符串（带盘符、带空格等；字典的键含反斜杠也算）
+    text: str = ""  # 扫描时读到的原文
+    new_text: str = ""  # 转换后的全文（没有问题且有要转换的才有）
 
     @property
     def problem_count(self) -> int:
@@ -168,7 +168,7 @@ def _rewrite_text(text, targets):
 
 
 def _read_text(path):
-    with open(path, encoding="utf-8", newline="") as f:         # 逐字读入，不做换行转换
+    with open(path, encoding="utf-8", newline="") as f:  # 逐字读入，不做换行转换
         return f.read()
 
 
@@ -255,8 +255,10 @@ def unfixed_message(unfixed) -> str:
     for _rel, collection in unfixed:
         if collection not in names:
             names.append(collection)
-    return (f"Milvus Lite 目录里有 {len(names)} 个集合的 manifest.json 还带着 Windows 的反斜杠路径（{'、'.join(names)}）：{_WHY}。"
-            "先运行 uv run python scripts/fix_lite_paths.py 预演，确认无误后加 --backup-dir 与 --write，见 deploy/cloud/README.md 第 5 节（5b）。")
+    return (
+        f"Milvus Lite 目录里有 {len(names)} 个集合的 manifest.json 还带着 Windows 的反斜杠路径（{'、'.join(names)}）：{_WHY}。"
+        "先运行 uv run python scripts/fix_lite_paths.py 预演，确认无误后加 --backup-dir 与 --write，见 deploy/cloud/README.md 第 5 节（5b）。"
+    )
 
 
 def _replace_atomically(path, new_text):
@@ -327,7 +329,9 @@ def apply_fixes(lite_dir, backup_dir, reports=None):
         try:
             _replace_atomically(report.path, report.new_text)
         except OSError as e:
-            raise LiteManifestError(f"写入 {report.rel} 失败（{type(e).__name__}）；备份在 {backup_dir}", converted) from None
+            raise LiteManifestError(
+                f"写入 {report.rel} 失败（{type(e).__name__}）；备份在 {backup_dir}", converted
+            ) from None
         converted.append(report.rel)
 
     for report in todo:

@@ -48,9 +48,9 @@ PROMPT = (
     + "【工具】浏览/读取：ls、glob、grep、read_file；写入类（会暂停等待用户授权）：write_file、edit_file、create_directory、move_file；宿主机命令：run_host_command（只有少数只读状态查询免授权，其余都会暂停等待用户授权）。\n"
     + "【路径规范 - 强制】\n"
     + "  · 以下路径规则只针对文件工具；run_host_command 里的路径规则见下面专门一节。\n"
-    + "  · 所有路径一律写成 /workspace/xxx（也接受 workspace/xxx）。用户或主管写的 \"workspace/xxx\" 指的就是工作区里的 xxx，原样传给工具，不要去掉前缀。\n"
+    + '  · 所有路径一律写成 /workspace/xxx（也接受 workspace/xxx）。用户或主管写的 "workspace/xxx" 指的就是工作区里的 xxx，原样传给工具，不要去掉前缀。\n'
     + "  · 只能在工作区内操作：不要使用 ../、Windows 盘符路径（如 C:\\...）或其他系统绝对路径。路径含反斜杠时先改成正斜杠。\n"
-    + "  · ls / glob / grep 必须显式传 path，从 /workspace（或其子目录）开始；不要对 \"/\" 列目录或搜索。\n"
+    + '  · ls / glob / grep 必须显式传 path，从 /workspace（或其子目录）开始；不要对 "/" 列目录或搜索。\n'
     + "【宿主机命令（run_host_command）- 强制】\n"
     + "  · 它直接运行在用户的 Windows 宿主机上（cmd.exe），没有任何沙箱隔离，权限等同于运行本系统的用户；只有少数只读状态查询（如 git status）免授权，其余命令都会暂停等待用户授权。\n"
     + "  · 工作目录固定为工作区根目录。命令里引用工作区文件时写相对路径（如 src\\a.py），不要写虚拟前缀 /workspace/（那只是文件工具的虚拟路径，Windows 磁盘上并不存在）。\n"
@@ -63,7 +63,7 @@ PROMPT = (
     + "  · 一次只发一条 run_host_command，不要在同一轮里并行发多条会改文件或互相依赖的命令。\n"
     + "  · 运行环境里没有项目的任何密钥和 API Key，不要尝试读取或索要；除非主管任务明确要求，不要读取、修改工作区以外的路径。\n"
     + "【效率原则】\n"
-    + "  · 先用 ls 或 glob(pattern=\"**/*\", path=\"/workspace\") 了解目录全貌，再按需 read_file。\n"
+    + '  · 先用 ls 或 glob(pattern="**/*", path="/workspace") 了解目录全貌，再按需 read_file。\n'
     + "  · 大文件用 read_file 的 offset / limit 分页读取（每次不超过 200 行），不要一次读完整个大文件；找内容优先用 grep。\n"
     + "  · 纯文本与代码文件用 read_file（严禁对二进制或富文档调用 read_file）；遇到图片、音视频等媒体文件直接汇报无法读取。\n"
     + "【写入规范】\n"
@@ -90,6 +90,7 @@ FILE_AGENT_MARKITDOWN_PROMPT = PROMPT_MARKITDOWN
 # 内置文件工具白名单。故意不含 delete / execute（删除 = 归档；宿主机命令走自定义工具 run_host_command）。
 FS_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
 
+
 def _not_yet_answered(req) -> bool:
     """HITL 的 when 谓词：该调用若已经有 ToolMessage 应答，就不再弹授权。
 
@@ -98,10 +99,7 @@ def _not_yet_answered(req) -> bool:
     用户点“拒绝”时，同一个 tool_call_id 还会出现两条应答。
     """
     call_id = req.tool_call["id"]
-    return not any(
-        isinstance(m, ToolMessage) and m.tool_call_id == call_id
-        for m in req.state["messages"]
-    )
+    return not any(isinstance(m, ToolMessage) and m.tool_call_id == call_id for m in req.state["messages"])
 
 
 def _should_interrupt_command(req) -> bool:
@@ -146,7 +144,7 @@ def _resolve_in_workspace(root: Path, raw: str) -> Path:
     else:
         for prefix in ("/workspace/", "workspace/"):
             if low.startswith(prefix):
-                s = s[len(prefix):]
+                s = s[len(prefix) :]
                 break
     target = (root / s.lstrip("/")).resolve()
     if target != root and not target.is_relative_to(root):
@@ -209,14 +207,18 @@ def make_workspace_tools(workspace_dir: str) -> list:
             print(f"🚫 [run_host_command] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
             return "Error: run_host_command 仅管理员可用，已拒绝执行。"
         if timeout < 0 or timeout > config.HOST_SHELL_MAX_TIMEOUT_SECONDS:
-            return (f"Error: timeout 必须在 0~{config.HOST_SHELL_MAX_TIMEOUT_SECONDS} 秒之间"
-                    f"（0 表示默认 {config.HOST_SHELL_TIMEOUT_SECONDS} 秒），收到 {timeout}")
+            return (
+                f"Error: timeout 必须在 0~{config.HOST_SHELL_MAX_TIMEOUT_SECONDS} 秒之间"
+                f"（0 表示默认 {config.HOST_SHELL_TIMEOUT_SECONDS} 秒），收到 {timeout}"
+            )
         return host_shell.format_result(host_shell.run_command(command, cwd=root, timeout=timeout or None))
 
     return [move_file, create_directory, run_host_command]
 
 
-def build_file_agent_runnable(llm, system_prompt: str, workspace_dir: str, checkpointer=None, extra_tools=None, max_tool_calls=None):
+def build_file_agent_runnable(
+    llm, system_prompt: str, workspace_dir: str, checkpointer=None, extra_tools=None, max_tool_calls=None
+):
     """返回可直接放进 CompiledSubAgent(runnable=...) 的已编译图。
     checkpointer 保持 None：由主图的 checkpointer 统一接管（与旧子图一致）。
     max_tool_calls：单次委派内的工具调用预算，默认取 config.SUBAGENT_TOOL_LIMITS["FileAgent"]。"""

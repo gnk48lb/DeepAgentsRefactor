@@ -50,9 +50,13 @@ def count_valid_rows(path: str) -> int:
 
 def _parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="按 work.jsonl 重建 Neo4j 图谱（只写 Neo4j：MERGE 与 SET，可重复运行）。")
-    parser.add_argument("--file", default=config.MEDIA_SOURCE_FILE,
-                        help="作品源文件（JSONL），默认 config.MEDIA_SOURCE_FILE（data/graphrag/work.jsonl）")
+        description="按 work.jsonl 重建 Neo4j 图谱（只写 Neo4j：MERGE 与 SET，可重复运行）。"
+    )
+    parser.add_argument(
+        "--file",
+        default=config.MEDIA_SOURCE_FILE,
+        help="作品源文件（JSONL），默认 config.MEDIA_SOURCE_FILE（data/graphrag/work.jsonl）",
+    )
     parser.add_argument("--batch-size", type=int, default=500, help="每批写入的行数，默认 500")
     return parser.parse_args(argv)
 

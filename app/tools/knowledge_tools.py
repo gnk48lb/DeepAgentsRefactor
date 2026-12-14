@@ -34,7 +34,7 @@ def _data_file(rel: str) -> str:
     full = os.path.normpath(os.path.join(base, norm))
     try:
         inside = os.path.commonpath([base, full]) == base and full != base
-    except ValueError:                      # 不同盘符等：不可能在 DATA_DIR 里面
+    except ValueError:  # 不同盘符等：不可能在 DATA_DIR 里面
         inside = False
     if not inside:
         print(f"[Tool Warn] 知识库元数据里的路径越出了数据目录，已忽略: {rel!r}")
@@ -48,12 +48,12 @@ def _build_context(best_hits) -> tuple[list[str], list[str]]:
     seen_summary_paths = set()
 
     for _score, hit in best_hits:
-        entity = hit.get('entity', {}) if isinstance(hit, dict) else hit.entity
-        text = entity.get('text', '')
-        source_path = entity.get('source_path', '')
-        chunk_id = entity.get('chunk_id', '')
-        content_type = entity.get('content_type', 'text')
-        image_path = entity.get('image_path', '')
+        entity = hit.get("entity", {}) if isinstance(hit, dict) else hit.entity
+        text = entity.get("text", "")
+        source_path = entity.get("source_path", "")
+        chunk_id = entity.get("chunk_id", "")
+        content_type = entity.get("content_type", "text")
+        image_path = entity.get("image_path", "")
 
         # 如果是图像描述，提取完整小作文并记录图片路径
         if content_type == "image_description" and image_path:
@@ -125,7 +125,7 @@ def rag(query: str):
             elif strategy == "multi_query":
                 alt_qs = query_transform.generate_multi_query(query)
                 for i, alt_q in enumerate(alt_qs):
-                    print(f"    - Alt Query {i+1}: {alt_q}")
+                    print(f"    - Alt Query {i + 1}: {alt_q}")
                 queries_to_search.extend(alt_qs)
 
         # 2. 多路并发/顺序检索
@@ -133,7 +133,7 @@ def rag(query: str):
         for q in queries_to_search:
             hits = execute_hybrid_search(q, client, coll_name)
             for hit in hits:
-                hit_id = hit.get('id') if isinstance(hit, dict) else getattr(hit, 'id', None)
+                hit_id = hit.get("id") if isinstance(hit, dict) else getattr(hit, "id", None)
                 if hit_id not in all_hits:
                     all_hits[hit_id] = hit
 
@@ -145,7 +145,10 @@ def rag(query: str):
 
         # 3. 执行本地重排 (Reranking)
         # 注意：MilvusClient 返回的是 list[dict]
-        candidates = [hit.get('entity', {}).get('text', '') if isinstance(hit, dict) else hit.entity.get('text', '') for hit in unique_hits]
+        candidates = [
+            hit.get("entity", {}).get("text", "") if isinstance(hit, dict) else hit.entity.get("text", "")
+            for hit in unique_hits
+        ]
 
         # 取 Top-3 (可根据需要调整)
         top_k = 3
@@ -173,14 +176,13 @@ def rag(query: str):
                 if full_img_path and os.path.exists(full_img_path):
                     b64_img = compress_image_to_base64(full_img_path, max_size=(800, 800), quality=80)
                     if b64_img:
-                        multimodal_content.append({
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}
-                        })
+                        multimodal_content.append(
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}}
+                        )
 
             final_text = (
-                context +
-                "\n\n[系统提示：以上检索结果包含从图片中提取的文本描述（小作文）及原始图片。请遵循以下准则：\n"
+                context
+                + "\n\n[系统提示：以上检索结果包含从图片中提取的文本描述（小作文）及原始图片。请遵循以下准则：\n"
                 "1. 事实依据优先：如果文字描述中已包含问题的答案，请优先以文字内容为准进行回答。\n"
                 "2. 视觉补充：文字描述仅是图片的摘要提取，可能遗漏细微特征（如角落的图标、水印、微小物件等）。如果文字中缺失用户询问的细节，严禁仅凭文字反馈“没有提到”或“不存在”，请务必直接观察并分析原始图片中的内容来回答。]"
             )

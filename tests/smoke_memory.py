@@ -47,7 +47,7 @@ from app.memory.extractor import (  # noqa: E402
     RetractionStatement,
 )
 
-U = "owner"      # 原有场景都以 owner 身份操作；跨用户隔离的场景在文件末尾（10~11）
+U = "owner"  # 原有场景都以 owner 身份操作；跨用户隔离的场景在文件末尾（10~11）
 
 
 def _vec(text: str) -> list[float]:
@@ -117,6 +117,7 @@ def _clean_v2():
 # 测试用例实现
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_1_migration():
     """1. 迁移：旧集合平滑迁移、向量复用、旧集合保留、不合规旧行置 deleted、中断幂等、标记文件防复活。"""
     c = get_client()
@@ -166,7 +167,9 @@ def test_1_migration():
     assert os.path.exists(flag_path), "迁移完成后应写入标记文件"
 
     # 校验字段属性与向量复用
-    v2_records = c.query(v2_coll, filter="id >= 0", output_fields=["id", "text", "status", "source", "vector", "supersedes"])
+    v2_records = c.query(
+        v2_coll, filter="id >= 0", output_fields=["id", "text", "status", "source", "vector", "supersedes"]
+    )
     by_text = {r["text"]: r for r in v2_records}
     r1 = by_text["用户家住在台北市信义区市府路1号"]
     assert r1["status"] == "active"
@@ -264,16 +267,20 @@ def test_3_similar_facts_independent_add():
     # 2. 用户说“我对海鲜过敏，另外我不吃香菜”
     async def mock_invoke(prompt: str, schema: type):
         if schema is ExtractionResult:
-            return ExtractionResult(facts=[
-                FactStatement(text=fact_seafood, evidence="我对海鲜过敏"),
-                FactStatement(text=fact_coriander, evidence="我不吃香菜"),
-            ])
+            return ExtractionResult(
+                facts=[
+                    FactStatement(text=fact_seafood, evidence="我对海鲜过敏"),
+                    FactStatement(text=fact_coriander, evidence="我不吃香菜"),
+                ]
+            )
         elif schema is ReconcileResult:
             # 阶段2：对已有的海鲜过敏判断为已有等价（NONE），对香菜判断为新增事实（ADD）
-            return ReconcileResult(actions=[
-                ReconcileAction(statement="S1", op="NONE", target=None),
-                ReconcileAction(statement="S2", op="ADD", target=None),
-            ])
+            return ReconcileResult(
+                actions=[
+                    ReconcileAction(statement="S1", op="NONE", target=None),
+                    ReconcileAction(statement="S2", op="ADD", target=None),
+                ]
+            )
         return None
 
     extractor._invoke_structured = mock_invoke
@@ -298,15 +305,14 @@ def test_4_retraction_delete_and_restore():
 
     # 撤回请求
     user_input = "忘掉我的家庭住址"
+
     async def mock_invoke(prompt: str, schema: type):
         if schema is ExtractionResult:
-            return ExtractionResult(retractions=[
-                RetractionStatement(text="用户的家庭住址", evidence="忘掉我的家庭住址")
-            ])
+            return ExtractionResult(
+                retractions=[RetractionStatement(text="用户的家庭住址", evidence="忘掉我的家庭住址")]
+            )
         elif schema is ReconcileResult:
-            return ReconcileResult(actions=[
-                ReconcileAction(statement="S1", op="DELETE", target="M1")
-            ])
+            return ReconcileResult(actions=[ReconcileAction(statement="S1", op="DELETE", target="M1")])
         return None
 
     extractor._invoke_structured = mock_invoke
@@ -358,6 +364,7 @@ def test_5_guards():
     # 5.2 证据不是用户原话子串 -> 拦截不写
     async def mock_bad_evidence(prompt: str, schema: type):
         return ExtractionResult(facts=[FactStatement(text="用户家在北京", evidence="不存在的证据")])
+
     extractor._invoke_structured = mock_bad_evidence
     asyncio.run(extractor.extract_and_store_memory("今天天气真好", user_id=U))
     assert len(store.list_memories(include_inactive=True, user_id=U)) == 0
@@ -365,6 +372,7 @@ def test_5_guards():
     # 5.3 文本含非法字符 -> 拦截不写
     async def mock_bad_text(prompt: str, schema: type):
         return ExtractionResult(facts=[FactStatement(text="用户住在<北京>", evidence="北京")])
+
     extractor._invoke_structured = mock_bad_text
     asyncio.run(extractor.extract_and_store_memory("我住在北京", user_id=U))
     assert len(store.list_memories(include_inactive=True, user_id=U)) == 0
@@ -443,6 +451,7 @@ def test_7_fail_closed():
     # 7.1 返回 None
     async def mock_none(prompt: str, schema: type):
         return None
+
     extractor._invoke_structured = mock_none
     asyncio.run(extractor.extract_and_store_memory("我家在台北市信义区市府路1号", user_id=U))
     assert len(store.list_memories(include_inactive=True, user_id=U)) == 0
@@ -450,6 +459,7 @@ def test_7_fail_closed():
     # 7.2 抛异常
     async def mock_raise(prompt: str, schema: type):
         raise RuntimeError("Simulated LLM network crash")
+
     extractor._invoke_structured = mock_raise
     asyncio.run(extractor.extract_and_store_memory("我家在台北市信义区市府路1号", user_id=U))
     assert len(store.list_memories(include_inactive=True, user_id=U)) == 0
@@ -498,7 +508,9 @@ def test_9_regression_flags():
     try:
         config.REFRESH_COLLECTION = True
         store.init_memory_collection()
-        assert len(store.list_memories(include_inactive=False, user_id=U)) == 1, "REFRESH_COLLECTION=True 不得清空记忆库"
+        assert len(store.list_memories(include_inactive=False, user_id=U)) == 1, (
+            "REFRESH_COLLECTION=True 不得清空记忆库"
+        )
     finally:
         config.REFRESH_COLLECTION = orig_refresh
 
@@ -546,14 +558,16 @@ def test_10_per_user_isolation():
     store.init_memory_collection()
 
     owner_coll, a_coll, b_coll = store.collection_name(U), store.collection_name(A), store.collection_name(B)
-    assert owner_coll == f"{config.MEMORY_COLLECTION_NAME}_v{config.MEMORY_SCHEMA_VERSION}", "owner 沿用现有集合名，零迁移"
+    assert owner_coll == f"{config.MEMORY_COLLECTION_NAME}_v{config.MEMORY_SCHEMA_VERSION}", (
+        "owner 沿用现有集合名，零迁移"
+    )
     assert a_coll == f"{owner_coll}_u_{hashlib.sha256(A.encode('utf-8')).hexdigest()[:16]}", a_coll
     assert len({owner_coll, a_coll, b_coll}) == 3
     for bad in ("", "x", 'a"b', "owner\n", "a b c d e f g", None):
         _expect(ValueError, store.collection_name, bad)
         _expect(ValueError, store.search_memory, "q", user_id=bad)
         _expect(ValueError, store.add_memory, "t", evidence="t", user_id=bad)
-    _expect(TypeError, store.search_memory, "q")                      # user_id 必填，没有默认值
+    _expect(TypeError, store.search_memory, "q")  # user_id 必填，没有默认值
     _expect(TypeError, store.list_memories)
 
     # 读取 / 修改一个不存在的 member 集合：只返回空 / 失败，不创建
@@ -591,10 +605,12 @@ def test_10_per_user_isolation():
     assert store.supersede_memory(a_id, "用户B改写A的记忆", evidence="改写", user_id=B) is None
     assert store.retire_memory(a_id, evidence="x", user_id=B) is False
     assert store.restore_memory(a_id, user_id=B) is False
-    store.purge_memories([a_id], user_id=B)                           # 物理清除也只作用于 B 自己的集合
+    store.purge_memories([a_id], user_id=B)  # 物理清除也只作用于 B 自己的集合
     assert [(m["id"], m["status"]) for m in store.list_memories(include_inactive=True, user_id=A)] == [(a_id, "active")]
     assert [m["text"] for m in store.list_memories(include_inactive=True, user_id=B)] == [b_text]
-    assert store.supersede_memory(a_id, "用户A搬到了北京朝阳区", evidence="北京朝阳区", user_id=U) is None, "owner 也只在自己的集合里查 id"
+    assert store.supersede_memory(a_id, "用户A搬到了北京朝阳区", evidence="北京朝阳区", user_id=U) is None, (
+        "owner 也只在自己的集合里查 id"
+    )
 
     # 自己的 id 可以正常操作
     new_a = store.supersede_memory(a_id, "用户A搬到了北京朝阳区", evidence="北京朝阳区", user_id=A)
@@ -649,7 +665,11 @@ def test_11_extractor_and_injector_per_user():
     before = (_count(store.collection_name(A)), _count(store.collection_name(B)), _count(store.collection_name(U)))
     for bad in ("bad id", "", None, "owner\n"):
         asyncio.run(extractor.extract_and_store_memory(said, user_id=bad))
-    assert (_count(store.collection_name(A)), _count(store.collection_name(B)), _count(store.collection_name(U))) == before
+    assert (
+        _count(store.collection_name(A)),
+        _count(store.collection_name(B)),
+        _count(store.collection_name(U)),
+    ) == before
 
 
 def test_12_clear_on_startup_clears_all_collections():
@@ -717,6 +737,7 @@ def main():
     finally:
         try:
             from app.infra import milvus_client
+
             if milvus_client.client is not None:
                 milvus_client.client.close()
         except Exception:

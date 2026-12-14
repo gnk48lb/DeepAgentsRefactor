@@ -66,11 +66,15 @@ def docx_to_md(path):
     if not pandoc:
         raise ToolError("找不到 pandoc，镜像里应该已经装好；请告诉用户沙箱环境异常。")
     proc = subprocess.run(
-        [pandoc, "-f", "docx", "-t", "gfm", "--wrap=none", path], capture_output=True, timeout=PANDOC_TIMEOUT_SECONDS,
+        [pandoc, "-f", "docx", "-t", "gfm", "--wrap=none", path],
+        capture_output=True,
+        timeout=PANDOC_TIMEOUT_SECONDS,
     )
     if proc.returncode != 0:
-        raise ToolError("pandoc 读取失败（文件可能已损坏或带密码）：" + proc.stderr.decode("utf-8", "replace").strip()[-300:])
-    markdown = proc.stdout.decode("utf-8", "replace").replace("\r\n", "\n")   # Windows 上的 pandoc 会输出 CRLF
+        raise ToolError(
+            "pandoc 读取失败（文件可能已损坏或带密码）：" + proc.stderr.decode("utf-8", "replace").strip()[-300:]
+        )
+    markdown = proc.stdout.decode("utf-8", "replace").replace("\r\n", "\n")  # Windows 上的 pandoc 会输出 CRLF
     warnings = []
     images = len(_IMG_MD_RE.findall(markdown)) + len(_IMG_HTML_RE.findall(markdown))
     if images:
@@ -98,6 +102,7 @@ def _table_md(table):
 def _walk(shapes):
     """递归遍历形状：组合形状里的内容也要读。"""
     from pptx.enum.shapes import MSO_SHAPE_TYPE
+
     for shape in shapes:
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
             yield from _walk(shape.shapes)
@@ -109,8 +114,11 @@ def _is_boilerplate(shape):
     """页码、页脚、日期占位符不是内容。"""
     try:
         from pptx.enum.shapes import PP_PLACEHOLDER
+
         return shape.is_placeholder and shape.placeholder_format.type in (
-            PP_PLACEHOLDER.SLIDE_NUMBER, PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.DATE,
+            PP_PLACEHOLDER.SLIDE_NUMBER,
+            PP_PLACEHOLDER.FOOTER,
+            PP_PLACEHOLDER.DATE,
         )
     except Exception:
         return False
@@ -119,6 +127,7 @@ def _is_boilerplate(shape):
 def pptx_to_md(path):
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
+
     try:
         presentation = Presentation(path)
     except Exception as e:
@@ -126,7 +135,11 @@ def pptx_to_md(path):
     lines, pictures, charts = [], 0, 0
     for number, slide in enumerate(presentation.slides, 1):
         title_shape = slide.shapes.title
-        title = " ".join(title_shape.text_frame.text.split()) if title_shape is not None and title_shape.has_text_frame else ""
+        title = (
+            " ".join(title_shape.text_frame.text.split())
+            if title_shape is not None and title_shape.has_text_frame
+            else ""
+        )
         lines.append(f"## 第 {number} 页：{title}" if title else f"## 第 {number} 页")
         lines.append("")
         for shape in _walk(slide.shapes):
@@ -148,7 +161,11 @@ def pptx_to_md(path):
                         lines.append("  " * min(paragraph.level, 6) + "- " + text)
                 lines.append("")
         if slide.has_notes_slide:
-            notes = slide.notes_slide.notes_text_frame.text.strip() if slide.notes_slide.notes_text_frame is not None else ""
+            notes = (
+                slide.notes_slide.notes_text_frame.text.strip()
+                if slide.notes_slide.notes_text_frame is not None
+                else ""
+            )
             if notes:
                 lines += ["> 备注：" + notes.splitlines()[0]] + ["> " + ln for ln in notes.splitlines()[1:]]
                 lines.append("")
@@ -175,7 +192,10 @@ def run(argv=None):
         raise ToolError(f"找不到文件：{args.file}")
 
     markdown, warnings = docx_to_md(args.file) if ext == ".docx" else pptx_to_md(args.file)
-    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.splitext(os.path.basename(args.file))[0]).strip(" .") or "document"
+    stem = (
+        re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.splitext(os.path.basename(args.file))[0]).strip(" .")
+        or "document"
+    )
     dest = args.out or os.path.join(TMP_DIR, stem + ".md")
     os.makedirs(TMP_DIR, exist_ok=True)
     work = tempfile.mkdtemp(prefix="office2md_", dir=TMP_DIR)
@@ -188,10 +208,15 @@ def run(argv=None):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     lines = markdown.splitlines()
-    emit({
-        "ok": True, "outputs": [{"path": dest, "bytes": size}], "lines": len(lines),
-        "preview": "\n".join(lines[:40])[:3000], "warnings": warnings,
-    })
+    emit(
+        {
+            "ok": True,
+            "outputs": [{"path": dest, "bytes": size}],
+            "lines": len(lines),
+            "preview": "\n".join(lines[:40])[:3000],
+            "warnings": warnings,
+        }
+    )
     return 0
 
 

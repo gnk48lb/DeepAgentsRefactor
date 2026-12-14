@@ -26,20 +26,40 @@ ISOLATED = [
 ]
 
 IGNORED = [
-    "smoke_markitdown_e2e.py",   # e2e：真实拉起 MCP 子进程，有意不进一键运行
+    "smoke_markitdown_e2e.py",  # e2e：真实拉起 MCP 子进程，有意不进一键运行
 ]
 
 # 旧 runner 在 cdad35d 上每个文件的场景数（合计 505）。迁移时只能增不能减；
 # 确需减少（例如合并用例），必须在这里改数字并在旁边写明原因。
 EXPECTED_CASES = {
-    "smoke_amap_contract.py": 5, "smoke_amap_http.py": 13, "smoke_architecture.py": 8,
-    "smoke_budget.py": 21, "smoke_chat_service.py": 49, "smoke_cloud_assets.py": 8,
-    "smoke_cloud_data.py": 7, "smoke_cloud_mode.py": 11, "smoke_cloud_service.py": 6,
-    "smoke_delivery_tools.py": 23, "smoke_file_agent.py": 23, "smoke_file_delivery.py": 26,
-    "smoke_host_shell.py": 11, "smoke_knowledge.py": 6, "smoke_lite_paths.py": 5,
-    "smoke_memory.py": 12, "smoke_modal.py": 24, "smoke_models.py": 5, "smoke_multiuser.py": 25,
-    "smoke_orchestrator.py": 17, "smoke_qq_files.py": 25, "smoke_sandbox.py": 21,
-    "smoke_scheduled_agent.py": 7, "smoke_scheduler.py": 33, "smoke_session.py": 12,
-    "smoke_session_archive.py": 40, "smoke_skills.py": 1, "smoke_steering.py": 21,
-    "smoke_units.py": 19, "smoke_vision.py": 21,
+    "smoke_amap_contract.py": 5,
+    "smoke_amap_http.py": 13,
+    "smoke_architecture.py": 8,
+    "smoke_budget.py": 21,
+    "smoke_chat_service.py": 49,
+    "smoke_cloud_assets.py": 8,
+    "smoke_cloud_data.py": 7,
+    "smoke_cloud_mode.py": 11,
+    "smoke_cloud_service.py": 6,
+    "smoke_delivery_tools.py": 23,
+    "smoke_file_agent.py": 23,
+    "smoke_file_delivery.py": 26,
+    "smoke_host_shell.py": 11,
+    "smoke_knowledge.py": 6,
+    "smoke_lite_paths.py": 5,
+    "smoke_memory.py": 12,
+    "smoke_modal.py": 24,
+    "smoke_models.py": 5,
+    "smoke_multiuser.py": 25,
+    "smoke_orchestrator.py": 17,
+    "smoke_qq_files.py": 25,
+    "smoke_sandbox.py": 21,
+    "smoke_scheduled_agent.py": 7,
+    "smoke_scheduler.py": 33,
+    "smoke_session.py": 12,
+    "smoke_session_archive.py": 40,
+    "smoke_skills.py": 1,
+    "smoke_steering.py": 21,
+    "smoke_units.py": 19,
+    "smoke_vision.py": 21,
 }

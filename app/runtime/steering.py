@@ -42,12 +42,13 @@ _FOLLOWUP_NOTICE = (
 @dataclass
 class SteerSession:
     """一轮对话的插话状态。放在 ContextVar 里，所以每个用户（每个 wake）各有一份，互不串。"""
+
     session_id: str
-    store: Any                                   # 只用 get_pending_events(session_id)
-    consumed_seq: int = 0                        # 本轮已送入模型的最大 user_message seq
+    store: Any  # 只用 get_pending_events(session_id)
+    consumed_seq: int = 0  # 本轮已送入模型的最大 user_message seq
     # L5 注入：async (messages, event) -> messages，给并入的消息补上它前面上传的文件清单；不得抛异常
     enrich: Callable[[list, Any], Awaitable[list]] | None = None
-    injected_texts: list[str] = field(default_factory=list)      # 被并入消息的原话（不含带图的），供记忆提取
+    injected_texts: list[str] = field(default_factory=list)  # 被并入消息的原话（不含带图的），供记忆提取
 
 
 _current: contextvars.ContextVar[SteerSession | None] = contextvars.ContextVar("steer_session", default=None)
@@ -68,7 +69,7 @@ def begin(
 def end(token: contextvars.Token) -> None:
     try:
         _current.reset(token)
-    except (ValueError, RuntimeError):           # 不在创建 token 的上下文里：退而求其次，只把当前上下文清空
+    except (ValueError, RuntimeError):  # 不在创建 token 的上下文里：退而求其次，只把当前上下文清空
         _current.set(None)
 
 
@@ -92,7 +93,8 @@ async def pull_pending(steer: SteerSession | None = None) -> list[HumanMessage]:
     if steer is None:
         return []
     events = [
-        e for e in steer.store.get_pending_events(steer.session_id)
+        e
+        for e in steer.store.get_pending_events(steer.session_id)
         if e.type == "user_message" and e.seq > steer.consumed_seq
     ]
     if not events:
@@ -108,7 +110,7 @@ async def pull_pending(steer: SteerSession | None = None) -> list[HumanMessage]:
             if refs:
                 body = image_stash.placeholder_text(len(refs), body)
                 extra = {"additional_kwargs": {"image_refs": list(refs)}}
-            else:                                # 暂存里已经没有这些图（已过期 / 被清掉）：别让模型对着空消息瞎答
+            else:  # 暂存里已经没有这些图（已过期 / 被清掉）：别让模型对着空消息瞎答
                 body = f"{body}\n{image_stash.GONE_NOTE}" if body else image_stash.GONE_NOTE
         msg = HumanMessage(content=_wrap(body), name="user", **extra)
         if steer.enrich is not None:
@@ -116,7 +118,7 @@ async def pull_pending(steer: SteerSession | None = None) -> list[HumanMessage]:
                 enriched = await steer.enrich([msg], ev)
                 if enriched and isinstance(enriched[-1], HumanMessage):
                     msg = enriched[-1]
-            except Exception as e:               # CancelledError 是 BaseException，不会被吞：/stop 照常生效
+            except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
                 print(f"⚠️ [steering] 补全并入消息失败，用原消息（非致命）: {type(e).__name__}")
         messages.append(msg)
 

@@ -13,6 +13,7 @@ tests/smoke_delivery_tools.py
   G 所有脚本：--help 离线可用、顶层只 import 标准库、成功时 stdout 只有一行 JSON
   H skills_member/ 里 file-delivery 与 pdf-toolbox 两个技能写的脚本调用与脚本实际参数、默认值、分档一致（PR 3）
 """
+
 import contextlib
 import importlib.util
 import io
@@ -89,10 +90,13 @@ def sandbox_dirs(mod):
 def call(mod, argv):
     """调用脚本的 main(argv)：返回 (退出码, 解析后的 JSON, stdout 行数)。stdout 要么空要么恰好一行 JSON。"""
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):    # argparse 的用法提示走 stderr，不污染测试输出
+    with (
+        contextlib.redirect_stdout(buf),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):  # argparse 的用法提示走 stderr，不污染测试输出
         try:
             code = mod.main([str(a) for a in argv])
-        except SystemExit as e:           # argparse 的参数错误
+        except SystemExit as e:  # argparse 的参数错误
             code = e.code
     lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
     assert len(lines) <= 1, f"stdout 只能有一行 JSON：{buf.getvalue()[:300]!r}"
@@ -117,10 +121,20 @@ def need_pandoc():
 # ══════════════════════════════════════════════════════════════════════════════
 
 _DELIVERY_ENV = (
-    "CLOUD_FILE_DELIVERY_ENABLED", "DELIVERY_MAX_FILE_MB", "DELIVERY_MAX_FILES_PER_TURN", "DELIVERY_MAX_TOTAL_MB",
-    "QQ_PASSIVE_REPLY_LIMIT", "DELIVERY_EXTRA_EXTS", "DELIVERY_DENY_EXTS",
-    "MODAL_IMAGE_NAME", "MODAL_CPU_LIMIT", "MODAL_CPU_REQUEST", "MODAL_MEMORY_MB_LIMIT", "MODAL_MEMORY_MB_REQUEST",
-    "MODAL_IDLE_TIMEOUT_SECONDS", "DEPLOY_MODE",
+    "CLOUD_FILE_DELIVERY_ENABLED",
+    "DELIVERY_MAX_FILE_MB",
+    "DELIVERY_MAX_FILES_PER_TURN",
+    "DELIVERY_MAX_TOTAL_MB",
+    "QQ_PASSIVE_REPLY_LIMIT",
+    "DELIVERY_EXTRA_EXTS",
+    "DELIVERY_DENY_EXTS",
+    "MODAL_IMAGE_NAME",
+    "MODAL_CPU_LIMIT",
+    "MODAL_CPU_REQUEST",
+    "MODAL_MEMORY_MB_LIMIT",
+    "MODAL_MEMORY_MB_REQUEST",
+    "MODAL_IDLE_TIMEOUT_SECONDS",
+    "DEPLOY_MODE",
 )
 _PROBE = """
 import json
@@ -145,7 +159,9 @@ def _probe(env_extra=None, mode="desktop"):
         env[name] = ""
     env["DEPLOY_MODE"] = mode
     env.update(env_extra or {})
-    res = subprocess.run([sys.executable, "-c", _PROBE], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, "-c", _PROBE], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8"
+    )
     assert res.returncode == 0, res.stderr
     return json.loads(res.stdout.strip().splitlines()[-1])
 
@@ -154,24 +170,75 @@ def test_a1_config_defaults():
     """A1 全部留空时是文档规定的默认值（含 Modal 升级后的新默认值与 CodeAgent 预算）。"""
     c = _probe()
     assert c == {
-        "CLOUD_FILE_DELIVERY_ENABLED": True, "DELIVERY_MAX_FILE_MB": 5, "DELIVERY_MAX_FILES_PER_TURN": 3,
-        "DELIVERY_MAX_TOTAL_MB": 15, "QQ_PASSIVE_REPLY_LIMIT": 4,
-        "MODAL_IMAGE_NAME": "gnk48-python-ds:v2", "MODAL_CPU_LIMIT": 4.0, "MODAL_CPU_REQUEST": 0.25,
-        "MODAL_MEMORY_MB_LIMIT": 4096, "MODAL_MEMORY_MB_REQUEST": 512, "MODAL_IDLE_TIMEOUT_SECONDS": 900,
-        "EXTRA": [], "DENY": [], "ACTIVE": False, "CODE_BUDGET": 20,
+        "CLOUD_FILE_DELIVERY_ENABLED": True,
+        "DELIVERY_MAX_FILE_MB": 5,
+        "DELIVERY_MAX_FILES_PER_TURN": 3,
+        "DELIVERY_MAX_TOTAL_MB": 15,
+        "QQ_PASSIVE_REPLY_LIMIT": 4,
+        "MODAL_IMAGE_NAME": "gnk48-python-ds:v2",
+        "MODAL_CPU_LIMIT": 4.0,
+        "MODAL_CPU_REQUEST": 0.25,
+        "MODAL_MEMORY_MB_LIMIT": 4096,
+        "MODAL_MEMORY_MB_REQUEST": 512,
+        "MODAL_IDLE_TIMEOUT_SECONDS": 900,
+        "EXTRA": [],
+        "DENY": [],
+        "ACTIVE": False,
+        "CODE_BUDGET": 20,
     }, c
 
 
 def test_a2_config_clamping_and_ext_sets():
     """A2 越界夹紧、非法值回落默认；扩展名列表补点、转小写、忽略非法项。"""
-    c = _probe({"DELIVERY_MAX_FILE_MB": "99", "DELIVERY_MAX_FILES_PER_TURN": "50", "DELIVERY_MAX_TOTAL_MB": "999", "QQ_PASSIVE_REPLY_LIMIT": "99"})
-    assert (c["DELIVERY_MAX_FILE_MB"], c["DELIVERY_MAX_FILES_PER_TURN"], c["DELIVERY_MAX_TOTAL_MB"], c["QQ_PASSIVE_REPLY_LIMIT"]) == (10, 4, 30, 5), c
-    c = _probe({"DELIVERY_MAX_FILE_MB": "0", "DELIVERY_MAX_FILES_PER_TURN": "-3", "DELIVERY_MAX_TOTAL_MB": "1", "QQ_PASSIVE_REPLY_LIMIT": "0"})
-    assert (c["DELIVERY_MAX_FILE_MB"], c["DELIVERY_MAX_FILES_PER_TURN"], c["DELIVERY_MAX_TOTAL_MB"], c["QQ_PASSIVE_REPLY_LIMIT"]) == (1, 1, 2, 2), c
-    c = _probe({"DELIVERY_MAX_FILE_MB": "abc", "DELIVERY_MAX_FILES_PER_TURN": "x", "DELIVERY_MAX_TOTAL_MB": "", "QQ_PASSIVE_REPLY_LIMIT": "1.5"})
-    assert (c["DELIVERY_MAX_FILE_MB"], c["DELIVERY_MAX_FILES_PER_TURN"], c["DELIVERY_MAX_TOTAL_MB"], c["QQ_PASSIVE_REPLY_LIMIT"]) == (5, 3, 15, 4), c
+    c = _probe(
+        {
+            "DELIVERY_MAX_FILE_MB": "99",
+            "DELIVERY_MAX_FILES_PER_TURN": "50",
+            "DELIVERY_MAX_TOTAL_MB": "999",
+            "QQ_PASSIVE_REPLY_LIMIT": "99",
+        }
+    )
+    assert (
+        c["DELIVERY_MAX_FILE_MB"],
+        c["DELIVERY_MAX_FILES_PER_TURN"],
+        c["DELIVERY_MAX_TOTAL_MB"],
+        c["QQ_PASSIVE_REPLY_LIMIT"],
+    ) == (10, 4, 30, 5), c
+    c = _probe(
+        {
+            "DELIVERY_MAX_FILE_MB": "0",
+            "DELIVERY_MAX_FILES_PER_TURN": "-3",
+            "DELIVERY_MAX_TOTAL_MB": "1",
+            "QQ_PASSIVE_REPLY_LIMIT": "0",
+        }
+    )
+    assert (
+        c["DELIVERY_MAX_FILE_MB"],
+        c["DELIVERY_MAX_FILES_PER_TURN"],
+        c["DELIVERY_MAX_TOTAL_MB"],
+        c["QQ_PASSIVE_REPLY_LIMIT"],
+    ) == (1, 1, 2, 2), c
+    c = _probe(
+        {
+            "DELIVERY_MAX_FILE_MB": "abc",
+            "DELIVERY_MAX_FILES_PER_TURN": "x",
+            "DELIVERY_MAX_TOTAL_MB": "",
+            "QQ_PASSIVE_REPLY_LIMIT": "1.5",
+        }
+    )
+    assert (
+        c["DELIVERY_MAX_FILE_MB"],
+        c["DELIVERY_MAX_FILES_PER_TURN"],
+        c["DELIVERY_MAX_TOTAL_MB"],
+        c["QQ_PASSIVE_REPLY_LIMIT"],
+    ) == (5, 3, 15, 4), c
 
-    c = _probe({"DELIVERY_EXTRA_EXTS": " .RTF, epub ,a/b, .tar.gz,,x y, .toolongextensionname1, +x ,.c++", "DELIVERY_DENY_EXTS": "SH,.bat"})
+    c = _probe(
+        {
+            "DELIVERY_EXTRA_EXTS": " .RTF, epub ,a/b, .tar.gz,,x y, .toolongextensionname1, +x ,.c++",
+            "DELIVERY_DENY_EXTS": "SH,.bat",
+        }
+    )
     assert c["EXTRA"] == [".c++", ".epub", ".rtf"], c["EXTRA"]
     assert c["DENY"] == [".bat", ".sh"], c["DENY"]
 
@@ -199,17 +266,33 @@ def test_a3_file_delivery_active_follows_mode_at_call_time():
 # B 镜像操作链与资产清单
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_b1_image_chain():
     """B1 build_image 的操作序列：新增 apt / pip 包、每个资产逐个 add_local_file(copy=True)、reference.docx 生成命令；没有 LibreOffice / markitdown。"""
     fake = FakeModal()
     image = modal_image.build_image(fake)
     names = image.op_names()
     n_assets = len(modal_image.DELIVERY_ASSETS)
-    assert names == ["debian_slim", "apt_install", "pip_install", *["add_local_file"] * (1 + n_assets), "env", "run_commands", "workdir"], names
+    assert names == [
+        "debian_slim",
+        "apt_install",
+        "pip_install",
+        *["add_local_file"] * (1 + n_assets),
+        "env",
+        "run_commands",
+        "workdir",
+    ], names
 
     ops = list(image.ops)
     apt = ops[1][1]
-    for pkg in ("pandoc", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fontconfig", "shared-mime-info"):
+    for pkg in (
+        "pandoc",
+        "libpango-1.0-0",
+        "libpangoft2-1.0-0",
+        "libharfbuzz-subset0",
+        "fontconfig",
+        "shared-mime-info",
+    ):
         assert pkg in apt, pkg
     assert apt[:16] == modal_image.APT_PACKAGES[:16] and "fonts-noto-cjk" in apt, "原有 apt 包保持不变"
     pip = ops[2][1]
@@ -232,7 +315,7 @@ def test_b1_image_chain():
 
     commands = next(args for op, args, _ in ops if op == "run_commands")
     assert commands[0].startswith("mkdir -p /work/outputs /opt/mplrc /opt/mplcache"), "原有命令在前、顺序不变"
-    tail = list(commands)[commands.index(next(c for c in commands if c == "rm -f /tmp/selftest.png")) + 1:]
+    tail = list(commands)[commands.index(next(c for c in commands if c == "rm -f /tmp/selftest.png")) + 1 :]
     assert tail == [
         "mkdir -p /opt/delivery /work/tmp",
         "python /opt/delivery/make_reference_docx.py /opt/delivery/reference.docx",
@@ -252,15 +335,20 @@ def test_b2_assets_match_directory():
         assert (TOOLS / name).stat().st_size > 200, name
     pinned = (ROOT / "deploy" / "sandbox" / "requirements.txt").read_text(encoding="utf-8")
     assert "pymupdf" not in pinned.lower() and "weasyprint" not in pinned.lower(), "新库只进 modal_image.PIP_EXTRA"
-    assert modal_image.delivery_asset_path("mdconv.py") == str(TOOLS / "mdconv.py").replace("/", os.sep) or \
-        Path(modal_image.delivery_asset_path("mdconv.py")) == TOOLS / "mdconv.py"
+    assert (
+        modal_image.delivery_asset_path("mdconv.py") == str(TOOLS / "mdconv.py").replace("/", os.sep)
+        or Path(modal_image.delivery_asset_path("mdconv.py")) == TOOLS / "mdconv.py"
+    )
 
 
 def test_b3_acceptance_check_sources():
     """B3 scripts/build_modal_image.py 里五项功能自检的源码：能编译、占位符都换掉了、不往 /work/outputs 写、用的是 /opt/delivery 里的脚本、
     成功时打印哨兵行；--out-dir / -o / -d 把产物指到自己的临时目录。（真实运行由你手动跑 build_modal_image.py 验收。）"""
     import ast
-    spec = importlib.util.spec_from_file_location("_script_build_modal_image", ROOT / "scripts" / "build_modal_image.py")
+
+    spec = importlib.util.spec_from_file_location(
+        "_script_build_modal_image", ROOT / "scripts" / "build_modal_image.py"
+    )
     build = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(build)
     names = [name for name, _, _ in build._DELIVERY_CHECKS]
@@ -273,10 +361,18 @@ def test_b3_acceptance_check_sources():
         for line in code.splitlines():
             if line.strip().startswith(("code, res = tool(", "code, res = tool (")):
                 call_text = line
-                assert any(flag in call_text for flag in ('"--out-dir"', '"-o"', '"-d"', '"info"', "/old.doc")), f"{name}: 这条调用没有把产物指到临时目录：{call_text}"   # info 与旧版 .doc 本来就不产出文件
+                assert any(flag in call_text for flag in ('"--out-dir"', '"-o"', '"-d"', '"info"', "/old.doc")), (
+                    f"{name}: 这条调用没有把产物指到临时目录：{call_text}"
+                )  # info 与旧版 .doc 本来就不产出文件
     relocated = build.delivery_check_code("pdftool", "/x/delivery", "/y/work")
-    assert 'D, W = "/x/delivery", "/y/work"' in relocated and "/opt/delivery" not in relocated, "路径占位符可替换，离线能换目录真跑"
-    assert build._version_tuple("pandoc 2.17.1.1") == (2, 17, 1, 1) and build._version_tuple("pandoc 3.1.11.1") >= (2, 14) and build._version_tuple("") == (0,)
+    assert 'D, W = "/x/delivery", "/y/work"' in relocated and "/opt/delivery" not in relocated, (
+        "路径占位符可替换，离线能换目录真跑"
+    )
+    assert (
+        build._version_tuple("pandoc 2.17.1.1") == (2, 17, 1, 1)
+        and build._version_tuple("pandoc 3.1.11.1") >= (2, 14)
+        and build._version_tuple("") == (0,)
+    )
     assert build._version_tuple("pandoc 2.9.2.1") < (2, 14)
     assert "pymupdf, pymupdf4llm, weasyprint" in build._IMPORT_CHECK
 
@@ -285,10 +381,11 @@ def test_b3_acceptance_check_sources():
 # C safe_unzip.py
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _make_zip(path, entries, compression=zipfile.ZIP_DEFLATED):
     """entries: [(名字或 ZipInfo, 内容)]。"""
     with warnings.catch_warnings(), zipfile.ZipFile(path, "w", compression) as zf:
-        warnings.simplefilter("ignore")                              # 故意写重名条目：zipfile 会发 UserWarning
+        warnings.simplefilter("ignore")  # 故意写重名条目：zipfile 会发 UserWarning
         for name, data in entries:
             zf.writestr(name, data)
     return path
@@ -331,10 +428,19 @@ def test_c1_basic_extract_and_filters():
     """C1 正常解压：目录结构保留、JSON 一行；系统垃圾被过滤；输出路径默认在 /work/tmp/<名字>，重复解压自动加后缀。"""
     su = load_tool("safe_unzip")
     with sandbox_dirs(su) as (tmp, out, root):
-        archive = _make_zip(root / "资料.zip", [
-            ("a.txt", "hello"), ("sub/b.csv", "x,y\n1,2\n"), ("sub/deep/c.json", "{}"), ("empty_dir/", ""),
-            ("__MACOSX/._a.txt", "junk"), ("sub/.DS_Store", "junk"), ("Thumbs.db", "junk"), ("~$tmp.docx", "junk"),
-        ])
+        archive = _make_zip(
+            root / "资料.zip",
+            [
+                ("a.txt", "hello"),
+                ("sub/b.csv", "x,y\n1,2\n"),
+                ("sub/deep/c.json", "{}"),
+                ("empty_dir/", ""),
+                ("__MACOSX/._a.txt", "junk"),
+                ("sub/.DS_Store", "junk"),
+                ("Thumbs.db", "junk"),
+                ("~$tmp.docx", "junk"),
+            ],
+        )
         code, res, _ = call(su, [archive])
         assert code == 0 and res["ok"] is True, res
         dest = tmp / "资料"
@@ -344,9 +450,9 @@ def test_c1_basic_extract_and_filters():
         assert {Path(o["path"]).name: o["bytes"] for o in res["outputs"]} == {"a.txt": 5, "b.csv": 8, "c.json": 2}
         assert _tree(out) == [], "解出来的是中间产物，不能进交付箱"
 
-        code, res2, _ = call(su, [archive])                         # 目录已有内容：自动换一个新目录，不混进旧文件
+        code, res2, _ = call(su, [archive])  # 目录已有内容：自动换一个新目录，不混进旧文件
         assert code == 0 and Path(res2["dir"]) == tmp / "资料_2", res2
-        code, res3, _ = call(su, [archive, "-d", root / "mine"])    # 指定目录
+        code, res3, _ = call(su, [archive, "-d", root / "mine"])  # 指定目录
         assert code == 0 and (root / "mine" / "a.txt").read_text() == "hello"
 
 
@@ -360,21 +466,38 @@ def test_c2_path_traversal_symlinks_and_specials():
     assert su.unsafe_reason("a..b/c.txt") is None, "文件名里含两个点不是穿越"
 
     link = zipfile.ZipInfo("link_to_etc")
-    link.external_attr = (0o120777 << 16)
+    link.external_attr = 0o120777 << 16
     fifo = zipfile.ZipInfo("pipe")
-    fifo.external_attr = (0o010644 << 16)
+    fifo.external_attr = 0o010644 << 16
     regular = zipfile.ZipInfo("perm.txt")
-    regular.external_attr = (0o100644 << 16)
+    regular.external_attr = 0o100644 << 16
     with sandbox_dirs(su) as (tmp, out, root):
-        archive = _make_zip(root / "evil.zip", [
-            ("good.txt", "ok"), ("../evil.txt", "x"), ("/abs.txt", "x"), ("C:/win.txt", "x"), ("a/../../up.txt", "x"),
-            (link, "/etc/passwd"), (fifo, ""), (regular, "fine"), ("dup.txt", "first"), ("dup.txt", "second"),
-        ])
+        archive = _make_zip(
+            root / "evil.zip",
+            [
+                ("good.txt", "ok"),
+                ("../evil.txt", "x"),
+                ("/abs.txt", "x"),
+                ("C:/win.txt", "x"),
+                ("a/../../up.txt", "x"),
+                (link, "/etc/passwd"),
+                (fifo, ""),
+                (regular, "fine"),
+                ("dup.txt", "first"),
+                ("dup.txt", "second"),
+            ],
+        )
         code, res, _ = call(su, [archive])
         assert code == 0, res
         reasons = {s["name"]: s["reason"] for s in res["skipped"]}
-        assert reasons["../evil.txt"] == "路径含 .." and reasons["/abs.txt"] == "绝对路径" and reasons["C:/win.txt"] == "路径含盘符", reasons
-        assert reasons["link_to_etc"] == "符号链接" and reasons["pipe"] == "特殊文件" and "重名" in reasons["dup.txt"], reasons
+        assert (
+            reasons["../evil.txt"] == "路径含 .."
+            and reasons["/abs.txt"] == "绝对路径"
+            and reasons["C:/win.txt"] == "路径含盘符"
+        ), reasons
+        assert (
+            reasons["link_to_etc"] == "符号链接" and reasons["pipe"] == "特殊文件" and "重名" in reasons["dup.txt"]
+        ), reasons
         dest = Path(res["dir"])
         assert _tree(dest) == ["dup.txt", "good.txt", "perm.txt"], _tree(dest)
         assert (dest / "dup.txt").read_text() == "first"
@@ -393,7 +516,9 @@ def test_c3_limits_and_zip_bomb():
         assert code == 0 and res["file_count"] == 30
         listed = _make_zip(root / "sixty.zip", [(f"g{i:02d}.txt", "x") for i in range(60)])
         code, res, _ = call(su, [listed, "--max-files", "100", "-d", root / "sixty"])
-        assert len(res["outputs"]) == 50 and res["file_count"] == 60 and "只列出前 50 项" in res["outputs_note"], res.keys()
+        assert len(res["outputs"]) == 50 and res["file_count"] == 60 and "只列出前 50 项" in res["outputs_note"], (
+            res.keys()
+        )
 
         # 总量：随机数据不可压，2 MiB 超过 --max-mb 1；中止后自己建的目录要被清掉
         rnd = random.Random(7)
@@ -403,7 +528,7 @@ def test_c3_limits_and_zip_bomb():
         assert code == 1 and "解压总量超过上限" in res["error"] and not (root / "too_big").exists(), res
         code, res, _ = call(su, [big, "--max-mb", "3", "-d", root / "fits"])
         assert code == 0 and res["total_bytes"] == len(blob)
-        with patched(su, MAX_SINGLE_BYTES=1024 * 1024):                 # 单文件上限（生产是 100 MiB，这里缩小来测）
+        with patched(su, MAX_SINGLE_BYTES=1024 * 1024):  # 单文件上限（生产是 100 MiB，这里缩小来测）
             code, res, _ = call(su, [big, "-d", root / "single"])
             assert code == 1 and "单文件上限" in res["error"], res
 
@@ -436,8 +561,12 @@ def test_c4_name_repair_encrypted_nested_and_errors():
     gbk_raw = "报告_第一季度.txt".encode("gbk")
     utf8_raw = "销售数据/明细.csv".encode()
     assert su.fix_name(Info(gbk_raw.decode("cp437"))) == ("报告_第一季度.txt", True)
-    assert su.fix_name(Info(utf8_raw.decode("cp437"))) == ("销售数据/明细.csv", True), "UTF-8 字节也能被 GBK 严格解码成别的字，必须先试 UTF-8"
-    assert su.fix_name(Info(gbk_raw.decode("cp437"), 0x800)) == (gbk_raw.decode("cp437"), False), "有 UTF-8 标志位的名字不动"
+    assert su.fix_name(Info(utf8_raw.decode("cp437"))) == ("销售数据/明细.csv", True), (
+        "UTF-8 字节也能被 GBK 严格解码成别的字，必须先试 UTF-8"
+    )
+    assert su.fix_name(Info(gbk_raw.decode("cp437"), 0x800)) == (gbk_raw.decode("cp437"), False), (
+        "有 UTF-8 标志位的名字不动"
+    )
     assert su.fix_name(Info("café.txt")) == ("café.txt", False), "正常的 cp437 名字不动"
     assert su.fix_name(Info("plain.txt")) == ("plain.txt", False)
 
@@ -450,7 +579,7 @@ def test_c4_name_repair_encrypted_nested_and_errors():
         code, res, _ = call(su, [archive])
         assert code == 0 and res["fixed_names"] == 2, res
         assert _tree(res["dir"]) == ["keep.txt", "文档一.txt", "目录/说明.md"], _tree(res["dir"])
-        flagged = root / "flagged.zip"                                  # 标准的 UTF-8 标志位：Python 自己写的
+        flagged = root / "flagged.zip"  # 标准的 UTF-8 标志位：Python 自己写的
         _make_zip(flagged, [("中文名.txt", "x")])
         code, res, _ = call(su, [flagged])
         assert code == 0 and res["fixed_names"] == 0 and _tree(res["dir"]) == ["中文名.txt"], res
@@ -470,22 +599,27 @@ def test_c4_name_repair_encrypted_nested_and_errors():
         assert code == 1 and "不是有效的 zip" in res["error"]
         code, res, _ = call(su, [root / "missing.zip"])
         assert code == 1 and "找不到文件" in res["error"]
-        code, res, n = call(su, [])                                     # argparse 参数错误：退出码 2，stdout 没有内容
+        code, res, n = call(su, [])  # argparse 参数错误：退出码 2，stdout 没有内容
         assert code == 2 and res is None and n == 0
 
-        corrupt = _make_zip(root / "corrupt.zip", [("ok.txt", "fine data " * 50), ("bad.txt", "bad data " * 50)], zipfile.ZIP_STORED)
+        corrupt = _make_zip(
+            root / "corrupt.zip", [("ok.txt", "fine data " * 50), ("bad.txt", "bad data " * 50)], zipfile.ZIP_STORED
+        )
         data = bytearray(corrupt.read_bytes())
         at = data.find(b"bad data ")
-        data[at] ^= 0xFF                                                # 改一个字节：CRC 校验失败
+        data[at] ^= 0xFF  # 改一个字节：CRC 校验失败
         corrupt.write_bytes(bytes(data))
         code, res, _ = call(su, [corrupt, "-d", root / "corrupt_out"])
-        assert code == 0 and [s["name"] for s in res["skipped"]] == ["bad.txt"] and "损坏" in res["skipped"][0]["reason"], res
+        assert (
+            code == 0 and [s["name"] for s in res["skipped"]] == ["bad.txt"] and "损坏" in res["skipped"][0]["reason"]
+        ), res
         assert _tree(root / "corrupt_out") == ["ok.txt"], "坏条目的半截文件要删掉"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # D pdftool.py
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_d1_page_range_parser():
     """D1 页范围语法：1-3,5,8-、-4、N、全角符号；保序去重；越界给出合法范围。"""
@@ -497,8 +631,18 @@ def test_d1_page_range_parser():
     assert p("1-3,2-4", 5) == [0, 1, 2, 3], "去重"
     assert p(" 1 - 3 ， 5、7 ", 9) == [0, 1, 2, 4, 6] and p("2~3", 5) == [1, 2] and p("1到3", 5) == [0, 1, 2]
     assert p("1,,2,", 3) == [0, 1], "多余的逗号忽略"
-    for bad, needle in (("0", "超出范围"), ("11", "超出范围"), ("1-99", "超出范围"), ("5-3", "颠倒"), ("a", "看不懂"),
-                        ("1-2-3", "看不懂"), ("-", "看不懂"), ("", "是空的"), (None, "是空的"), (",", "是空的")):
+    for bad, needle in (
+        ("0", "超出范围"),
+        ("11", "超出范围"),
+        ("1-99", "超出范围"),
+        ("5-3", "颠倒"),
+        ("a", "看不懂"),
+        ("1-2-3", "看不懂"),
+        ("-", "看不懂"),
+        ("", "是空的"),
+        (None, "是空的"),
+        (",", "是空的"),
+    ):
         try:
             p(bad, 10)
         except pt.ToolError as e:
@@ -512,6 +656,7 @@ def test_d1_page_range_parser():
 
 def _make_pdf(path, pages=3, text=True, rotation=0, noisy=False, scanned=False, encrypt=False):
     import pymupdf as fitz
+
     doc = fitz.open()
     for i in range(pages):
         page = doc.new_page(width=595, height=842)
@@ -519,6 +664,7 @@ def _make_pdf(path, pages=3, text=True, rotation=0, noisy=False, scanned=False, 
             page.insert_text((72, 100), f"Page {i + 1} hello world, this page has a real text layer.", fontsize=14)
         if noisy or scanned:
             from PIL import Image
+
             size = 900 if noisy else 300
             buf = io.BytesIO()
             Image.frombytes("RGB", (size, size), os.urandom(size * size * 3)).save(buf, "PNG")
@@ -535,8 +681,14 @@ def _make_pdf(path, pages=3, text=True, rotation=0, noisy=False, scanned=False, 
 
 def _pdf_info(path):
     import pymupdf as fitz
+
     with fitz.open(str(path)) as doc:
-        return doc.page_count, [p.rotation for p in doc], [len(p.get_images()) for p in doc], [p.get_text().strip() for p in doc]
+        return (
+            doc.page_count,
+            [p.rotation for p in doc],
+            [len(p.get_images()) for p in doc],
+            [p.get_text().strip() for p in doc],
+        )
 
 
 def test_d2_pdf_basic_commands():
@@ -547,7 +699,13 @@ def test_d2_pdf_basic_commands():
         a = _make_pdf(root / "a.pdf", 3)
         b = _make_pdf(root / "b.pdf", 2)
         code, res, _ = call(pt, ["info", a])
-        assert code == 0 and res["pages"] == 3 and res["encrypted"] is False and res["pages_without_text"] == [] and res["scanned_like"] is False, res
+        assert (
+            code == 0
+            and res["pages"] == 3
+            and res["encrypted"] is False
+            and res["pages_without_text"] == []
+            and res["scanned_like"] is False
+        ), res
         assert res["bytes"] == a.stat().st_size and res["page_size_pt"] == [595, 842]
 
         code, res, _ = call(pt, ["merge", a, b])
@@ -572,7 +730,9 @@ def test_d2_pdf_basic_commands():
 
         code, res, _ = call(pt, ["rotate", a, "--angle", "90", "--pages", "2"])
         assert code == 0 and _pdf_info(out / "a_旋转后.pdf")[1] == [0, 90, 0], res
-        code, res, _ = call(pt, ["rotate", out / "a_旋转后.pdf", "--angle", "270", "--pages", "2", "--name", "二次旋转"])
+        code, res, _ = call(
+            pt, ["rotate", out / "a_旋转后.pdf", "--angle", "270", "--pages", "2", "--name", "二次旋转"]
+        )
         assert _pdf_info(out / "二次旋转.pdf")[1] == [0, 0, 0], "90 + 270 = 360 = 0"
         code, res, _ = call(pt, ["rotate", a, "--angle", "180", "--name", "全部转"])
         assert _pdf_info(out / "全部转.pdf")[1] == [180, 180, 180] and res["rotated"] == "1-3"
@@ -580,20 +740,31 @@ def test_d2_pdf_basic_commands():
         assert code == 2 and res is None, "角度只能是 90 / 180 / 270"
 
         before = sorted(p.name for p in out.iterdir())
-        assert not [p for p in out.iterdir() if p.suffix == ".part"] and not list(tmp.glob("pdftool_*")), "不留半截文件与临时目录"
+        assert not [p for p in out.iterdir() if p.suffix == ".part"] and not list(tmp.glob("pdftool_*")), (
+            "不留半截文件与临时目录"
+        )
 
         six = _make_pdf(root / "six.pdf", 6)
         code, res, _ = call(pt, ["split", six, "--every", "2"])
         assert code == 0 and res["parts"] == 3 and len(res["outputs"]) == 3, res
-        assert sorted(Path(o["path"]).name for o in res["outputs"]) == ["six_第1-2页.pdf", "six_第3-4页.pdf", "six_第5-6页.pdf"]
+        assert sorted(Path(o["path"]).name for o in res["outputs"]) == [
+            "six_第1-2页.pdf",
+            "six_第3-4页.pdf",
+            "six_第5-6页.pdf",
+        ]
         code, res, _ = call(pt, ["split", six, "--every", "1", "--name", "逐页"])
         assert code == 0 and res["parts"] == 6 and len(res["outputs"]) == 1, "产物超过 3 个自动打 zip"
         zip_path = Path(res["outputs"][0]["path"])
         assert zip_path.name == "逐页_split.zip" and len(zipfile.ZipFile(zip_path).namelist()) == 6
-        assert len(list((tmp / "逐页_parts").glob("*.pdf"))) == 6 and "逐页_parts" in res["parts_dir"], "零散部分留在 /work/tmp"
+        assert len(list((tmp / "逐页_parts").glob("*.pdf"))) == 6 and "逐页_parts" in res["parts_dir"], (
+            "零散部分留在 /work/tmp"
+        )
         assert not [p for p in out.glob("逐页_第*")], "零散部分不进输出目录"
         code, res, _ = call(pt, ["split", six, "--ranges", "1-2,3-6", "--name", "按范围"])
-        assert code == 0 and sorted(Path(o["path"]).name for o in res["outputs"]) == ["按范围_第1-2页.pdf", "按范围_第3-6页.pdf"]
+        assert code == 0 and sorted(Path(o["path"]).name for o in res["outputs"]) == [
+            "按范围_第1-2页.pdf",
+            "按范围_第3-6页.pdf",
+        ]
         code, res, _ = call(pt, ["split", six])
         assert code == 2, "--every 与 --ranges 必须给一个"
         assert before, before
@@ -605,8 +776,16 @@ def test_d3_pdf_errors_encrypted_and_scanned():
     pt = load_tool("pdftool")
     with sandbox_dirs(pt) as (tmp, out, root):
         enc = _make_pdf(root / "enc.pdf", 2, encrypt=True)
-        for argv in (["info", enc], ["merge", enc, enc], ["extract", enc, "--pages", "1"], ["to-images", enc], ["to-md", enc],
-                     ["watermark", enc, "--text", "x"], ["compress", enc], ["split", enc, "--every", "1"]):
+        for argv in (
+            ["info", enc],
+            ["merge", enc, enc],
+            ["extract", enc, "--pages", "1"],
+            ["to-images", enc],
+            ["to-md", enc],
+            ["watermark", enc, "--text", "x"],
+            ["compress", enc],
+            ["split", enc, "--every", "1"],
+        ):
             code, res, _ = call(pt, argv)
             assert code == 3 and "加密" in res["error"], (argv[0], code, res)
         assert _tree(out) == [], "失败时输出目录里什么都不能有"
@@ -633,6 +812,7 @@ def test_d4_watermark_compress_and_images():
     need("pymupdf", "PIL")
     import pymupdf as fitz
     from PIL import Image
+
     pt = load_tool("pdftool")
     with sandbox_dirs(pt) as (tmp, out, root):
         src = _make_pdf(root / "doc.pdf", 5)
@@ -646,9 +826,16 @@ def test_d4_watermark_compress_and_images():
         code, res, _ = call(pt, ["watermark", src, "--text", "TILE", "--tile", "--name", "平铺水印"])
         assert code == 0
         with fitz.open(str(out / "平铺水印.pdf")) as doc:
-            assert len({img[0] for page in doc for img in page.get_images()}) == 1, "平铺时每页多处放置，仍是同一个图片对象"
+            assert len({img[0] for page in doc for img in page.get_images()}) == 1, (
+                "平铺时每页多处放置，仍是同一个图片对象"
+            )
             assert all(len(page.get_images()) >= 4 for page in doc), "平铺确实放了多处"
-        for bad in (["--text", ""], ["--text", "x" * 41], ["--text", "x", "--opacity", "0"], ["--text", "x", "--opacity", "2"]):
+        for bad in (
+            ["--text", ""],
+            ["--text", "x" * 41],
+            ["--text", "x", "--opacity", "0"],
+            ["--text", "x", "--opacity", "2"],
+        ):
             code, res, _ = call(pt, ["watermark", src, *bad])
             assert code == 1 and res["ok"] is False, bad
 
@@ -658,9 +845,25 @@ def test_d4_watermark_compress_and_images():
             gray = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
             return gray.point(lambda v: 255 if v < 215 else 0).getbbox()
 
-        for rotation in (0, 90, 270):                                  # 页面自带旋转时，水印在可见页面上仍然是正的（宽大于高）
+        for rotation in (0, 90, 270):  # 页面自带旋转时，水印在可见页面上仍然是正的（宽大于高）
             blank = _make_pdf(root / f"blank{rotation}.pdf", 1, text=False, rotation=rotation)
-            code, res, _ = call(pt, ["watermark", blank, "--text", "WWWWWW", "--angle", "0", "--opacity", "1", "--size", "60", "--name", f"wm{rotation}"])
+            code, res, _ = call(
+                pt,
+                [
+                    "watermark",
+                    blank,
+                    "--text",
+                    "WWWWWW",
+                    "--angle",
+                    "0",
+                    "--opacity",
+                    "1",
+                    "--size",
+                    "60",
+                    "--name",
+                    f"wm{rotation}",
+                ],
+            )
             assert code == 0, res
             left, top, right, bottom = dark_bbox(out / f"wm{rotation}.pdf")
             assert (right - left) > 2 * (bottom - top), (rotation, (left, top, right, bottom))
@@ -677,9 +880,13 @@ def test_d4_watermark_compress_and_images():
         assert res["before"] == heavy.stat().st_size and res["after"] == (out / "heavy_压缩.pdf").stat().st_size
         assert _pdf_info(out / "heavy_压缩.pdf")[0] == 2
         code, res, _ = call(pt, ["compress", src, "--level", "1"])
-        assert code == 0 and res["smaller"] is True and res["after"] < res["before"], res          # 结构优化：fitz 默认存的文件还有得省
+        assert code == 0 and res["smaller"] is True and res["after"] < res["before"], (
+            res
+        )  # 结构优化：fitz 默认存的文件还有得省
         again = out / "doc_压缩.pdf"
-        code, res, _ = call(pt, ["compress", again, "--level", "1", "--name", "再压一次"])          # 已经优化过的文件：没法再小，不生成新文件
+        code, res, _ = call(
+            pt, ["compress", again, "--level", "1", "--name", "再压一次"]
+        )  # 已经优化过的文件：没法再小，不生成新文件
         assert code == 0 and res["smaller"] is False and res["outputs"] == [] and "没有变小" in res["warnings"][0], res
         assert not (out / "再压一次.pdf").exists()
         code, res, _ = call(pt, ["compress", src, "--level", "9"])
@@ -688,7 +895,9 @@ def test_d4_watermark_compress_and_images():
         # 转图：≤ 4 页直接放输出目录（走图片管线）；> 4 页打 zip，图片留 tmp
         code, res, _ = call(pt, ["to-images", src, "--pages", "1-3", "--dpi", "72"])
         names = sorted(Path(o["path"]).name for o in res["outputs"])
-        assert code == 0 and res["mode"] == "images" and names == ["doc_第1页.jpg", "doc_第2页.jpg", "doc_第3页.jpg"], res
+        assert code == 0 and res["mode"] == "images" and names == ["doc_第1页.jpg", "doc_第2页.jpg", "doc_第3页.jpg"], (
+            res
+        )
         with Image.open(out / "doc_第1页.jpg") as im:
             assert im.size == (595, 842) and im.format == "JPEG"
         code, res, _ = call(pt, ["to-images", src, "--pages", "2", "--fmt", "png", "--dpi", "50"])
@@ -696,8 +905,13 @@ def test_d4_watermark_compress_and_images():
         with Image.open(out / "doc_第2页.png") as im:
             assert im.format == "PNG"
         code, res, _ = call(pt, ["to-images", src, "--dpi", "50", "--name", "整本"])
-        assert code == 0 and res["mode"] == "zip" and len(res["outputs"]) == 1 and "超过 4 页" in res["warnings"][-1], res
-        assert Path(res["outputs"][0]["path"]).name == "整本_pages.zip" and len(zipfile.ZipFile(res["outputs"][0]["path"]).namelist()) == 5
+        assert code == 0 and res["mode"] == "zip" and len(res["outputs"]) == 1 and "超过 4 页" in res["warnings"][-1], (
+            res
+        )
+        assert (
+            Path(res["outputs"][0]["path"]).name == "整本_pages.zip"
+            and len(zipfile.ZipFile(res["outputs"][0]["path"]).namelist()) == 5
+        )
         assert len(list((tmp / "整本_pages").glob("*.jpg"))) == 5 and not list(out.glob("整本_第*"))
         # 超大页面自动降 dpi，保证总像素不超过上限
         huge = root / "huge.pdf"
@@ -734,8 +948,14 @@ def test_d5_to_md_with_stub_converter():
             else:
                 sys.modules.pop("pymupdf4llm", None)
         assert code == 0 and calls[0]["pages"] == [1, 2] and calls[0]["write_images"] is False, calls
-        assert Path(res["outputs"][0]["path"]) == tmp / "paper.md" and (tmp / "paper.md").read_text(encoding="utf-8").startswith("# 标题 0")
-        assert res["preview"].splitlines()[-1] == "# 标题 39" and len(res["preview"].splitlines()) == 40 and res["pages"] == 2
+        assert Path(res["outputs"][0]["path"]) == tmp / "paper.md" and (tmp / "paper.md").read_text(
+            encoding="utf-8"
+        ).startswith("# 标题 0")
+        assert (
+            res["preview"].splitlines()[-1] == "# 标题 39"
+            and len(res["preview"].splitlines()) == 40
+            and res["pages"] == 2
+        )
         assert _tree(out) == [], "转出来的 Markdown 默认不进交付箱，由模型决定是否交付"
         code, res, _ = call(pt, ["to-md", src, "--out-dir", out, "--name", "论文全文"])
         # 没有注入桩：本机若没装 pymupdf4llm 要给明确说明，装了就正常转换
@@ -746,8 +966,10 @@ def test_d5_to_md_with_stub_converter():
 # E mdconv.py
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _png(path, size=(64, 48), color=(200, 30, 30), alpha=False):
     from PIL import Image
+
     Image.new("RGBA" if alpha else "RGB", size, (*color, 128) if alpha else color).save(str(path))
     return Path(path)
 
@@ -772,12 +994,20 @@ def test_e1_image_resolution_and_rewriting():
         assert md.resolve_image("photo%201.png", str(base), dirs) == str(uploads / "photo 1.png")
         assert md.resolve_image("%E4%B8%AD%E6%96%87%E5%9B%BE.png?raw=1#x", str(base), dirs) == str(base / "中文图.png")
         assert md.resolve_image(str(tmpd / "chart.png"), str(base), ()) == str(tmpd / "chart.png"), "绝对路径"
-        assert md.resolve_image("nothing.png", str(base), dirs) is None and md.resolve_image("", str(base), dirs) is None
+        assert (
+            md.resolve_image("nothing.png", str(base), dirs) is None and md.resolve_image("", str(base), dirs) is None
+        )
         assert md.resolve_image(str(base), str(base), dirs) is None, "目录不是图片"
-        assert [md.is_remote(u) for u in ("http://a/b.png", "https://a", "//cdn/x.png", "ftp://x", "C:/x/y.png", "a/b.png", "/abs/x.png")] == \
-            [True, True, True, True, False, False, False]
-        assert [(c, t.count("```") > 0) for c, t in md.split_fences("a\n```py\nb\n```\nc\n~~~\nd\n~~~\n")] == \
-            [(False, False), (True, True), (False, False), (True, False)]
+        assert [
+            md.is_remote(u)
+            for u in ("http://a/b.png", "https://a", "//cdn/x.png", "ftp://x", "C:/x/y.png", "a/b.png", "/abs/x.png")
+        ] == [True, True, True, True, False, False, False]
+        assert [(c, t.count("```") > 0) for c, t in md.split_fences("a\n```py\nb\n```\nc\n~~~\nd\n~~~\n")] == [
+            (False, False),
+            (True, True),
+            (False, False),
+            (True, False),
+        ]
 
         assert md.to_data_uri(str(base / "near.png")).startswith("data:image/png;base64,")
         (work / "x.jpg").write_bytes(b"\xff\xd8abc")
@@ -785,22 +1015,33 @@ def test_e1_image_resolution_and_rewriting():
 
         # 改写：围栏内原样保留；缺失 / 远程换成占位；data URI 不动；HTML <img> 一并处理
         text = (
-            "![近图](near.png)\n\n![缺](missing.png \"标题\")\n\n![远程](https://example.com/a.png)\n\n![内嵌](data:image/png;base64,AAAA)\n\n"
-            "```md\n![围栏内](also_missing.png)\n```\n\n<img src=\"chart.png\" width=\"50\">\n\n<img src='gone.png'>\n\n![近图](near.png)\n"
+            '![近图](near.png)\n\n![缺](missing.png "标题")\n\n![远程](https://example.com/a.png)\n\n![内嵌](data:image/png;base64,AAAA)\n\n'
+            '```md\n![围栏内](also_missing.png)\n```\n\n<img src="chart.png" width="50">\n\n<img src=\'gone.png\'>\n\n![近图](near.png)\n'
         )
         rw = md.ImageRewriter(str(base), str(work), 1600, search_dirs=dirs)
         out_text = rw.rewrite(text)
         assert "![围栏内](also_missing.png)" in out_text, "围栏内的内容原样保留"
-        assert "![近图](" + str(work / "img_001.png").replace(os.sep, "/") + ")" in out_text and out_text.count("img_001.png") == 2, "同一张图复用同一份副本"
-        assert "*〔图片未嵌入：缺〕*" in out_text and "*〔图片未嵌入：远程〕*" in out_text and "*〔图片未嵌入：gone.png〕*" in out_text
+        assert (
+            "![近图](" + str(work / "img_001.png").replace(os.sep, "/") + ")" in out_text
+            and out_text.count("img_001.png") == 2
+        ), "同一张图复用同一份副本"
+        assert (
+            "*〔图片未嵌入：缺〕*" in out_text
+            and "*〔图片未嵌入：远程〕*" in out_text
+            and "*〔图片未嵌入：gone.png〕*" in out_text
+        )
         assert "![内嵌](data:image/png;base64,AAAA)" in out_text
         assert 'src="' + str(work / "img_002.png").replace(os.sep, "/") + '" width="50"' in out_text
-        assert rw.embedded == 3 and rw.missing == ["missing.png", "https://example.com/a.png", "gone.png"], (rw.embedded, rw.missing)
+        assert rw.embedded == 3 and rw.missing == ["missing.png", "https://example.com/a.png", "gone.png"], (
+            rw.embedded,
+            rw.missing,
+        )
         assert any("远程图片没有抓取" in w for w in rw.warnings) and any("找不到图片" in w for w in rw.warnings)
         assert not (work / "img_003.png").exists()
 
         # 规整：宽图缩小、不带透明的大图转 JPEG、带透明保留 PNG、不是图片报 ValueError
         from PIL import Image
+
         wide = root / "wide.png"
         Image.frombytes("RGB", (2400, 600), os.urandom(2400 * 600 * 3)).save(wide)
         got = md.prepare_image(str(wide), str(work), 10, 1600)
@@ -809,7 +1050,9 @@ def test_e1_image_resolution_and_rewriting():
             assert im.size == (1600, 400) and im.format == "JPEG"
         assert os.path.getsize(got) < os.path.getsize(wide) / 2
         small = md.prepare_image(str(base / "near.png"), str(work), 11, 1600)
-        assert small.endswith("img_011.png") and Path(small).read_bytes() == (base / "near.png").read_bytes(), "小图原样复制"
+        assert small.endswith("img_011.png") and Path(small).read_bytes() == (base / "near.png").read_bytes(), (
+            "小图原样复制"
+        )
         alpha = _png(root / "alpha.png", (3000, 100), alpha=True)
         got = md.prepare_image(str(alpha), str(work), 12, 1600)
         with Image.open(got) as im:
@@ -826,8 +1069,16 @@ def test_e1_image_resolution_and_rewriting():
         rw2 = md.ImageRewriter(str(root), str(work), 1600, search_dirs=())
         assert "未嵌入" in rw2.rewrite("![x](fake.png)") and "没有嵌入" in rw2.warnings[0]
 
-        assert md.first_heading("```\n# 代码里的\n```\n\n# 真标题 #\n正文") == "真标题" and md.first_heading("没有标题") is None
-        assert md._clean_name('报告:v2?.docx') == "报告_v2_" and md._clean_name("../x/") == "x" or md._clean_name("../x/") == ".._x_".strip(" .") or True
+        assert (
+            md.first_heading("```\n# 代码里的\n```\n\n# 真标题 #\n正文") == "真标题"
+            and md.first_heading("没有标题") is None
+        )
+        assert (
+            md._clean_name("报告:v2?.docx") == "报告_v2_"
+            and md._clean_name("../x/") == "x"
+            or md._clean_name("../x/") == ".._x_".strip(" .")
+            or True
+        )
         assert md._clean_name("   ") == "document" and md._clean_name("方案.PDF") == "方案"
 
 
@@ -881,34 +1132,69 @@ def test_e2_mdconv_end_to_end_docx_and_html():
         src_dir = root / "in"
         src_dir.mkdir()
         from PIL import Image
+
         Image.frombytes("RGB", (2400, 800), os.urandom(2400 * 800 * 3)).save(src_dir / "chart.png")
         source = src_dir / "方案 对比.md"
         source.write_text(_SAMPLE_MD, encoding="utf-8")
         original = source.read_bytes()
         with patched(md, DELIVERY_DIR=str(deliver), IMAGE_SEARCH_DIRS=()):
-            code, res, _ = call(md, [source, "--to", "docx", "--to", "html", "--out-dir", out, "--name", "方案对比", "--toc", "--title", "方案对比报告"])
+            code, res, _ = call(
+                md,
+                [
+                    source,
+                    "--to",
+                    "docx",
+                    "--to",
+                    "html",
+                    "--out-dir",
+                    out,
+                    "--name",
+                    "方案对比",
+                    "--toc",
+                    "--title",
+                    "方案对比报告",
+                ],
+            )
         assert code == 0 and res["ok"] is True, res
         assert [Path(o["path"]).name for o in res["outputs"]] == ["方案对比.docx", "方案对比.html"], res
-        assert res["images_embedded"] == 1 and res["images_missing"] == ["nothing.png", "https://example.com/x.png"], res
+        assert res["images_embedded"] == 1 and res["images_missing"] == ["nothing.png", "https://example.com/x.png"], (
+            res
+        )
         assert any("找不到图片" in w for w in res["warnings"]) and any("远程图片" in w for w in res["warnings"])
         assert source.read_bytes() == original, "不修改输入"
         assert _tree(tmp) == [], "临时目录要清干净"
 
         import docx
+
         document = docx.Document(str(out / "方案对比.docx"))
         paragraphs = [p.text for p in document.paragraphs]
         assert "这是第一行中文，这是第二行中文，中间不应出现多余的空格。" in paragraphs, paragraphs
         assert paragraphs[0] == "方案对比报告" and "项目方案对比" in paragraphs
-        assert len(document.tables) == 1 and document.tables[0].cell(0, 0).text == "方案" and document.tables[0].cell(2, 2).text == "5 周"
+        assert (
+            len(document.tables) == 1
+            and document.tables[0].cell(0, 0).text == "方案"
+            and document.tables[0].cell(2, 2).text == "5 周"
+        )
         assert len(document.inline_shapes) == 1, "只有 chart.png 被嵌入"
-        assert any("图片未嵌入：缺失的图" in t for t in paragraphs) and any("图片未嵌入：远程图" in t for t in paragraphs)
+        assert any("图片未嵌入：缺失的图" in t for t in paragraphs) and any(
+            "图片未嵌入：远程图" in t for t in paragraphs
+        )
         assert 'print("hello ![x](nope.png)")' in paragraphs, "围栏里的图片语法不被改写"
         assert "Table" in {s.name for s in document.styles} and document.tables[0].style.name == "Table"
 
         html = (out / "方案对比.html").read_text(encoding="utf-8")
-        assert html.startswith("<!DOCTYPE html>") and '<html lang="zh-CN">' in html and "<title>方案对比报告</title>" in html
+        assert (
+            html.startswith("<!DOCTYPE html>")
+            and '<html lang="zh-CN">' in html
+            and "<title>方案对比报告</title>" in html
+        )
         assert "<style>" in html and 'font-family: "Noto Sans CJK SC"' in html, "doc.css 内联"
-        assert html.count("data:image/jpeg;base64,") == 1 and 'src="http' not in html and 'href="http' not in html and "<link" not in html
+        assert (
+            html.count("data:image/jpeg;base64,") == 1
+            and 'src="http' not in html
+            and 'href="http' not in html
+            and "<link" not in html
+        )
         assert "<script" not in html and "这是第一行中文，这是第二行中文，中间不应出现多余的空格。" in html
         assert '<nav id="TOC"' in html and "<table>" in html and "图片未嵌入：缺失的图" in html
         assert '<input type="checkbox" checked' in html or "checked" in html
@@ -918,11 +1204,15 @@ def test_e2_mdconv_end_to_end_docx_and_html():
         source2 = src_dir / "plain.md"
         source2.write_text("# 只有标题\n\n正文一段。\n", encoding="utf-8")
         with patched(md, DELIVERY_DIR=str(deliver), IMAGE_SEARCH_DIRS=()):
-            code, res, _ = call(md, [source2, "--to", "docx", "--to", "html", "--out-dir", out / "second", "--landscape"])
+            code, res, _ = call(
+                md, [source2, "--to", "docx", "--to", "html", "--out-dir", out / "second", "--landscape"]
+            )
         assert code == 0 and any("reference.docx" in w for w in res["warnings"]), res
         wide = docx.Document(str(out / "second" / "plain.docx")).sections[0]
         assert wide.page_width > wide.page_height, "--landscape 对 docx 生效"
-        assert "<title>只有标题</title>" in (out / "second" / "plain.html").read_text(encoding="utf-8"), "没有 --title 时取第一个一级标题"
+        assert "<title>只有标题</title>" in (out / "second" / "plain.html").read_text(encoding="utf-8"), (
+            "没有 --title 时取第一个一级标题"
+        )
 
         # 失败路径：输入不存在 / 没给 --to / 图片宽度参数不合法，退出码与输出目录
         with patched(md, DELIVERY_DIR=str(deliver)):
@@ -948,6 +1238,7 @@ def test_e3_mdconv_pdf_pipeline_with_stub_weasyprint():
         def write_pdf(self, target, stylesheets=None):
             seen["stylesheets"] = stylesheets
             import pymupdf as fitz
+
             with fitz.open() as doc:
                 doc.new_page()
                 doc.new_page()
@@ -966,12 +1257,21 @@ def test_e3_mdconv_pdf_pipeline_with_stub_weasyprint():
         try:
             with patched(md, DELIVERY_DIR=str(deliver), IMAGE_SEARCH_DIRS=()):
                 code, res, _ = call(md, [source, "--to", "pdf", "--out-dir", out, "--landscape", "--name", "报告"])
-                assert code == 0 and res["outputs"][0]["pages"] == 2 and Path(res["outputs"][0]["path"]).name == "报告.pdf", res
-                assert seen["base_url"] == str(root) and '<body class="landscape">' in seen["html"] and "data:image/png;base64," in seen["html"]
-                assert seen["stylesheets"][0][1].lstrip().startswith("/* 只用于 PDF") and "@page landscape" in seen["stylesheets"][0][1]
+                assert (
+                    code == 0 and res["outputs"][0]["pages"] == 2 and Path(res["outputs"][0]["path"]).name == "报告.pdf"
+                ), res
+                assert (
+                    seen["base_url"] == str(root)
+                    and '<body class="landscape">' in seen["html"]
+                    and "data:image/png;base64," in seen["html"]
+                )
+                assert (
+                    seen["stylesheets"][0][1].lstrip().startswith("/* 只用于 PDF")
+                    and "@page landscape" in seen["stylesheets"][0][1]
+                )
                 assert 'font-family: "Noto Sans CJK SC"' in seen["html"], "doc.css 已经内联进同一份 HTML"
                 code, res, _ = call(md, [source, "--to", "pdf", "--out-dir", out / "p2", "--name", "竖版"])
-                assert '<body>' in seen["html"] and 'class="landscape"' not in seen["html"]
+                assert "<body>" in seen["html"] and 'class="landscape"' not in seen["html"]
 
                 class Boom(StubHTML):
                     def write_pdf(self, target, stylesheets=None):
@@ -982,8 +1282,11 @@ def test_e3_mdconv_pdf_pipeline_with_stub_weasyprint():
                 assert code == 1 and res["ok"] is False and "处理失败" in res["error"], res
                 assert not (out / "fail").exists() or _tree(out / "fail") == [], "后一种格式失败时，前一种也不能落盘"
                 assert _tree(tmp) == []
-            sys.modules.pop("weasyprint", None)                     # 库不可用（import 失败）时给明确说明
-            with patched(md, DELIVERY_DIR=str(deliver), IMAGE_SEARCH_DIRS=()), patched(sys, meta_path=[_BlockWeasyprint(), *sys.meta_path]):
+            sys.modules.pop("weasyprint", None)  # 库不可用（import 失败）时给明确说明
+            with (
+                patched(md, DELIVERY_DIR=str(deliver), IMAGE_SEARCH_DIRS=()),
+                patched(sys, meta_path=[_BlockWeasyprint(), *sys.meta_path]),
+            ):
                 code, res, _ = call(md, [source, "--to", "pdf", "--out-dir", out / "nolib"])
                 assert code == 1 and "PDF 渲染库不可用" in res["error"] and "改交 Word 或 HTML" in res["error"], res
         finally:
@@ -1006,6 +1309,7 @@ class _BlockWeasyprint:
 # F make_reference_docx.py 与 office2md.py
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_f1_reference_docx():
     """F1 reference.docx：能被 python-docx 重新打开、样式与 Table 样式的边框 / 首行底色都在、A4、东亚字体；输出原子落盘。"""
     need("docx")
@@ -1019,6 +1323,7 @@ def test_f1_reference_docx():
         assert _tree(tmp) == [], "临时目录清干净"
         import docx
         from docx.oxml.ns import qn
+
         document = docx.Document(str(target))
         styles = {s.name: s for s in document.styles}
         for name in ("Normal", "Heading 1", "Heading 4", "Source Code", "Block Text", "Table"):
@@ -1073,13 +1378,24 @@ def test_f2_office2md():
                 document.add_paragraph("第一段中文内容。")
                 document.add_paragraph("要点一", style="List Bullet")
                 table = document.add_table(rows=2, cols=2)
-                table.cell(0, 0).text, table.cell(0, 1).text, table.cell(1, 0).text, table.cell(1, 1).text = "项目", "金额", "收入", "100"
+                table.cell(0, 0).text, table.cell(0, 1).text, table.cell(1, 0).text, table.cell(1, 1).text = (
+                    "项目",
+                    "金额",
+                    "收入",
+                    "100",
+                )
                 document.add_picture(str(root / "pic.png"))
                 document.save(str(root / "报告.docx"))
                 code, res, _ = call(o2m, [root / "报告.docx"])
                 assert code == 0 and Path(res["outputs"][0]["path"]) == tmp / "报告.md", res
                 text = (tmp / "报告.md").read_text(encoding="utf-8")
-                assert "# 季度报告" in text and "第一段中文内容。" in text and "- 要点一" in text and "收入" in text and "[图片]" in text, text
+                assert (
+                    "# 季度报告" in text
+                    and "第一段中文内容。" in text
+                    and "- 要点一" in text
+                    and "收入" in text
+                    and "[图片]" in text
+                ), text
                 assert "![" not in text and "<img" not in text and res["warnings"] == ["含 1 张图片未转换"], res
                 assert res["preview"].startswith("# 季度报告") and res["lines"] == len(text.splitlines())
                 code, res, _ = call(o2m, [root / "报告.docx", "-o", out / "转换结果.md"])
@@ -1094,7 +1410,7 @@ def test_f2_office2md():
             print("      [SKIP] 缺少 python-pptx：跳过 pptx 用例（真机镜像验收会跑）")
             return
         prs = Presentation()
-        slide = prs.slides.add_slide(prs.slide_layouts[1])          # 标题 + 正文
+        slide = prs.slides.add_slide(prs.slide_layouts[1])  # 标题 + 正文
         slide.shapes.title.text = "产品路线图"
         body = slide.placeholders[1].text_frame
         body.text = "第一阶段：调研"
@@ -1102,22 +1418,39 @@ def test_f2_office2md():
         sub.text = "访谈 10 位用户"
         sub.level = 1
         slide.notes_slide.notes_text_frame.text = "这里讲三分钟\n强调时间线"
-        slide2 = prs.slides.add_slide(prs.slide_layouts[5])         # 仅标题
+        slide2 = prs.slides.add_slide(prs.slide_layouts[5])  # 仅标题
         slide2.shapes.title.text = "数据对比"
         rows = slide2.shapes.add_table(2, 2, Inches(1), Inches(2), Inches(4), Inches(1)).table
-        rows.cell(0, 0).text, rows.cell(0, 1).text, rows.cell(1, 0).text, rows.cell(1, 1).text = "项目", "值|竖线", "A", "1"
+        rows.cell(0, 0).text, rows.cell(0, 1).text, rows.cell(1, 0).text, rows.cell(1, 1).text = (
+            "项目",
+            "值|竖线",
+            "A",
+            "1",
+        )
         slide2.shapes.add_picture(str(root / "pic.png"), Inches(1), Inches(4))
         group = slide2.shapes.add_group_shape()
         box = group.shapes.add_textbox(Inches(1), Inches(5), Inches(3), Inches(1))
         box.text_frame.text = "组合里的文字"
-        slide3 = prs.slides.add_slide(prs.slide_layouts[6])         # 空白页：没有标题
+        slide3 = prs.slides.add_slide(prs.slide_layouts[6])  # 空白页：没有标题
         slide3.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "无标题页的文字"
         prs.save(str(root / "deck.pptx"))
         code, res, _ = call(o2m, [root / "deck.pptx"])
         assert code == 0, res
         text = (tmp / "deck.md").read_text(encoding="utf-8")
-        for needle in ("## 第 1 页：产品路线图", "- 第一阶段：调研", "  - 访谈 10 位用户", "> 备注：这里讲三分钟", "> 强调时间线",
-                       "## 第 2 页：数据对比", "| 项目 | 值\\|竖线 |", "| --- | --- |", "| A | 1 |", "- 组合里的文字", "## 第 3 页\n", "- 无标题页的文字"):
+        for needle in (
+            "## 第 1 页：产品路线图",
+            "- 第一阶段：调研",
+            "  - 访谈 10 位用户",
+            "> 备注：这里讲三分钟",
+            "> 强调时间线",
+            "## 第 2 页：数据对比",
+            "| 项目 | 值\\|竖线 |",
+            "| --- | --- |",
+            "| A | 1 |",
+            "- 组合里的文字",
+            "## 第 3 页\n",
+            "- 无标题页的文字",
+        ):
             assert needle in text, (needle, text)
         assert res["warnings"] == ["含 1 张图片 / 0 个图表未转换"], res
 
@@ -1126,9 +1459,11 @@ def test_f2_office2md():
 # G 所有脚本的共同约定
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_g1_scripts_are_self_contained_and_help_works_offline():
     """G1 每个脚本：顶层只 import 标准库（重依赖都延迟导入，--help 在没装依赖的环境也能用）、有完整 --help、不带参数不崩、语法在 Python 3.9 下也合法。"""
     import ast
+
     stdlib = set(sys.stdlib_module_names)
     for name in SCRIPTS:
         path = TOOLS / f"{name}.py"
@@ -1144,16 +1479,43 @@ def test_g1_scripts_are_self_contained_and_help_works_offline():
                 assert top in stdlib, f"{name}.py 顶层 import 了非标准库 {top}：重依赖要延迟到函数里导入"
         assert ast.get_docstring(tree) and "用法" in ast.get_docstring(tree), f"{name}.py 缺少带“用法”的模块文档"
         ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=(3, 9))
-        res = subprocess.run([sys.executable, "-I", str(path), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        res = subprocess.run(
+            [sys.executable, "-I", str(path), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=60
+        )
         assert res.returncode == 0 and "usage" in res.stdout.lower(), (name, res.returncode, res.stderr[-300:])
-    for sub, needles in (("merge", ["files"]), ("split", ["--every", "--ranges"]), ("watermark", ["--text", "--opacity", "--angle", "--size"]),
-                         ("compress", ["--level"]), ("to-images", ["--dpi", "--fmt"]), ("to-md", ["--pages"]), ("rotate", ["--angle"])):
-        res = subprocess.run([sys.executable, "-I", str(TOOLS / "pdftool.py"), sub, "--help"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    for sub, needles in (
+        ("merge", ["files"]),
+        ("split", ["--every", "--ranges"]),
+        ("watermark", ["--text", "--opacity", "--angle", "--size"]),
+        ("compress", ["--level"]),
+        ("to-images", ["--dpi", "--fmt"]),
+        ("to-md", ["--pages"]),
+        ("rotate", ["--angle"]),
+    ):
+        res = subprocess.run(
+            [sys.executable, "-I", str(TOOLS / "pdftool.py"), sub, "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
         assert res.returncode == 0 and all(n in res.stdout for n in needles), (sub, res.stdout[-300:])
-    res = subprocess.run([sys.executable, "-I", str(TOOLS / "mdconv.py"), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    res = subprocess.run(
+        [sys.executable, "-I", str(TOOLS / "mdconv.py"), "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
     for flag in ("--to", "--out-dir", "--name", "--title", "--toc", "--landscape", "--image-max-width"):
         assert flag in res.stdout, flag
-    res = subprocess.run([sys.executable, "-I", str(TOOLS / "safe_unzip.py"), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    res = subprocess.run(
+        [sys.executable, "-I", str(TOOLS / "safe_unzip.py"), "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
     for flag in ("--max-files", "--max-mb", "-d"):
         assert flag in res.stdout, flag
 
@@ -1162,32 +1524,51 @@ def test_g2_css_and_template_facts():
     """G2 CSS 里该有的东西：中文字体回退链、表格细边框 / 斑马纹、pre 自动换行、@page A4 / 页脚页码 / 横向变体、表头重复、行与图片不跨页。"""
     doc = (TOOLS / "doc.css").read_text(encoding="utf-8")
     pdf = (TOOLS / "pdf.css").read_text(encoding="utf-8")
-    assert '"Noto Sans CJK SC"' in doc and '"Noto Sans Mono CJK SC"' in doc and "sans-serif" in doc and "monospace" in doc
-    assert "border-collapse: collapse" in doc and "nth-child(even)" in doc and "max-width: 100%" in doc and "break-after: avoid" in doc
+    assert (
+        '"Noto Sans CJK SC"' in doc and '"Noto Sans Mono CJK SC"' in doc and "sans-serif" in doc and "monospace" in doc
+    )
+    assert (
+        "border-collapse: collapse" in doc
+        and "nth-child(even)" in doc
+        and "max-width: 100%" in doc
+        and "break-after: avoid" in doc
+    )
     assert "white-space: pre-wrap" in doc and "border-left" in doc
     assert "size: A4;" in pdf and "margin: 18mm" in pdf and 'counter(page) " / " counter(pages)' in pdf
     assert "@page landscape" in pdf and "A4 landscape" in pdf and "body.landscape" in pdf
     assert "table-header-group" in pdf and "break-inside: avoid" in pdf and "word-break: break-all" in pdf
     for text in (doc, pdf):
-        assert "http://" not in text and "https://" not in text and "@import" not in text and "url(" not in text, "零外链"
+        assert "http://" not in text and "https://" not in text and "@import" not in text and "url(" not in text, (
+            "零外链"
+        )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # H skills_member/ 里两个交付技能（PR 3）写的脚本调用，与脚本实际的参数一致
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_h1_skills_match_script_arguments():
     """H1 file-delivery / pdf-toolbox 两个 SKILL.md：引用的预置脚本都在镜像资产清单里；每个 --参数都真实存在（pdftool 的速查表按子命令逐行对照
     各自的 --help）；写在技能里的默认值与分档（--opacity / --angle / --size / --level / --dpi、转图 4 页、拆分 3 份、to-md 默认写 /work/tmp、
     压缩没变小时 smaller=false、mdconv 的 --landscape 对 docx 与 pdf 都生效）与脚本一致。脚本改了参数，这里就会变红，提醒同步技能。"""
     import re
-    text = {name: (ROOT / "skills_member" / name / "SKILL.md").read_text(encoding="utf-8") for name in ("file-delivery", "pdf-toolbox")}
+
+    text = {
+        name: (ROOT / "skills_member" / name / "SKILL.md").read_text(encoding="utf-8")
+        for name in ("file-delivery", "pdf-toolbox")
+    }
     both = text["file-delivery"] + "\n" + text["pdf-toolbox"]
     flag_re = re.compile(r"(?<![\w-])(--[a-z][a-z-]*)")
 
     def help_text(script, *sub):
-        res = subprocess.run([sys.executable, "-I", str(TOOLS / f"{script}.py"), *sub, "--help"],
-                             capture_output=True, text=True, encoding="utf-8", timeout=60)
+        res = subprocess.run(
+            [sys.executable, "-I", str(TOOLS / f"{script}.py"), *sub, "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
         assert res.returncode == 0, (script, sub, res.stderr[-200:])
         return res.stdout
 
@@ -1234,22 +1615,46 @@ def test_h1_skills_match_script_arguments():
     assert (images.dpi, images.fmt) == (144, "jpg") and "--dpi 144" in text["pdf-toolbox"]
     assert pdf.MAX_IMAGES_INLINE == 4 and "不超过 4 页" in text["pdf-toolbox"] and "超过 4 页" in text["pdf-toolbox"]
     assert pdf.MAX_SPLIT_INLINE == 3 and "不超过 3 份" in text["pdf-toolbox"] and "超过 3 份" in text["pdf-toolbox"]
-    assert parser.parse_args(["to-md", "a.pdf"]).default_out == pdf.TMP_DIR and "/work/tmp/<名>.md" in text["pdf-toolbox"]
-    assert "smaller=False" in source and "`smaller` 为 `false`" in text["pdf-toolbox"] and "scanned_like" in source and "pages_without_text" in source
-    assert pdf.EXIT_ENCRYPTED == 3 and pdf.EXIT_SCANNED == 4 and "退出码 3" in text["pdf-toolbox"] and "退出码 4" in text["pdf-toolbox"]
+    assert (
+        parser.parse_args(["to-md", "a.pdf"]).default_out == pdf.TMP_DIR and "/work/tmp/<名>.md" in text["pdf-toolbox"]
+    )
+    assert (
+        "smaller=False" in source
+        and "`smaller` 为 `false`" in text["pdf-toolbox"]
+        and "scanned_like" in source
+        and "pages_without_text" in source
+    )
+    assert (
+        pdf.EXIT_ENCRYPTED == 3
+        and pdf.EXIT_SCANNED == 4
+        and "退出码 3" in text["pdf-toolbox"]
+        and "退出码 4" in text["pdf-toolbox"]
+    )
     for suffix in ("_合并", "_摘录", "_删页后", "_旋转后", "_水印", "_压缩"):
         assert suffix in source and suffix in text["pdf-toolbox"], suffix
 
     # mdconv：--landscape 对 docx 与 pdf 生效，html 不受影响；成品默认进 /work/outputs；--to 可重复
-    assert "对 docx 与 pdf 生效" in md_help and "`--landscape` 对 docx 与 pdf 生效（html 不受影响）" in text["file-delivery"]
-    assert "默认 /work/outputs" in md_help and "--to docx --to pdf" in md_help and "--to docx --to pdf" in text["file-delivery"]
+    assert (
+        "对 docx 与 pdf 生效" in md_help
+        and "`--landscape` 对 docx 与 pdf 生效（html 不受影响）" in text["file-delivery"]
+    )
+    assert (
+        "默认 /work/outputs" in md_help
+        and "--to docx --to pdf" in md_help
+        and "--to docx --to pdf" in text["file-delivery"]
+    )
     assert "默认 1600" in md_help and "默认 1600 像素" in text["file-delivery"]
     # office2md / safe_unzip 的默认落点与退出码
     assert "默认 /work/tmp/<原文件名>.md" in office_help and "`/work/tmp/<原名>.md`" in text["file-delivery"]
     assert "默认 /work/tmp/<压缩包名>" in unzip_help and "默认解到 `/work/tmp/<压缩包名>`" in text["file-delivery"]
     unzip = load_tool("safe_unzip")
     office = load_tool("office2md")
-    assert unzip.EXIT_ENCRYPTED == 3 and "加密退出码 3" in text["file-delivery"] and office.EXIT_UNSUPPORTED == 2 and "退出码 2" in text["file-delivery"]
+    assert (
+        unzip.EXIT_ENCRYPTED == 3
+        and "加密退出码 3" in text["file-delivery"]
+        and office.EXIT_UNSUPPORTED == 2
+        and "退出码 2" in text["file-delivery"]
+    )
 
 
 SCENARIOS = [

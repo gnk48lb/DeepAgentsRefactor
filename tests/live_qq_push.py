@@ -46,8 +46,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_PORT = 18765
-LEN_RESOLUTION = 50          # ⑤ 里二分查找最大可发长度的精度（字符）
-PACE_SECONDS = 1.2           # ④⑤⑥ 里相邻两条之间的间隔，避免把别的用例的限频带进来
+LEN_RESOLUTION = 50  # ⑤ 里二分查找最大可发长度的精度（字符）
+PACE_SECONDS = 1.2  # ④⑤⑥ 里相邻两条之间的间隔，避免把别的用例的限频带进来
 RATE_LIMIT_WAIT_SECONDS = 65  # ④⑤ 遇到限频时的等待；③ 里“等 65 秒看是否恢复”也用它
 CONNECT_TIMEOUT_SECONDS = 60
 
@@ -77,7 +77,7 @@ results: list[tuple[int, str, bool, str]] = []
 _openid = ""
 _tag = "run"
 _seq = 0
-_sent_ok = 0                 # 本次运行里成功发出的主动消息条数（含进入审核的）
+_sent_ok = 0  # 本次运行里成功发出的主动消息条数（含进入审核的）
 
 
 def measure(key: str, value) -> None:
@@ -99,13 +99,13 @@ def scrub(text) -> str:
 
 # 错误码分类：来源 = 平台文档，全部“未实测”；T0 实测后由我回传结果，再修订 plugins/chat.py 里的正式表。
 _CODE_CLASS = {
-    40034105: "permanent",     # 无主动消息权限（平台文档，未实测）
-    40054013: "permanent",     # 用户拒绝接收（平台文档，未实测）
-    40034100: "transient",     # 频率限制（平台文档，未实测）
-    50055001: "transient",     # 要求重试（平台文档，未实测）
-    40054016: "transient",     # 机器人离线（平台文档，未实测）
-    40054005: "dedupe",        # 内容重复（平台文档，未实测）
-    40054007: "too_long",      # 内容过长（平台文档，未实测）
+    40034105: "permanent",  # 无主动消息权限（平台文档，未实测）
+    40054013: "permanent",  # 用户拒绝接收（平台文档，未实测）
+    40034100: "transient",  # 频率限制（平台文档，未实测）
+    50055001: "transient",  # 要求重试（平台文档，未实测）
+    40054016: "transient",  # 机器人离线（平台文档，未实测）
+    40054005: "dedupe",  # 内容重复（平台文档，未实测）
+    40054007: "too_long",  # 内容过长（平台文档，未实测）
     40054010: "url_rejected",  # 含不允许的链接（平台文档，未实测）
 }
 
@@ -113,14 +113,14 @@ _CODE_CLASS = {
 @dataclass
 class Outcome:
     ok: bool
-    kind: str                  # ok | audit | action_failed | rate_limit | unauthorized | network | api_unavailable | other
+    kind: str  # ok | audit | action_failed | rate_limit | unauthorized | network | api_unavailable | other
     status: int | None = None
     code: int | None = None
     message: str = ""
     trace_id: str = ""
     exc: str = ""
     elapsed: float = 0.0
-    retried: bool = False      # 遇到限频，等 65 秒后重发过一次
+    retried: bool = False  # 遇到限频，等 65 秒后重发过一次
 
     @property
     def klass(self) -> str:
@@ -131,7 +131,7 @@ class Outcome:
         if self.kind == "unauthorized":
             return "unauthorized"
         if self.kind == "action_failed":
-            return _CODE_CLASS.get(self.code, "unknown")   # 表外的码：正式实现里按 transient 处理
+            return _CODE_CLASS.get(self.code, "unknown")  # 表外的码：正式实现里按 transient 处理
         return "unknown"
 
     @property
@@ -181,14 +181,19 @@ async def send(bot, text: str) -> Outcome:
     except qq_exc.ActionFailed as e:
         return _failed("action_failed", e, t0)
     except qq_exc.NetworkError as e:
-        return Outcome(False, "network", message=scrub(getattr(e, "msg", "") or ""),
-                       exc=type(e).__name__, elapsed=time.perf_counter() - t0)
+        return Outcome(
+            False,
+            "network",
+            message=scrub(getattr(e, "msg", "") or ""),
+            exc=type(e).__name__,
+            elapsed=time.perf_counter() - t0,
+        )
     except qq_exc.ApiNotAvailable as e:
-        return Outcome(False, "api_unavailable", exc=type(e).__name__, message=scrub(e),
-                       elapsed=time.perf_counter() - t0)
+        return Outcome(
+            False, "api_unavailable", exc=type(e).__name__, message=scrub(e), elapsed=time.perf_counter() - t0
+        )
     except Exception as e:
-        return Outcome(False, "other", exc=type(e).__name__, message=scrub(e),
-                       elapsed=time.perf_counter() - t0)
+        return Outcome(False, "other", exc=type(e).__name__, message=scrub(e), elapsed=time.perf_counter() - t0)
     _sent_ok += 1
     return Outcome(True, "ok", elapsed=time.perf_counter() - t0)
 
@@ -199,8 +204,16 @@ def _failed(kind: str, e, t0: float) -> Outcome:
         trace = scrub(e.trace_id or "")
     except Exception:
         pass
-    return Outcome(False, kind, status=e.status_code, code=e.code, message=scrub(e.message or ""),
-                   trace_id=trace, exc=type(e).__name__, elapsed=time.perf_counter() - t0)
+    return Outcome(
+        False,
+        kind,
+        status=e.status_code,
+        code=e.code,
+        message=scrub(e.message or ""),
+        trace_id=trace,
+        exc=type(e).__name__,
+        elapsed=time.perf_counter() - t0,
+    )
 
 
 async def send_patient(bot, text: str) -> Outcome:
@@ -235,6 +248,7 @@ CASES: dict[int, tuple[str, object]] = {}
 
 def case(number: int, description: str):
     """装饰器：登记一个用例，运行时打印 PASS / FAIL，失败不中断其余用例。"""
+
     def deco(fn):
         async def run(bot):
             print(f"\n[Case {number}] {description}", flush=True)
@@ -249,8 +263,10 @@ def case(number: int, description: str):
                 detail = f"{type(e).__name__}: {scrub(e)[:300]}"
                 print(f"  FAIL: {detail}", flush=True)
                 results.append((number, description, False, detail))
+
         CASES[number] = (description, run)
         return run
+
     return deco
 
 
@@ -323,7 +339,9 @@ async def c3(bot):
         measure("c3_after_65s", "skipped(8条全部成功)")
         measure("c3_recovered", "n/a")
     if _sent_ok > 4:
-        print(f"  本次运行已成功主动发送 {_sent_ok} 条（>4）：旧文档里“每月只能主动发 4 条”在这个机器人 / 用户上不成立（至少不是按条数硬限）。")
+        print(
+            f"  本次运行已成功主动发送 {_sent_ok} 条（>4）：旧文档里“每月只能主动发 4 条”在这个机器人 / 用户上不成立（至少不是按条数硬限）。"
+        )
     else:
         print(f"  本次运行成功主动发送 {_sent_ok} 条（≤4）：还不能推翻“每月 4 条”的说法，要看上面的失败码。")
     assert ok_count > 0, "8 条一条都没发出去：" + (first_fail[1].brief() if first_fail else "")
@@ -370,7 +388,7 @@ async def c5(bot):
     assert bad_outcome is not None
     if bad_outcome.code != 40054007:
         print(f"  ⚠️ 超长被拒的错误码是 {bad_outcome.code}，不是文档里的 40054007；正式错误码表要按实测改。")
-    lo, hi = last_ok, first_bad          # lo 已确认可发（0 表示 500 字都不行），hi 已确认被拒
+    lo, hi = last_ok, first_bad  # lo 已确认可发（0 表示 500 字都不行），hi 已确认被拒
     while hi - lo > LEN_RESOLUTION:
         mid = (lo + hi) // 2
         o = await send_patient(bot, text_of_length(mid, "长度探针⑤二分"))
@@ -387,7 +405,9 @@ async def c5(bot):
     measure("c5_bad_code", bad_outcome.short())
     suggested = min(1500, int(0.8 * lo))
     measure("c5_suggested_push_max_chars", suggested)
-    print(f"  最大可发长度约 {lo}（精度 ±{LEN_RESOLUTION}），按决策表 SCHEDULER_PUSH_MAX_CHARS 取 min(1500, floor(0.8×{lo})) = {suggested}。")
+    print(
+        f"  最大可发长度约 {lo}（精度 ±{LEN_RESOLUTION}），按决策表 SCHEDULER_PUSH_MAX_CHARS 取 min(1500, floor(0.8×{lo})) = {suggested}。"
+    )
 
 
 @case(6, "用户关闭“允许主动发送消息”之后再发：记录错误码")
@@ -400,7 +420,9 @@ async def c6(bot):
     measure("c6_message", o.message[:100])
     measure("c6_class", o.klass)
     if not o.ok and o.klass != "permanent":
-        print("  这个码不在文档给的 permanent 组（40034105 / 40054013）里，T2 会把它按实测加进 permanent 组并标注“已实测”。")
+        print(
+            "  这个码不在文档给的 permanent 组（40034105 / 40054013）里，T2 会把它按实测加进 permanent 组并标注“已实测”。"
+        )
     assert not o.ok, "发送成功了：请先在 QQ 里关闭对机器人的“允许主动发送消息”，再用 --tag off --only 6 运行。"
 
 
@@ -455,7 +477,7 @@ def run_live(args) -> int:
     _tag = args.tag
     selected = args.only or [n for n in sorted(CASES) if n != 6]
 
-    os.chdir(ROOT)                      # nonebot.init() 从当前目录读 .env，和 bot.py 一样
+    os.chdir(ROOT)  # nonebot.init() 从当前目录读 .env，和 bot.py 一样
     import nonebot
     from nonebot.adapters.qq import Adapter as QQAdapter
     from nonebot.adapters.qq import Bot as QQBot
@@ -469,13 +491,16 @@ def run_live(args) -> int:
     async def watchdog():
         await asyncio.sleep(CONNECT_TIMEOUT_SECONDS)
         if not state["connected"]:
-            print(f"\n❌ {CONNECT_TIMEOUT_SECONDS} 秒内机器人没有连上 QQ 网关：检查 .env 里的 QQ_BOTS、网络，"
-                  "以及 bot.py 是否还在运行。", flush=True)
+            print(
+                f"\n❌ {CONNECT_TIMEOUT_SECONDS} 秒内机器人没有连上 QQ 网关：检查 .env 里的 QQ_BOTS、网络，"
+                "以及 bot.py 是否还在运行。",
+                flush=True,
+            )
             os._exit(2)
 
     @driver.on_startup
     async def _start_watchdog():
-        state["watchdog"] = asyncio.create_task(watchdog())   # 留一个引用，防止任务被回收
+        state["watchdog"] = asyncio.create_task(watchdog())  # 留一个引用，防止任务被回收
 
     @driver.on_bot_connect
     async def _on_connect(bot: QQBot):
@@ -499,7 +524,7 @@ def run_live(args) -> int:
             for n in selected:
                 await CASES[n][1](bot)
             measure("proactive_ok_in_run", _sent_ok)
-        except BaseException as e:    # 含取消：无论如何都要把已量到的值打印出来再退出
+        except BaseException as e:  # 含取消：无论如何都要把已量到的值打印出来再退出
             print(f"\n❌ 探针中断: {type(e).__name__}: {scrub(e)[:300]}", flush=True)
         finally:
             code = finish()
@@ -519,9 +544,14 @@ def main(argv=None) -> int:
     parser.add_argument("--openid", help="目标用户的 openid（--live 时必填；只显示前 8 位）")
     parser.add_argument("--tag", type=_tag_arg, default="run", help="本次运行的名字，写进输出，用来区分多次运行")
     parser.add_argument("--only", type=_only_arg, help="只运行这些用例，如 1,2,3；⑥ 只有显式写 6 才会运行")
-    parser.add_argument("--last-interaction", metavar='"YYYY-MM-DD HH:MM"',
-                        help="目标用户上一次和机器人互动的时间（本地时间），仅作备注写进输出")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"最小 NoneBot 的监听端口（默认 {DEFAULT_PORT}）")
+    parser.add_argument(
+        "--last-interaction",
+        metavar='"YYYY-MM-DD HH:MM"',
+        help="目标用户上一次和机器人互动的时间（本地时间），仅作备注写进输出",
+    )
+    parser.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help=f"最小 NoneBot 的监听端口（默认 {DEFAULT_PORT}）"
+    )
     args = parser.parse_args(argv)
     if not args.live:
         print(USAGE)
@@ -531,7 +561,10 @@ def main(argv=None) -> int:
         return 2
     if args.last_interaction:
         args.last_interaction = " ".join(args.last_interaction.split())[:40]
-    print(f"开始 QQ 主动消息探针：tag={args.tag}，目标 openid={mask_openid(args.openid)}（会给该用户发测试消息）……", flush=True)
+    print(
+        f"开始 QQ 主动消息探针：tag={args.tag}，目标 openid={mask_openid(args.openid)}（会给该用户发测试消息）……",
+        flush=True,
+    )
     return run_live(args)
 
 

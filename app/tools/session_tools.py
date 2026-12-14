@@ -146,7 +146,7 @@ def _resolve(store, session_id: str, config_: RunnableConfig | None, user_id: st
     if thread_id:
         info = store.get_session(str(thread_id), user_id=user_id)
         if info is None:
-            raise LookupError("找不到当前会话。")     # thread_id 不属于该用户：拒绝，不回落到别的会话
+            raise LookupError("找不到当前会话。")  # thread_id 不属于该用户：拒绝，不回落到别的会话
         return info
     info = store.get_session(store.get_active_session_id(user_id=user_id), user_id=user_id)
     if info is None:
@@ -198,7 +198,9 @@ def get_session_events(
         shown_last = first - 1
         cut_off = False
         for ev in events:
-            line = f"#{ev.seq} {_fmt_ts(ev.ts)} {_event_label(ev)} " + _squeeze(_event_body(ev), _event_max(single), ev.seq)
+            line = f"#{ev.seq} {_fmt_ts(ev.ts)} {_event_label(ev)} " + _squeeze(
+                _event_body(ev), _event_max(single), ev.seq
+            )
             if lines and used + len(line) + 1 > _out_max():
                 cut_off = True
                 break

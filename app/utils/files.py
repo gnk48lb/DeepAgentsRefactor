@@ -16,9 +16,9 @@ from urllib.parse import urlsplit
 
 @dataclass(frozen=True)
 class IncomingFile:
-    url: str                 # 带签名的下载地址：只在下载那一刻使用；绝不写日志 / 事件 / 回执
-    filename: str = ""       # QQ 给的原始文件名，可能为空
-    size: int = 0            # QQ 声明的大小（字节），0 = 未知
+    url: str  # 带签名的下载地址：只在下载那一刻使用；绝不写日志 / 事件 / 回执
+    filename: str = ""  # QQ 给的原始文件名，可能为空
+    size: int = 0  # QQ 声明的大小（字节），0 = 未知
     content_type: str = ""
 
 
@@ -26,9 +26,7 @@ _SUFFIX_RE = re.compile(r"\.[A-Za-z0-9]{1,10}")
 _SESSION_SUBDIR_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _FORBIDDEN_NAME_CHARS = frozenset('<>:"/\\?*|')
 _WINDOWS_RESERVED = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{i}" for i in range(1, 10)}
-    | {f"LPT{i}" for i in range(1, 10)}
+    {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
 )
 _MAX_URL_CHARS = 2048
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
@@ -105,8 +103,7 @@ def sanitize_filename(raw: Any, *, max_stem: int = 60) -> str:
         name = unicodedata.normalize("NFC", raw) if isinstance(raw, str) else ""
         name = name.replace("\\", "/").rsplit("/", 1)[-1]
         name = "".join(
-            "_" if (ch in _FORBIDDEN_NAME_CHARS or unicodedata.category(ch).startswith("C")) else ch
-            for ch in name
+            "_" if (ch in _FORBIDDEN_NAME_CHARS or unicodedata.category(ch).startswith("C")) else ch for ch in name
         )
         name = name.strip().rstrip(". ").lstrip(".").strip()
         stem, suffix = split_suffix(name)
@@ -193,7 +190,7 @@ def incoming_files_from_attachments(attachments: Any, segments: Any) -> list[Inc
     seen: set[str] = set()
     try:
         had_attachments = False
-        for att in (attachments or ()):          # 逐项迭代而不是先 list()：中途出错时仍能保留已收集到的部分
+        for att in attachments or ():  # 逐项迭代而不是先 list()：中途出错时仍能保留已收集到的部分
             had_attachments = True
             url = _field(att, "url")
             content_type = _field(att, "content_type")
@@ -207,15 +204,17 @@ def incoming_files_from_attachments(attachments: Any, segments: Any) -> list[Inc
                 size = max(0, int(_field(att, "size") or 0))
             except Exception:
                 size = 0
-            found.append(IncomingFile(
-                url=url,
-                filename=filename if isinstance(filename, str) else "",
-                size=size,
-                content_type=content_type if isinstance(content_type, str) else "",
-            ))
+            found.append(
+                IncomingFile(
+                    url=url,
+                    filename=filename if isinstance(filename, str) else "",
+                    size=size,
+                    content_type=content_type if isinstance(content_type, str) else "",
+                )
+            )
         if had_attachments:
             return found
-        for seg in (segments or ()):
+        for seg in segments or ():
             if _field(seg, "type") != "file":
                 continue
             data = _field(seg, "data")
@@ -235,17 +234,58 @@ def incoming_files_from_attachments(attachments: Any, segments: Any) -> list[Inc
 # 这个文件由 tests/smoke_qq_files.py 钉成“只依赖标准库”。
 # ══════════════════════════════════════════════════════════════════════════════
 
-DELIVERABLE_EXTS = frozenset({
-    ".md", ".markdown", ".txt", ".log", ".html", ".htm", ".docx", ".pdf", ".xlsx", ".csv", ".tsv", ".zip",
-    ".json", ".jsonl", ".yaml", ".yml", ".xml", ".toml", ".ini", ".sql", ".py", ".js", ".ts", ".sh", ".bat", ".ps1",
-    ".css", ".java", ".go", ".rs", ".c", ".cpp", ".h", ".svg", ".ipynb", ".tex",
-})
+DELIVERABLE_EXTS = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".txt",
+        ".log",
+        ".html",
+        ".htm",
+        ".docx",
+        ".pdf",
+        ".xlsx",
+        ".csv",
+        ".tsv",
+        ".zip",
+        ".json",
+        ".jsonl",
+        ".yaml",
+        ".yml",
+        ".xml",
+        ".toml",
+        ".ini",
+        ".sql",
+        ".py",
+        ".js",
+        ".ts",
+        ".sh",
+        ".bat",
+        ".ps1",
+        ".css",
+        ".java",
+        ".go",
+        ".rs",
+        ".c",
+        ".cpp",
+        ".h",
+        ".svg",
+        ".ipynb",
+        ".tex",
+    }
+)
 # 图片走原有的图片管线（缩到长边 <= 1600px 再发），不当文件交付
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 _MIME_BY_SUFFIX = {
-    ".md": "text/markdown; charset=utf-8", ".markdown": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".csv": "text/csv; charset=utf-8",
-    ".json": "application/json", ".pdf": "application/pdf", ".zip": "application/zip",
+    ".md": "text/markdown; charset=utf-8",
+    ".markdown": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".json": "application/json",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".py": "text/x-python; charset=utf-8",
@@ -258,8 +298,8 @@ def guess_mime(name: Any) -> str:
     return _MIME_BY_SUFFIX.get(suffix) or mimetypes.guess_type(f"x{suffix}")[0] or "application/octet-stream"
 
 
-_NAME_BEFORE = r"(?<![A-Za-z0-9_./\\:@-])"        # 前面不是这些：避免命中路径 / 邮箱 / 更长文件名的一部分
-_NAME_AFTER = r"(?![A-Za-z0-9_])"                   # 后面不是字母数字下划线（不能用 \w：中文紧挨着文件名时必须还能命中）
+_NAME_BEFORE = r"(?<![A-Za-z0-9_./\\:@-])"  # 前面不是这些：避免命中路径 / 邮箱 / 更长文件名的一部分
+_NAME_AFTER = r"(?![A-Za-z0-9_])"  # 后面不是字母数字下划线（不能用 \w：中文紧挨着文件名时必须还能命中）
 
 
 def defang_file_names(text: str, names: Iterable[str]) -> str:

@@ -56,7 +56,9 @@ def list_memories(user_id: str, include_all: bool = False):
     records = store.list_memories(include_inactive=include_all, user_id=user_id)
     coll = store.collection_name(user_id)
     status_label = "全量（含 superseded / deleted）" if include_all else "仅有效（active）"
-    print(f"=== 长期记忆清单 (用户: {user_id[:8] if user_id != OWNER_USER_ID else OWNER_USER_ID}, 集合: {coll}, 范围: {status_label}, 共 {len(records)} 条) ===")
+    print(
+        f"=== 长期记忆清单 (用户: {user_id[:8] if user_id != OWNER_USER_ID else OWNER_USER_ID}, 集合: {coll}, 范围: {status_label}, 共 {len(records)} 条) ==="
+    )
     if not records:
         print("未找到符合条件的记忆记录。")
         return

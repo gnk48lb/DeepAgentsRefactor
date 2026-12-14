@@ -35,7 +35,7 @@ from app.infra import lite_manifest
 DEFAULT_EXPECTED = os.path.join(config.PROJECT_ROOT, "deploy", "cloud", "expected_counts.json")
 MYSQL_TABLES = ("works", "actresses", "work_actress")
 MILVUS_KEYS = ("knowledge", "av_works", "user_memory", "user_memory_v2")
-METADATA_QUERY_LIMIT = 16384                  # Milvus 单次 query 的上限
+METADATA_QUERY_LIMIT = 16384  # Milvus 单次 query 的上限
 LOCK_HINT = "Lite 目录同一时刻只允许一个进程打开：先 sudo systemctl stop gnk48-bot，并确认没有在跑 main.py"
 
 # 只读账号只应该有 USAGE 和 SELECT；授权里出现下面任何一个词都判不是只读。
@@ -50,6 +50,7 @@ _WRITE_PRIVILEGES = (
 
 
 # ───────────────────────── 纯函数（离线可测） ─────────────────────────
+
 
 def _brief(e: Exception) -> str:
     """异常的一行描述：类名加截断到 200 字符的信息；信息里若带了数据库密码，先抹掉再截断。"""
@@ -129,9 +130,10 @@ def metadata_paths(rows) -> list:
 def find_missing_metadata_files(rows) -> list:
     """用检索时同一个解析函数把元数据路径落到 DATA_DIR 下，解析不出来或文件不存在的就是缺失。返回缺失的路径（元数据里的原样）。"""
     from app.tools import knowledge_tools  # 重依赖，用到才 import
+
     missing = []
     for rel in metadata_paths(rows):
-        with contextlib.redirect_stdout(io.StringIO()):   # _data_file 对不合规的路径会打印一条警告
+        with contextlib.redirect_stdout(io.StringIO()):  # _data_file 对不合规的路径会打印一条警告
             full = knowledge_tools._data_file(rel)
         if not full or not os.path.isfile(full):
             missing.append(rel)
@@ -173,6 +175,7 @@ def _match_n(label: str, actual, n) -> tuple:
 
 
 # ───────────────────────── 检查项（连接由调用方注入） ─────────────────────────
+
 
 def check_files() -> list:
     """a. 文件齐不齐。Milvus Lite 目录只检查存在，不在这里打开。"""
@@ -246,7 +249,9 @@ def check_mysql(conn, expected, n) -> list:
         if ok:
             results.append(("PASS", f"MySQL 账号只读（{len(lines)} 条授权里没有写类权限）"))
         else:
-            results.append(("FAIL", f"MySQL 账号不是只读，授权里有: {', '.join(hits)}（只读账号应该只有 USAGE 和 SELECT）"))
+            results.append(
+                ("FAIL", f"MySQL 账号不是只读，授权里有: {', '.join(hits)}（只读账号应该只有 USAGE 和 SELECT）")
+            )
     return results
 
 
@@ -332,7 +337,7 @@ def check_milvus(client, names, expected, n) -> list:
     for key in MILVUS_KEYS:
         name = names[key]
         label = f"Milvus {name}"
-        volatile = key.startswith("user_memory")          # 随使用变化：数量不同只记 INFO
+        volatile = key.startswith("user_memory")  # 随使用变化：数量不同只记 INFO
         try:
             exists = client.has_collection(name)
         except Exception as e:
@@ -342,7 +347,7 @@ def check_milvus(client, names, expected, n) -> list:
             results.append(("INFO" if volatile else "FAIL", f"{label}: 集合不存在"))
             continue
         try:
-            client.load_collection(name)                  # 复制过来的集合重新打开后是 released 状态
+            client.load_collection(name)  # 复制过来的集合重新打开后是 released 状态
         except Exception as e:
             results.append(("FAIL", f"{label}: load_collection 失败，{_brief(e)}"))
         try:
@@ -354,7 +359,7 @@ def check_milvus(client, names, expected, n) -> list:
         status, text = _count_result(label, actual, expected, key)
         if volatile and status == "FAIL":
             status, text = "INFO", text + "（会随使用变化，仅供参考）"
-        if key == "knowledge" and actual == 0:               # 不比快照（--no-compare）时也判
+        if key == "knowledge" and actual == 0:  # 不比快照（--no-compare）时也判
             empty_note = "迁移后的知识库不该是空的，Lite 可能没读到数据，先看手册第 5 节的路径修复（5b）"
             if status == "FAIL":
                 text += f"（{empty_note}）"
@@ -368,8 +373,12 @@ def check_milvus(client, names, expected, n) -> list:
     if "knowledge" in counts:
         kname = names["knowledge"]
         try:
-            rows = client.query(collection_name=kname, filter="id >= 0",
-                                output_fields=["source_path", "image_path"], limit=METADATA_QUERY_LIMIT)
+            rows = client.query(
+                collection_name=kname,
+                filter="id >= 0",
+                output_fields=["source_path", "image_path"],
+                limit=METADATA_QUERY_LIMIT,
+            )
         except Exception as e:
             results.append(("FAIL", f"知识库元数据路径: 读取 {kname} 失败，{_brief(e)}"))
         else:
@@ -378,16 +387,27 @@ def check_milvus(client, names, expected, n) -> list:
             if len(rows) >= METADATA_QUERY_LIMIT:
                 results.append(("INFO", f"知识库元数据路径: 条数达到单次查询上限 {METADATA_QUERY_LIMIT}，后面的没检查"))
             if not paths:
-                results.append(("INFO", f"知识库元数据路径: {kname} 里没有可检查的行（没读到带 source_path / image_path 的行），没检查"))
+                results.append(
+                    (
+                        "INFO",
+                        f"知识库元数据路径: {kname} 里没有可检查的行（没读到带 source_path / image_path 的行），没检查",
+                    )
+                )
             elif missing:
                 shown = "；".join(p[:120] for p in missing[:5])
-                results.append(("FAIL", f"知识库元数据路径: {len(paths)} 个不同路径里 {len(missing)} 个在 DATA_DIR 下找不到文件，例如: {shown}"))
+                results.append(
+                    (
+                        "FAIL",
+                        f"知识库元数据路径: {len(paths)} 个不同路径里 {len(missing)} 个在 DATA_DIR 下找不到文件，例如: {shown}",
+                    )
+                )
             else:
                 results.append(("PASS", f"知识库元数据路径: {len(paths)} 个不同路径都能解析到真实文件"))
     return results
 
 
 # ───────────────────────── 真实连接（测试里整体替换） ─────────────────────────
+
 
 def milvus_collection_names() -> dict:
     """快照里的键 → 真实的集合名（与 app/memory/store.py 里 owner 记忆集合的命名一致）。"""
@@ -401,15 +421,21 @@ def milvus_collection_names() -> dict:
 
 def _connect_mysql():
     import pymysql
+
     return pymysql.connect(
-        host=config.MYSQL_HOST, port=int(config.MYSQL_PORT), user=config.MYSQL_USER,
-        password=config.MYSQL_PASSWORD, database=config.MYSQL_DATABASE, charset="utf8mb4",
+        host=config.MYSQL_HOST,
+        port=int(config.MYSQL_PORT),
+        user=config.MYSQL_USER,
+        password=config.MYSQL_PASSWORD,
+        database=config.MYSQL_DATABASE,
+        charset="utf8mb4",
         connect_timeout=10,
     )
 
 
 def _connect_neo4j():
     from neo4j import GraphDatabase
+
     driver = GraphDatabase.driver(config.NEO4J_URI, auth=(config.NEO4J_USER, config.NEO4J_PASSWORD))
     try:
         driver.verify_connectivity()
@@ -421,22 +447,31 @@ def _connect_neo4j():
 
 def _open_milvus():
     from app.infra import milvus_client
+
     return milvus_client.get_client()
 
 
 def _close_milvus():
     from app.infra import milvus_client
+
     milvus_client.close_client()
 
 
 # ───────────────────────── 入口 ─────────────────────────
 
+
 def _parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="云端数据校验（只读）：文件、Milvus Lite / Neo4j / MySQL 的数量、MySQL 账号权限、知识库元数据路径。")
-    parser.add_argument("--expected", default=DEFAULT_EXPECTED,
-                        help="期望数量的 JSON，默认 deploy/cloud/expected_counts.json（相对仓库根目录，不依赖当前目录）")
-    parser.add_argument("--no-compare", action="store_true", help="不和快照比数量（与 work.jsonl 互相印证和只读账号检查仍然做）")
+        description="云端数据校验（只读）：文件、Milvus Lite / Neo4j / MySQL 的数量、MySQL 账号权限、知识库元数据路径。"
+    )
+    parser.add_argument(
+        "--expected",
+        default=DEFAULT_EXPECTED,
+        help="期望数量的 JSON，默认 deploy/cloud/expected_counts.json（相对仓库根目录，不依赖当前目录）",
+    )
+    parser.add_argument(
+        "--no-compare", action="store_true", help="不和快照比数量（与 work.jsonl 互相印证和只读账号检查仍然做）"
+    )
     parser.add_argument("--skip-milvus", action="store_true", help="跳过 Milvus Lite 各项")
     parser.add_argument("--skip-neo4j", action="store_true", help="跳过 Neo4j 各项")
     parser.add_argument("--skip-mysql", action="store_true", help="跳过 MySQL 各项")
@@ -452,9 +487,11 @@ def main(argv=None) -> int:
             tally[status] += 1
             print(f"[{status}] {text}")
 
-    print(f"目标: Neo4j {config.NEO4J_URI}（用户 {config.NEO4J_USER}）；"
-          f"MySQL {config.MYSQL_HOST}:{config.MYSQL_PORT}/{config.MYSQL_DATABASE}（用户 {config.MYSQL_USER}）；"
-          f"Milvus {_rel(config.MILVUS_DB_PATH)}")
+    print(
+        f"目标: Neo4j {config.NEO4J_URI}（用户 {config.NEO4J_USER}）；"
+        f"MySQL {config.MYSQL_HOST}:{config.MYSQL_PORT}/{config.MYSQL_DATABASE}（用户 {config.MYSQL_USER}）；"
+        f"Milvus {_rel(config.MILVUS_DB_PATH)}"
+    )
 
     expected = None
     if args.no_compare:
@@ -520,7 +557,7 @@ def main(argv=None) -> int:
             emit([("PASS" if note.startswith("Milvus Lite") else "INFO", note)])
             client = None
             unfixed = find_unfixed_lite()
-            if unfixed:                                       # 没修路径的 Lite 在 Linux 上读不到数据，不去打开它
+            if unfixed:  # 没修路径的 Lite 在 Linux 上读不到数据，不去打开它
                 emit([("FAIL", f"Milvus: 没有打开 Lite。{lite_manifest.unfixed_message(unfixed)}")])
             else:
                 try:
@@ -534,7 +571,7 @@ def main(argv=None) -> int:
                     emit(check_milvus(client, milvus_collection_names(), _section(expected, "milvus"), n))
                 finally:
                     try:
-                        _close_milvus()                   # 释放 Lite 的文件锁
+                        _close_milvus()  # 释放 Lite 的文件锁
                     except Exception:
                         pass
 

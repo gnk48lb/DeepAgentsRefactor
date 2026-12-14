@@ -10,6 +10,7 @@ AsyncSqliteSaver / SessionStore，驱动真实的 chat_service.process_message�
 自成一体：夹具改写自 smoke_steering.py，不 import 其他 smoke 文件（它们在 import 时会改 sys.modules）。
 本文件在 import 时用 sys.modules 桩替换 orchestrator / memory / startup，必须登记在 tests/_lanes.py 的 ISOLATED。
 """
+
 import asyncio
 import os
 import shutil
@@ -42,6 +43,7 @@ def _stub(pkg, name, **attrs):
     for k, v in attrs.items():
         setattr(m, k, v)
     import sys
+
     sys.modules[m.__name__] = m
     setattr(pkg, name, m)
     return m
@@ -82,6 +84,7 @@ register_harness_profile(
 
 class ProgressChatModel(BaseChatModel):
     """steps 依次返回（AIMessage / str）；handler(messages) 优先；pauses[i] 是第 i 次调用前先睡多久（秒）。"""
+
     steps: list[Any] = []
     pauses: list[float] = []
     handler: Any | None = None
@@ -109,8 +112,14 @@ class ProgressChatModel(BaseChatModel):
 
 def task_step(text: str = "", kind: str = "KnowledgeAgent", id_: str = "c1") -> AIMessage:
     content = ([{"type": "text", "text": text}] if text else []) + [
-        {"type": "tool_use", "id": id_, "name": "task", "input": {"description": "d", "subagent_type": kind}}]
-    return AIMessage(content=content, tool_calls=[{"name": "task", "args": {"description": "d", "subagent_type": kind}, "id": id_, "type": "tool_call"}])
+        {"type": "tool_use", "id": id_, "name": "task", "input": {"description": "d", "subagent_type": kind}}
+    ]
+    return AIMessage(
+        content=content,
+        tool_calls=[
+            {"name": "task", "args": {"description": "d", "subagent_type": kind}, "id": id_, "type": "tool_call"}
+        ],
+    )
 
 
 class _Env:
@@ -151,7 +160,10 @@ def install(env, main_steps=None, *, main_pauses=(), handler=None, sub_pause=1.0
     sub = {"name": "KnowledgeAgent", "description": "查资料", "system_prompt": "x", "tools": [], "model": sub_model}
     main = ProgressChatModel(steps=list(main_steps or []), pauses=list(main_pauses), handler=handler)
     agent = create_deep_agent(
-        model=main, tools=[], subagents=[sub], checkpointer=env.saver,
+        model=main,
+        tools=[],
+        subagents=[sub],
+        checkpointer=env.saver,
         middleware=[
             ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"),
             image_stash.build_vision_hydration_middleware(),
@@ -190,7 +202,7 @@ async def test_slow_delegation_progress_arrives_before_final_reply(stack):
     reply, t_end = await say("帮我查X", sink=sink)
     assert reply.text == "最终回答。"
     assert [t for _, t in got] == ["我先查一下资料，稍等。"], got
-    assert got[0][0] < t_end                                          # 进度先到；wake 返回前已收敛，没有拖到最终回复之后
+    assert got[0][0] < t_end  # 进度先到；wake 返回前已收敛，没有拖到最终回复之后
 
 
 async def test_template_fallback_when_model_wrote_nothing(stack):
@@ -205,7 +217,7 @@ async def test_quick_delegation_sends_nothing(stack, monkeypatch):
     install(stack, [task_step("我先查一下资料，稍等。"), "最终回答。"], sub_pause=0.05)
     got, sink = collector()
     reply, _ = await say("帮我查X", sink=sink)
-    await asyncio.sleep(1.5)                                          # 越过原定到期时间：撤销必须是真的撤销
+    await asyncio.sleep(1.5)  # 越过原定到期时间：撤销必须是真的撤销
     assert reply.text == "最终回答。" and got == []
 
 
@@ -227,7 +239,7 @@ async def test_silent_when_inactive(stack, monkeypatch, variant):
     install(stack, [task_step("我先查一下资料，稍等。"), "最终回答。"], sub_pause=1.0)
     got, sink = collector()
     reply, _ = await say("帮我查X", sink=None if variant == "no_sink" else sink)
-    assert reply.text == "最终回答。" and got == []                      # 中间件已挂在图上，但 wake 没有创建 channel → 什么都不发
+    assert reply.text == "最终回答。" and got == []  # 中间件已挂在图上，但 wake 没有创建 channel → 什么都不发
 
 
 async def test_stop_cancels_pending_progress(stack, monkeypatch):
@@ -239,15 +251,19 @@ async def test_stop_cancels_pending_progress(stack, monkeypatch):
         turn = asyncio.create_task(cs.process_message("帮我查X", None, identity=ID))
     finally:
         cs.reset_progress_sink(token)
-    await asyncio.sleep(0.6)                                          # 委派已开始，进度还在延迟期里
+    await asyncio.sleep(0.6)  # 委派已开始，进度还在延迟期里
     await cs.process_message("/stop", None, identity=ID)
     await asyncio.wait_for(turn, 15)
-    await asyncio.sleep(2.5)                                          # 越过原定到期时间
+    await asyncio.sleep(2.5)  # 越过原定到期时间
     assert got == [], got
 
 
 async def test_sink_failure_is_harmless_and_breaks_the_turn(stack):
-    install(stack, [task_step("先查资料，稍等。", id_="c1"), task_step("再查路线，稍等。", id_="c2"), "最终回答。"], sub_pause=0.8)
+    install(
+        stack,
+        [task_step("先查资料，稍等。", id_="c1"), task_step("再查路线，稍等。", id_="c2"), "最终回答。"],
+        sub_pause=0.8,
+    )
     calls: list = []
 
     async def bad_sink(text: str) -> None:
@@ -256,7 +272,7 @@ async def test_sink_failure_is_harmless_and_breaks_the_turn(stack):
 
     reply, _ = await say("帮我查X", sink=bad_sink)
     assert reply.text == "最终回答。"
-    assert len(calls) == 1                                            # 熔断：第二次委派不再尝试
+    assert len(calls) == 1  # 熔断：第二次委派不再尝试
 
 
 async def test_progress_text_is_never_the_final_reply(stack):
@@ -267,12 +283,18 @@ async def test_progress_text_is_never_the_final_reply(stack):
 
 
 async def test_two_users_do_not_cross_talk(stack):
-    def handler(messages):                                            # 看到工具结果就收尾，否则委派一次（两个并发的轮共用一个脚本）
-        return AIMessage(content="最终回答。") if isinstance(messages[-1], ToolMessage) else task_step("我先查一下资料，稍等。")
+    def handler(messages):  # 看到工具结果就收尾，否则委派一次（两个并发的轮共用一个脚本）
+        return (
+            AIMessage(content="最终回答。")
+            if isinstance(messages[-1], ToolMessage)
+            else task_step("我先查一下资料，稍等。")
+        )
 
     install(stack, handler=handler, sub_pause=1.0)
     got1, sink1 = collector()
     got2, sink2 = collector()
-    (r1, _), (r2, _) = await asyncio.gather(say("问题一", identity=U1, sink=sink1), say("问题二", identity=U2, sink=sink2))
+    (r1, _), (r2, _) = await asyncio.gather(
+        say("问题一", identity=U1, sink=sink1), say("问题二", identity=U2, sink=sink2)
+    )
     assert r1.text.endswith("最终回答。") and r2.text.endswith("最终回答。")
     assert [t for _, t in got1] == ["我先查一下资料，稍等。"] and [t for _, t in got2] == ["我先查一下资料，稍等。"]

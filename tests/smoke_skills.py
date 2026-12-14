@@ -4,6 +4,7 @@ tests/smoke_skills.py
 Skills 离线冒烟测试：验证 skills/*/SKILL.md 规范与 app/agents/skills.py backend 装配。
 不依赖外部服务、不需要任何 API Key。
 """
+
 import asyncio
 import glob
 import hashlib
@@ -66,8 +67,12 @@ def run_member_checks() -> bool:
 
     name_regex = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
     files = sorted(glob.glob(os.path.join(SKILLS_MEMBER_DIR, "*", "SKILL.md")))
-    check({os.path.basename(os.path.dirname(f)) for f in files} == {"matplotlib-chart", "data-analysis", "file-delivery", "pdf-toolbox"},
-          "skills_member/ 恰好有 matplotlib-chart、data-analysis、file-delivery 与 pdf-toolbox", str(files))
+    check(
+        {os.path.basename(os.path.dirname(f)) for f in files}
+        == {"matplotlib-chart", "data-analysis", "file-delivery", "pdf-toolbox"},
+        "skills_member/ 恰好有 matplotlib-chart、data-analysis、file-delivery 与 pdf-toolbox",
+        str(files),
+    )
     for sf in files:
         skill = os.path.basename(os.path.dirname(sf))
         raw = open(sf, "rb").read()
@@ -79,7 +84,10 @@ def run_member_checks() -> bool:
         except Exception as e:
             check(False, f"{skill}: frontmatter 解析", str(e))
             continue
-        check(fm.get("name") == skill and bool(name_regex.match(str(fm.get("name")))), f"{skill}: name 与目录名一致且格式正确")
+        check(
+            fm.get("name") == skill and bool(name_regex.match(str(fm.get("name")))),
+            f"{skill}: name 与目录名一致且格式正确",
+        )
         desc = fm.get("description")
         check(isinstance(desc, str) and 0 < len(desc.strip()) <= 1024, f"{skill}: description 非空且 ≤ 1024")
         bad = [w for w in _MEMBER_FORBIDDEN_WORDS if w in text]
@@ -87,7 +95,10 @@ def run_member_checks() -> bool:
         if skill == "matplotlib-chart":
             check("/work/outputs/" in text and "plt.show" in text, f"{skill}: 含 /work/outputs/ 与 plt.show 禁令")
         elif skill == "data-analysis":
-            check("/work" in text and "仅当 CodeAgent 的运行环境说明写明沙箱可以联网" in text, f"{skill}: 围绕 /work，且联网相关句子是有条件的")
+            check(
+                "/work" in text and "仅当 CodeAgent 的运行环境说明写明沙箱可以联网" in text,
+                f"{skill}: 围绕 /work，且联网相关句子是有条件的",
+            )
         elif skill == "file-delivery":
             # 文件成果交付（PR 3）：规格 6.4 要求覆盖的要点，逐条核对一个特征短语；脚本参数是否与实际一致由 smoke_delivery_tools 的 H1 核对
             needles = {
@@ -95,7 +106,11 @@ def run_member_checks() -> bool:
                 "不支持清单与话术": ("该需求不在支持范围", "OCR", "旧版 doc / ppt"),
                 "路径约定": ("/work/tmp/", "/work/outputs/", "顶层"),
                 "命名规则": ("≤ 40 字", "泛名"),
-                "文档配图存 /work/tmp 并覆盖绘图技能的保存路径": ('savefig("/work/tmp/xxx.png"', "matplotlib-chart", "以本条为准"),
+                "文档配图存 /work/tmp 并覆盖绘图技能的保存路径": (
+                    'savefig("/work/tmp/xxx.png"',
+                    "matplotlib-chart",
+                    "以本条为准",
+                ),
                 "mdconv 调用": ("/opt/delivery/mdconv.py", "--to docx --to pdf", "--landscape", "images_missing"),
                 "写 Markdown 的规则": ("列表和表格前必须留空行", "emoji"),
                 "回读校验与版式只能做结构校验": ("python-docx", "inline_shapes", "无法渲染 docx"),
@@ -112,7 +127,16 @@ def run_member_checks() -> bool:
                 check(not missing, f"{skill}: 覆盖“{label}”", str(missing))
         elif skill == "pdf-toolbox":
             needles = {
-                "子命令速查与页范围语法": ("/opt/delivery/pdftool.py", "1-3,5,8-", "merge", "split", "extract", "delete", "rotate", "to-md"),
+                "子命令速查与页范围语法": (
+                    "/opt/delivery/pdftool.py",
+                    "1-3,5,8-",
+                    "merge",
+                    "split",
+                    "extract",
+                    "delete",
+                    "rotate",
+                    "to-md",
+                ),
                 "水印参数": ("--text", "--opacity", "--angle", "--size", "--tile"),
                 "压缩尽力而为并如实报告": ("尽力而为", "before", "after", "smaller"),
                 "转图规则": ("不超过 4 页", "超过 4 页", "zip -j", "原始分辨率"),
@@ -125,27 +149,43 @@ def run_member_checks() -> bool:
     # 后端装配：member 的 /skills/ 是只读后端、根目录是 skills_member/；owner 的不变
     member_backend = build_member_skills_backend()
     route = member_backend.routes[SKILLS_ROUTE]
-    check(isinstance(route, ReadOnlyFilesystemBackend) and os.path.realpath(str(route.cwd)) == os.path.realpath(SKILLS_MEMBER_DIR),
-          "build_member_skills_backend: /skills/ 是只读后端且指向 skills_member/")
+    check(
+        isinstance(route, ReadOnlyFilesystemBackend)
+        and os.path.realpath(str(route.cwd)) == os.path.realpath(SKILLS_MEMBER_DIR),
+        "build_member_skills_backend: /skills/ 是只读后端且指向 skills_member/",
+    )
     owner_route = build_skills_backend().routes[SKILLS_ROUTE]
-    check(not isinstance(owner_route, ReadOnlyFilesystemBackend) and os.path.realpath(str(owner_route.cwd)) == os.path.realpath(SKILLS_DIR),
-          "build_skills_backend（owner）不变：可写后端、指向 skills/")
+    check(
+        not isinstance(owner_route, ReadOnlyFilesystemBackend)
+        and os.path.realpath(str(owner_route.cwd)) == os.path.realpath(SKILLS_DIR),
+        "build_skills_backend（owner）不变：可写后端、指向 skills/",
+    )
 
     # ReadOnlyFilesystemBackend：全部写类方法都返回带 error 的结果，磁盘上没有任何变化
     snap_member, snap_owner = _tree_hashes(SKILLS_MEMBER_DIR), _tree_hashes(SKILLS_DIR)
     ro = ReadOnlyFilesystemBackend(root_dir=SKILLS_MEMBER_DIR, virtual_mode=True)
     target = "/matplotlib-chart/SKILL.md"
     results = {
-        "write": ro.write(target, "pwned"), "awrite": asyncio.run(ro.awrite(target, "pwned")),
-        "edit": ro.edit(target, "matplotlib", "pwned"), "aedit": asyncio.run(ro.aedit(target, "matplotlib", "pwned")),
-        "delete": ro.delete(target), "adelete": asyncio.run(ro.adelete(target)),
+        "write": ro.write(target, "pwned"),
+        "awrite": asyncio.run(ro.awrite(target, "pwned")),
+        "edit": ro.edit(target, "matplotlib", "pwned"),
+        "aedit": asyncio.run(ro.aedit(target, "matplotlib", "pwned")),
+        "delete": ro.delete(target),
+        "adelete": asyncio.run(ro.adelete(target)),
     }
     for name, res in results.items():
         check(bool(res.error) and "只读" in res.error, f"ReadOnly.{name} 返回只读错误", repr(res))
-    for name, res in (("upload_files", ro.upload_files([(target, b"pwned"), ("/new.md", b"x")])),
-                      ("aupload_files", asyncio.run(ro.aupload_files([(target, b"pwned")])))):
-        check(res and all(r.error and "只读" in r.error for r in res), f"ReadOnly.{name} 每一项都返回只读错误", repr(res))
-    check(_tree_hashes(SKILLS_MEMBER_DIR) == snap_member and _tree_hashes(SKILLS_DIR) == snap_owner, "写类方法之后磁盘上没有任何变化")
+    for name, res in (
+        ("upload_files", ro.upload_files([(target, b"pwned"), ("/new.md", b"x")])),
+        ("aupload_files", asyncio.run(ro.aupload_files([(target, b"pwned")]))),
+    ):
+        check(
+            res and all(r.error and "只读" in r.error for r in res), f"ReadOnly.{name} 每一项都返回只读错误", repr(res)
+        )
+    check(
+        _tree_hashes(SKILLS_MEMBER_DIR) == snap_member and _tree_hashes(SKILLS_DIR) == snap_owner,
+        "写类方法之后磁盘上没有任何变化",
+    )
     check(not (Path(SKILLS_MEMBER_DIR) / "new.md").exists(), "没有新建文件")
 
     # 读类方法仍可用
@@ -153,15 +193,22 @@ def run_member_checks() -> bool:
     entries = listing.entries if hasattr(listing, "entries") else listing
     check(any("matplotlib-chart" in str(e) for e in (entries or [])), "ReadOnly.ls 仍可用", repr(listing))
     read = ro.read(target)
-    content = getattr(getattr(read, "file_data", None), "get", lambda *_: "")("content", "") if isinstance(getattr(read, "file_data", None), dict) else str(read)
+    content = (
+        getattr(getattr(read, "file_data", None), "get", lambda *_: "")("content", "")
+        if isinstance(getattr(read, "file_data", None), dict)
+        else str(read)
+    )
     check("/work/outputs/" in content, "ReadOnly.read 仍可用", repr(read)[:120])
-    check(ro.grep("plt.show", "/") is not None and ro.glob("*/SKILL.md", "/") is not None, "ReadOnly.grep / glob 仍可用")
+    check(
+        ro.grep("plt.show", "/") is not None and ro.glob("*/SKILL.md", "/") is not None, "ReadOnly.grep / glob 仍可用"
+    )
     dl = ro.download_files([target])
     check(dl and dl[0].content and b"/work/outputs/" in dl[0].content, "ReadOnly.download_files 仍可用")
 
     # 经 CompositeBackend 做路径穿越：读 / 写 / 列目录都拿不到 skills_member/ 之外的东西
     marker_root = Path(SKILLS_MEMBER_DIR).parent
     before_root = sorted(p.name for p in marker_root.iterdir())
+
     def attempt(fn):
         """返回 (结果文本, 是否被拦截)：路径穿越要么抛 ValueError（Path traversal not allowed），要么返回带 error 的结果。"""
         try:
@@ -177,9 +224,16 @@ def run_member_checks() -> bool:
         shown, blocked = attempt(lambda: member_backend.write(path, "pwned"))
         check(blocked, f"写 {path} 被拒绝", shown[:120])
     shown, _ = attempt(lambda: member_backend.ls("/skills/.."))
-    check(not any(w in shown for w in ("pyproject.toml", "main.py", ".env", "README.md")), "列 /skills/.. 看不到项目根目录", shown[:160])
+    check(
+        not any(w in shown for w in ("pyproject.toml", "main.py", ".env", "README.md")),
+        "列 /skills/.. 看不到项目根目录",
+        shown[:160],
+    )
     check(sorted(p.name for p in marker_root.iterdir()) == before_root, "穿越尝试没有在项目根目录里留下任何文件")
-    check(_tree_hashes(SKILLS_MEMBER_DIR) == snap_member and _tree_hashes(SKILLS_DIR) == snap_owner, "穿越尝试之后两个技能目录都没变")
+    check(
+        _tree_hashes(SKILLS_MEMBER_DIR) == snap_member and _tree_hashes(SKILLS_DIR) == snap_owner,
+        "穿越尝试之后两个技能目录都没变",
+    )
     return ok
 
 

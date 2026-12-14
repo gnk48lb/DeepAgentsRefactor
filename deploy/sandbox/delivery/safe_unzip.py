@@ -53,8 +53,8 @@ def cap_list(items, limit=MAX_LIST):
 MIB = 1024 * 1024
 DEFAULT_MAX_FILES = 200
 DEFAULT_MAX_MB = 200
-MAX_SINGLE_BYTES = 100 * MIB          # 单个文件解压后的上限
-RATIO_CHECK_MIN_BYTES = 10 * MIB      # 单个文件解压后超过它才检查压缩比
+MAX_SINGLE_BYTES = 100 * MIB  # 单个文件解压后的上限
+RATIO_CHECK_MIN_BYTES = 10 * MIB  # 单个文件解压后超过它才检查压缩比
 MAX_RATIO = 200
 CHUNK = 64 * 1024
 EXIT_ENCRYPTED = 3
@@ -208,7 +208,7 @@ def run(argv=None):
         for info in infos:
             name, was_fixed = fix_name(info)
             if name.endswith("/"):
-                continue                                           # 目录条目：文件落盘时会自己建目录
+                continue  # 目录条目：文件落盘时会自己建目录
             if is_junk(name):
                 filtered += 1
                 continue
@@ -226,9 +226,14 @@ def run(argv=None):
             plan.append((info, rel))
             fixed += 1 if was_fixed else 0
         if len(plan) > args.max_files:
-            raise ToolError(f"压缩包里有 {len(plan)} 个文件，超过上限 {args.max_files}；请让用户拆分后再发，或把 --max-files 调大。")
+            raise ToolError(
+                f"压缩包里有 {len(plan)} 个文件，超过上限 {args.max_files}；请让用户拆分后再发，或把 --max-files 调大。"
+            )
 
-        stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.splitext(os.path.basename(args.archive))[0]).strip(" .") or "archive"
+        stem = (
+            re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.splitext(os.path.basename(args.archive))[0]).strip(" .")
+            or "archive"
+        )
         root = _pick_dir(args.dir, stem)
         created = not os.path.exists(root)
         os.makedirs(root, exist_ok=True)
@@ -246,8 +251,15 @@ def run(argv=None):
     listed, note = cap_list(outputs)
     shown_skipped, skipped_note = cap_list(skipped)
     result = {
-        "ok": True, "dir": root, "outputs": listed, "file_count": len(outputs), "total_bytes": total,
-        "skipped": shown_skipped, "filtered": filtered, "fixed_names": fixed, "warnings": warnings,
+        "ok": True,
+        "dir": root,
+        "outputs": listed,
+        "file_count": len(outputs),
+        "total_bytes": total,
+        "skipped": shown_skipped,
+        "filtered": filtered,
+        "fixed_names": fixed,
+        "warnings": warnings,
     }
     if note:
         result["outputs_note"] = note

@@ -29,6 +29,7 @@ def _strip_urls(text: str) -> str:
         return text
     return URL_REGEX.sub("（链接已省略）", text)
 
+
 driver = get_driver()
 
 # 同类“被忽略”的日志限频：群聊 / 频道消息可能很多，每类每 60 秒最多打一行，别刷屏
@@ -43,6 +44,7 @@ def _log_ignored(kind: str, message: str) -> None:
         return
     _last_ignored_log[kind] = now
     print(message)
+
 
 def _make_image_segment(url: str) -> MessageSegment:
     """
@@ -60,18 +62,19 @@ def _make_image_segment(url: str) -> MessageSegment:
             return MessageSegment.text("[图片发送失败]")
     return MessageSegment.image(url)
 
+
 # ── 主动推送（定时任务到点后由 scheduler_service 调用）──
 # 错误码表：ActionFailed.code -> PushError.kind。“来源”是依据，“实测”指 tests/live_qq_push.py 在真机上是否触发过：
 # 2026-11-26 的第一轮真机探针里，无 msg_id 的主动文本能发出，没有触发过下面任何一个错误码，所以全部是平台文档的说法、未实测；
 # 用户关闭“允许主动发送消息”之后的错误码那一项（用例 ⑥）那次也没量到（发送仍然成功），permanent 组仍是文档值。
 _PUSH_CODE_KINDS = {
-    40034105: "permanent",     # 无主动消息权限                来源：平台文档    实测：否
-    40054013: "permanent",     # 用户拒绝接收                  来源：平台文档    实测：否
-    40034100: "transient",     # 频率限制                      来源：平台文档    实测：否（连发 8 条没有触发）
-    50055001: "transient",     # 服务端要求重试                来源：平台文档    实测：否
-    40054016: "transient",     # 机器人离线                    来源：平台文档    实测：否
-    40054005: "dedupe",        # 内容重复                      来源：平台文档    实测：否（间隔 1 秒的相同内容没有被去重）
-    40054007: "too_long",      # 内容过长                      来源：平台文档    实测：否（4000 字可发）
+    40034105: "permanent",  # 无主动消息权限                来源：平台文档    实测：否
+    40054013: "permanent",  # 用户拒绝接收                  来源：平台文档    实测：否
+    40034100: "transient",  # 频率限制                      来源：平台文档    实测：否（连发 8 条没有触发）
+    50055001: "transient",  # 服务端要求重试                来源：平台文档    实测：否
+    40054016: "transient",  # 机器人离线                    来源：平台文档    实测：否
+    40054005: "dedupe",  # 内容重复                      来源：平台文档    实测：否（间隔 1 秒的相同内容没有被去重）
+    40054007: "too_long",  # 内容过长                      来源：平台文档    实测：否（4000 字可发）
     40054010: "url_rejected",  # 含不允许的链接                来源：平台文档    实测：否（https 链接与裸域名都没被拒）
 }
 # 表外的 ActionFailed 一律按 transient 处理（有次数与时间上限）。适配器里另有几类不是 ActionFailed 的情况：
@@ -106,7 +109,7 @@ async def _qq_push(openid: str, text: str) -> None:
     try:
         await bot.send_to_c2c(openid=openid, message=_strip_urls(text))
     except qq_exc.AuditException:
-        return                                              # 进入审核：平台已受理
+        return  # 进入审核：平台已受理
     except qq_exc.RateLimitException as e:
         print(f"[plugins.chat] 主动推送被限频 openid={tag} code={e.code}")
         raise PushError("transient", e.code, "rate limited") from None
@@ -116,8 +119,12 @@ async def _qq_push(openid: str, text: str) -> None:
     except qq_exc.ActionFailed as e:
         if e.status_code in (201, 202):
             return
-        print(f"[plugins.chat] 主动推送失败 openid={tag} status={e.status_code} code={e.code} message={scrub(e.message)!r}")
-        raise PushError(_PUSH_CODE_KINDS.get(e.code, "transient"), e.code, f"status={e.status_code} {scrub(e.message)}") from None
+        print(
+            f"[plugins.chat] 主动推送失败 openid={tag} status={e.status_code} code={e.code} message={scrub(e.message)!r}"
+        )
+        raise PushError(
+            _PUSH_CODE_KINDS.get(e.code, "transient"), e.code, f"status={e.status_code} {scrub(e.message)}"
+        ) from None
     except (qq_exc.NetworkError, qq_exc.ApiNotAvailable) as e:
         print(f"[plugins.chat] 主动推送网络 / 接口不可用 openid={tag} {type(e).__name__}")
         raise PushError("transient", None, type(e).__name__) from None
@@ -134,15 +141,19 @@ async def _qq_push(openid: str, text: str) -> None:
 # 这里依赖适配器的内部接口（Bot._request：加鉴权头、401 时刷新令牌重试一次、把错误映射成 ActionFailed 等；QQMessageEvent._reply_seq），
 # 升级适配器前先跑 tests/smoke_session_archive.py 的适配器契约用例。不读取 AppID / Secret / token。
 _FILE_UPLOAD_TIMEOUT_SECONDS = 60.0
-_EXPORT_FAILED_TEXT = "导出文件发送失败，请稍后重试。"      # 文字里不要出现文件名：.md 是合法顶级域名，可能被当成域名而整条被拒
+_EXPORT_FAILED_TEXT = (
+    "导出文件发送失败，请稍后重试。"  # 文字里不要出现文件名：.md 是合法顶级域名，可能被当成域名而整条被拒
+)
 
 # ── 对话里的文件交付（cloud：CodeAgent 把成品文件发给用户；ChatReply.atomic_files 为 False）──
 # 被动回复对同一条入站消息有次数上限（平台文档摘录写 5 次、开源实现按 4 次，取保守的 config.QQ_PASSIVE_REPLY_LIMIT，默认 4），
 # 其中 1 次被文字消息占用，所以最多发 QQ_PASSIVE_REPLY_LIMIT - 1 个文件。
-_DELIVERY_UPLOAD_TIMEOUT_SECONDS = 90.0      # 真机实测 5 MiB 上传约 5 秒、耗时随体积近似线性；90 秒绰绰有余
-_FILE_SEND_INTERVAL_SECONDS = 0.5            # 相邻两条消息的间隔：真机 burst 探针用的就是 0.5 s，1 条文字 + 3 个文件全部成功
-_DELIVERY_FAILED_HINT = "有文件没能发送成功，可以稍后让我重新发送。"      # 文字里不得出现任何带后缀的文件名（原因同 _EXPORT_FAILED_TEXT）
-_ZIP_RETRY_SKIP_STATUS = frozenset({401, 408, 429})      # 鉴权 / 超时 / 限频：打成 zip 也没用
+_DELIVERY_UPLOAD_TIMEOUT_SECONDS = 90.0  # 真机实测 5 MiB 上传约 5 秒、耗时随体积近似线性；90 秒绰绰有余
+_FILE_SEND_INTERVAL_SECONDS = 0.5  # 相邻两条消息的间隔：真机 burst 探针用的就是 0.5 s，1 条文字 + 3 个文件全部成功
+_DELIVERY_FAILED_HINT = (
+    "有文件没能发送成功，可以稍后让我重新发送。"  # 文字里不得出现任何带后缀的文件名（原因同 _EXPORT_FAILED_TEXT）
+)
+_ZIP_RETRY_SKIP_STATUS = frozenset({401, 408, 429})  # 鉴权 / 超时 / 限频：打成 zip 也没用
 
 
 async def _upload_c2c_file(bot: QQBot, openid: str, file, *, timeout: float = _FILE_UPLOAD_TIMEOUT_SECONDS) -> str:
@@ -177,8 +188,12 @@ def _log_file_error(openid: str, stage: str, exc: BaseException, *, label: str =
     """日志里 openid 只显示前 8 位；绝不打印令牌、base64 或文件正文：非 ActionFailed 的异常只记类型名。"""
     tag = openid[:8]
     if isinstance(exc, qq_exc.ActionFailed):
-        message = " ".join(str(getattr(exc, "message", "") or "").replace(openid, tag).split())[:_PUSH_LOG_MESSAGE_CHARS]
-        print(f"[plugins.chat] {label}{stage}失败 openid={tag} status={exc.status_code} code={exc.code} message={message!r}")
+        message = " ".join(str(getattr(exc, "message", "") or "").replace(openid, tag).split())[
+            :_PUSH_LOG_MESSAGE_CHARS
+        ]
+        print(
+            f"[plugins.chat] {label}{stage}失败 openid={tag} status={exc.status_code} code={exc.code} message={message!r}"
+        )
     else:
         print(f"[plugins.chat] {label}{stage}失败 openid={tag} {type(exc).__name__}")
 
@@ -229,7 +244,9 @@ async def _upload_for_delivery(bot: QQBot, openid: str, file) -> str | None:
         return None
 
 
-async def _send_delivered_files(matcher: Matcher, event: C2CMessageCreateEvent, bot: QQBot | None, files: list, out_msg: Message) -> None:
+async def _send_delivered_files(
+    matcher: Matcher, event: C2CMessageCreateEvent, bot: QQBot | None, files: list, out_msg: Message
+) -> None:
     """对话里交付成品文件（atomic_files=False）：能发几个发几个，失败降级、保文字；以 matcher.finish() 收尾。
 
     1. 只处理前 QQ_PASSIVE_REPLY_LIMIT - 1 个文件（文字消息占 1 次被动回复），多出的计入“没发出”；
@@ -281,7 +298,13 @@ async def _send_delivered_files(matcher: Matcher, event: C2CMessageCreateEvent, 
 
 
 async def _send_reply_with_files(
-    matcher: Matcher, event: C2CMessageCreateEvent, bot: QQBot | None, files: list, out_msg: Message, *, atomic: bool = True
+    matcher: Matcher,
+    event: C2CMessageCreateEvent,
+    bot: QQBot | None,
+    files: list,
+    out_msg: Message,
+    *,
+    atomic: bool = True,
 ) -> None:
     """回复里带文件时的发送流程；以 matcher.finish() 收尾（抛 FinishedException，调用方照常向外抛）。
 
@@ -337,6 +360,7 @@ async def init_system():
             print(f"[ERROR] 定时任务调度器启动失败: {e}")
             traceback.print_exc()
 
+
 @driver.on_shutdown
 async def shutdown_system():
     """在 NoneBot 关闭时释放 chat_service 与 MCP 资源"""
@@ -352,8 +376,10 @@ async def shutdown_system():
         print(f"[ERROR] chat_service 关闭失败: {e}")
         traceback.print_exc()
 
+
 # 注册事件响应器，接收所有消息事件，再在处理函数里只放行好友私聊（C2C）
 chat_matcher = on_message(priority=10, block=False)
+
 
 @chat_matcher.handle()
 async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None = None):
@@ -413,7 +439,7 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None =
         if reply.text:
             reply_text = reply.text
             if len(reply_text) > config.QQ_MAX_REPLY_CHARS:
-                reply_text = reply_text[:config.QQ_MAX_REPLY_CHARS] + "\n（内容过长已截断）"
+                reply_text = reply_text[: config.QQ_MAX_REPLY_CHARS] + "\n（内容过长已截断）"
             sanitize = defang_urls if reply.awaiting_approval else _strip_urls
             text = sanitize(reply_text)
             # 对话里交付的文件（不是 /export 的原子回复）：把本条回复已交付的文件名脱敏，正文里的 xx.pdf 可能被当成域名而整条被拒
@@ -426,8 +452,10 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None =
                 out_msg += _make_image_segment(url)
 
         if reply.files:
-            await _send_reply_with_files(matcher, event, bot, reply.files, out_msg, atomic=getattr(reply, "atomic_files", True))
-            return                                  # 真实的 matcher.finish 一定抛 FinishedException，走不到这里；防止重复发送
+            await _send_reply_with_files(
+                matcher, event, bot, reply.files, out_msg, atomic=getattr(reply, "atomic_files", True)
+            )
+            return  # 真实的 matcher.finish 一定抛 FinishedException，走不到这里；防止重复发送
         await matcher.finish(out_msg)
 
     except FinishedException:

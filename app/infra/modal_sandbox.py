@@ -62,12 +62,12 @@ from app.utils.identity import OWNER_USER_ID, validate_user_id
 # 单个输出流的原始字节硬上限：超过即中断命令。读流代码在运行时读这个模块全局（测试里会调小它）
 _STREAM_HARD_CAP_BYTES = 64 * 1024 * 1024
 
-_MAX_CODE_BYTES = 256 * 1024                 # run_python 的代码大小上限
-_MAX_UPLOAD_BYTES = 5 * 1024 * 1024          # 单个上传文件上限
-_MAX_OUTPUT_ENTRIES = 500                    # 单次扫描 /work/outputs 最多处理的文件条数
+_MAX_CODE_BYTES = 256 * 1024  # run_python 的代码大小上限
+_MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 单个上传文件上限
+_MAX_OUTPUT_ENTRIES = 500  # 单次扫描 /work/outputs 最多处理的文件条数
 _MAX_IMAGE_PIXELS = 40_000_000
-_EXEC_GRACE_SECONDS = 12                     # exec 的客户端兜底超时 = 命令超时 + 这个值
-_HELPER_EXEC_TIMEOUT = 30                    # 内部辅助命令（扫描产物、ls、mkdir）的 exec 超时
+_EXEC_GRACE_SECONDS = 12  # exec 的客户端兜底超时 = 命令超时 + 这个值
+_HELPER_EXEC_TIMEOUT = 30  # 内部辅助命令（扫描产物、ls、mkdir）的 exec 超时
 _HEALTH_TIMEOUT = 15
 _KILL_TIMEOUT = 20
 _READER_JOIN_SECONDS = 5.0
@@ -123,8 +123,15 @@ def redact(text: Any) -> str:
     return _redact(text)
 
 
-def sandbox_create_kwargs(modal_mod: Any, app: Any, *, tags: dict, image_name: str | None = None,
-                          timeout: int | None = None, idle_timeout: int | None = None) -> dict:
+def sandbox_create_kwargs(
+    modal_mod: Any,
+    app: Any,
+    *,
+    tags: dict,
+    image_name: str | None = None,
+    timeout: int | None = None,
+    idle_timeout: int | None = None,
+) -> dict:
     """Sandbox.create 的关键字参数（除入口命令 'sleep infinity' 外）：运行时、镜像验收脚本、真机验收脚本共用这一份，
     保证“验收时用的创建参数”就是“运行时用的创建参数”。不挂 secrets / volumes / 端口 / pty，环境变量只有四项白名单。"""
     return dict(
@@ -218,7 +225,7 @@ def _console(message: str) -> None:
 # 审计日志
 # ══════════════════════════════════════════════════════════════════════════════
 
-_AUDIT_FIELD_CHARS = 500          # 命令 / 代码截断到 500 字符；其余字符串字段同样封顶
+_AUDIT_FIELD_CHARS = 500  # 命令 / 代码截断到 500 字符；其余字符串字段同样封顶
 _audit_lock = threading.Lock()
 _audit_logger: logging.Logger | None = None
 _audit_disabled = False
@@ -240,7 +247,7 @@ def _get_audit_logger() -> logging.Logger | None:
                 path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
             )
             handler.setFormatter(logging.Formatter("%(message)s"))
-            handler.handleError = lambda record: None           # 写入失败也不能吵到别人
+            handler.handleError = lambda record: None  # 写入失败也不能吵到别人
             logger = logging.getLogger("gnk48.modal_audit")
             logger.propagate = False
             logger.setLevel(logging.INFO)
@@ -298,6 +305,7 @@ def _audit(event: str, user_id: Any = None, session_id: Any = None, **fields: An
 # 异常分类（给运营者看的文案）
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class _CreateTimeout(Exception):
     """创建沙箱超过 MODAL_STARTUP_TIMEOUT_SECONDS。"""
 
@@ -329,7 +337,9 @@ def _describe_failure(exc: BaseException, modal_mod: Any) -> tuple[str, str]:
             "系统代理已启用，但缺少 Modal 走代理所需的 python-socks："
             "请安装 modal[api-proxy-support]，或在 .env 里设 MODAL_DISABLE_API_PROXY=1 改为直连"
         )
-    if isinstance(exc, _CreateTimeout) or _is_modal_exc(exc, modal_mod, "ConnectionError", "ServiceError", "TimeoutError"):
+    if isinstance(exc, _CreateTimeout) or _is_modal_exc(
+        exc, modal_mod, "ConnectionError", "ServiceError", "TimeoutError"
+    ):
         return "network", "连不上 Modal（网络、服务异常或创建超时）"
     return "other", _safe_text(exc)
 
@@ -337,6 +347,7 @@ def _describe_failure(exc: BaseException, modal_mod: Any) -> tuple[str, str]:
 # ══════════════════════════════════════════════════════════════════════════════
 # 软杀：只杀我们自己的命令包装进程及其后代
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _kill_wrapper_trees(proc_root="/proc", *, self_pid=None, kill=None):
     """扫 proc_root，杀掉我们自己的命令包装进程（cmdline 以 `timeout -k 3` 开头的 timeout）及其全部后代。
@@ -352,6 +363,7 @@ def _kill_wrapper_trees(proc_root="/proc", *, self_pid=None, kill=None):
     if self_pid is None:
         self_pid = os.getpid()
     if kill is None:
+
         def kill(pid):
             os.kill(pid, signal.SIGKILL)
 
@@ -370,7 +382,7 @@ def _kill_wrapper_trees(proc_root="/proc", *, self_pid=None, kill=None):
             with open(os.path.join(proc_root, name, "stat"), "rb") as f:
                 stat = f.read().decode("utf-8", "replace")
             # comm 字段可能含空格与括号：按最后一个 ")" 切；其后依次是 状态、ppid、…
-            parent_of[pid] = int(stat[stat.rindex(")") + 1:].split()[1])
+            parent_of[pid] = int(stat[stat.rindex(")") + 1 :].split()[1])
         except Exception:
             continue
         try:
@@ -416,6 +428,7 @@ def _kill_script() -> str | None:
 # ══════════════════════════════════════════════════════════════════════════════
 # 小工具
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class _Latch:
     """倒计数门闩：所有读流线程收尾后放行，用一次 wait(timeout) 给整体限时。"""
@@ -471,6 +484,7 @@ def _fs_error_code(exc: BaseException, modal_mod: Any) -> str:
 # ModalSandbox：一个 (用户, 会话) 的沙箱
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class ModalSandbox:
     """包装一个 Modal 沙箱，接口与本机 Docker 沙箱对齐（惰性创建、会话级常驻、空闲由 Modal 回收）。
 
@@ -488,11 +502,11 @@ class ModalSandbox:
         self._uh = _uhash(user_id)
         self._sh = _shash(session_id)
         self._lock = threading.RLock()
-        self._sb: Any = None                    # 当前的 modal 沙箱对象；None = 还没创建 / 已死 / 已关闭
-        self._dead = False                      # 被回收 / 被我们终止后置位，下一次命令惰性重建
-        self._closed = False                    # close() 之后永久置位（池里的条目已摘掉）
+        self._sb: Any = None  # 当前的 modal 沙箱对象；None = 还没创建 / 已死 / 已关闭
+        self._dead = False  # 被回收 / 被我们终止后置位，下一次命令惰性重建
+        self._closed = False  # close() 之后永久置位（池里的条目已摘掉）
         self._ever_created = False
-        self._interrupt_gen = 0                 # interrupt() 每次调用 +1，用来识别“这条命令是被我们中止的”
+        self._interrupt_gen = 0  # interrupt() 每次调用 +1，用来识别“这条命令是被我们中止的”
         self._run_count = 0
         self._seen_outputs: dict[str, tuple[int, float]] = {}
 
@@ -555,7 +569,7 @@ class ModalSandbox:
         def worker() -> None:
             try:
                 sb = modal.Sandbox.create("sleep", "infinity", **sandbox_create_kwargs(modal, app, tags=self._tags()))
-            except BaseException as e:      # 线程里的任何异常都转交给主线程
+            except BaseException as e:  # 线程里的任何异常都转交给主线程
                 with state_lock:
                     state["exc"] = e
                 done.set()
@@ -587,7 +601,7 @@ class ModalSandbox:
 
     def _create(self) -> Any:
         """创建沙箱：熔断检查 -> App.lookup -> Sandbox.create -> 建目录。失败统一转成 SandboxUnavailable（通用文案）。"""
-        self._pool._breaker_check(self._user_id, self._session_id)       # 熔断中直接 SandboxUnavailable
+        self._pool._breaker_check(self._user_id, self._session_id)  # 熔断中直接 SandboxUnavailable
         started = self._clock()
         sb = None
         try:
@@ -604,7 +618,9 @@ class ModalSandbox:
                     pass
             category, text = _describe_failure(e, self._modal)
             self._pool._breaker_failure()
-            _audit("create_fail", self._user_id, self._session_id, category=category, error=type(e).__name__, detail=text)
+            _audit(
+                "create_fail", self._user_id, self._session_id, category=category, error=type(e).__name__, detail=text
+            )
             _console(f"⚠️ [modal] 创建云端沙箱失败（{category}）: {text}")
             raise SandboxUnavailable(_MSG_UNAVAILABLE) from None
         self._pool._breaker_success()
@@ -672,8 +688,15 @@ class ModalSandbox:
 
     # ── 命令执行 ─────────────────────────────────────────────────────────────
 
-    def _pump(self, stream: Any, buf: StreamingBuffer, buf_lock: threading.Lock, capped: threading.Event,
-              errors: list[BaseException], latch: _Latch) -> None:
+    def _pump(
+        self,
+        stream: Any,
+        buf: StreamingBuffer,
+        buf_lock: threading.Lock,
+        capped: threading.Event,
+        errors: list[BaseException],
+        latch: _Latch,
+    ) -> None:
         """读一路输出：增量 UTF-8 解码（多字节字符可能被切在块边界）、喂有界缓冲、超过原始字节硬上限就中断命令。
         线程里的任何异常（含 OutputExpiredError、沙箱被终止后流的各种怪行为）都转成记录，绝不带着异常退出。"""
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -689,7 +712,7 @@ class ModalSandbox:
                 if text:
                     with buf_lock:
                         buf.feed(text)
-                if total > _STREAM_HARD_CAP_BYTES:       # 运行时读模块全局：不要绑成默认参数
+                if total > _STREAM_HARD_CAP_BYTES:  # 运行时读模块全局：不要绑成默认参数
                     if not capped.is_set():
                         capped.set()
                         self.interrupt()
@@ -725,17 +748,19 @@ class ModalSandbox:
             latch = _Latch(2)
             for stream, buf in ((proc.stdout, out_buf), (proc.stderr, err_buf)):
                 t = threading.Thread(
-                    target=self._pump, args=(stream, buf, buf_lock, capped, reader_errors, latch),
-                    name="modal-read", daemon=True,
+                    target=self._pump,
+                    args=(stream, buf, buf_lock, capped, reader_errors, latch),
+                    name="modal-read",
+                    daemon=True,
                 )
                 threads.append(t)
                 t.start()
-            code = proc.wait()                      # 退出码只用 wait() 的返回值，不访问 returncode
+            code = proc.wait()  # 退出码只用 wait() 的返回值，不访问 returncode
         except Exception as e:
             failure = e
         finally:
             if threads:
-                latch.wait(_READER_JOIN_SECONDS)    # 主线程 wait 之后给读流线程最多 5 秒收尾
+                latch.wait(_READER_JOIN_SECONDS)  # 主线程 wait 之后给读流线程最多 5 秒收尾
         elapsed = self._clock() - start
 
         notes: list[str] = []
@@ -755,7 +780,7 @@ class ModalSandbox:
                 notes.append(f"{_MSG_INTERRUPTED}；沙箱已重置，/work 已清空")
             elif not capped.is_set():
                 notes.append(_MSG_DEAD)
-            if not self._dead:                      # interrupt() 的 terminate 回退已经终止过它了：不重复
+            if not self._dead:  # interrupt() 的 terminate 回退已经终止过它了：不重复
                 self._terminate_quietly(sb, "dead")
             self._mark_dead()
             alive = False
@@ -779,7 +804,7 @@ class ModalSandbox:
         elif capped.is_set():
             pass
         elif interrupted:
-            notes.append(_MSG_INTERRUPTED)           # 软杀：沙箱与 /work 保留
+            notes.append(_MSG_INTERRUPTED)  # 软杀：沙箱与 /work 保留
         elif code == 124 or (code == 137 and elapsed >= n):
             timed_out = True
             notes.append(f"命令执行超过 {n}秒被终止；沙箱状态保留")
@@ -878,9 +903,14 @@ class ModalSandbox:
                 f"stdout={len(stdout_text)}chars stderr={len(stderr_text)}chars images={len(images)}"
             )
             _audit(
-                "run_python", self._user_id, self._session_id,
-                code_len=len(code_bytes), code=str(code)[:_AUDIT_FIELD_CHARS],
-                exit=run.exit_code, timed_out=run.timed_out, ms=int(run.duration * 1000),
+                "run_python",
+                self._user_id,
+                self._session_id,
+                code_len=len(code_bytes),
+                code=str(code)[:_AUDIT_FIELD_CHARS],
+                exit=run.exit_code,
+                timed_out=run.timed_out,
+                ms=int(run.duration * 1000),
             )
             return RunResult(
                 stdout=stdout_text,
@@ -901,14 +931,20 @@ class ModalSandbox:
             with self._lock:
                 n = self._effective_timeout(timeout)
                 sb, notes = self._ensure()
-                buf = StreamingBuffer(config.SANDBOX_EXECUTE_MAX_OUTPUT_CHARS)      # 两路输出共用一个缓冲（读流时加锁）
+                buf = StreamingBuffer(config.SANDBOX_EXECUTE_MAX_OUTPUT_CHARS)  # 两路输出共用一个缓冲（读流时加锁）
                 run = self._run(sb, ["timeout", "-k", "3", str(n), "bash", "-c", str(command)], n, buf, buf)
                 notes.extend(run.notes)
                 text, truncated = buf.get_result()
                 _audit(
-                    "exec", self._user_id, self._session_id,
-                    command=str(command)[:_AUDIT_FIELD_CHARS], timeout=n, exit=run.exit_code,
-                    timed_out=run.timed_out, ms=int(run.duration * 1000), truncated=truncated,
+                    "exec",
+                    self._user_id,
+                    self._session_id,
+                    command=str(command)[:_AUDIT_FIELD_CHARS],
+                    timeout=n,
+                    exit=run.exit_code,
+                    timed_out=run.timed_out,
+                    ms=int(run.duration * 1000),
+                    truncated=truncated,
                 )
                 if notes:
                     text += "".join(f"\n[{note}]" for note in notes)
@@ -969,7 +1005,7 @@ class ModalSandbox:
                             if not self._is_alive(sb):
                                 self._terminate_quietly(sb, "dead")
                                 self._mark_dead()
-                                for j, other_path, _n, _d in todo:        # 沙箱没了：剩下的文件也一并报错
+                                for j, other_path, _n, _d in todo:  # 沙箱没了：剩下的文件也一并报错
                                     if responses[j] is None:
                                         responses[j] = FileUploadResponse(path=other_path, error=_MSG_DEAD)
                                 break
@@ -981,8 +1017,10 @@ class ModalSandbox:
                 for i, path, _norm, _data in todo:
                     if responses[i] is None:
                         responses[i] = FileUploadResponse(path=path, error=_safe_text(e))
-        return [r if r is not None else FileUploadResponse(path=str(files[i][0]) if files[i] else "", error="invalid_path")
-                for i, r in enumerate(responses)]
+        return [
+            r if r is not None else FileUploadResponse(path=str(files[i][0]) if files[i] else "", error="invalid_path")
+            for i, r in enumerate(responses)
+        ]
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         """从沙箱下载文件：逐个文件分别捕获异常，绝不向外抛异常。"""
@@ -1003,13 +1041,17 @@ class ModalSandbox:
                             responses[i] = FileDownloadResponse(path=path, content=bytes(content), error=None)
                             _audit("download", self._user_id, self._session_id, path=norm, bytes=len(content))
                         except Exception as e:
-                            responses[i] = FileDownloadResponse(path=path, content=None, error=_fs_error_code(e, self._modal))
+                            responses[i] = FileDownloadResponse(
+                                path=path, content=None, error=_fs_error_code(e, self._modal)
+                            )
                             if not self._is_alive(sb):
                                 self._terminate_quietly(sb, "dead")
                                 self._mark_dead()
-                                for j, other_path, _n in todo:            # 沙箱没了：剩下的文件也一并报错
+                                for j, other_path, _n in todo:  # 沙箱没了：剩下的文件也一并报错
                                     if responses[j] is None:
-                                        responses[j] = FileDownloadResponse(path=other_path, content=None, error=_MSG_DEAD)
+                                        responses[j] = FileDownloadResponse(
+                                            path=other_path, content=None, error=_MSG_DEAD
+                                        )
                                 break
             except SandboxUnavailable as e:
                 for i, path, _norm in todo:
@@ -1019,8 +1061,10 @@ class ModalSandbox:
                 for i, path, _norm in todo:
                     if responses[i] is None:
                         responses[i] = FileDownloadResponse(path=path, content=None, error=_safe_text(e))
-        return [r if r is not None else FileDownloadResponse(path=str(paths[i]), content=None, error="file_not_found")
-                for i, r in enumerate(responses)]
+        return [
+            r if r is not None else FileDownloadResponse(path=str(paths[i]), content=None, error="file_not_found")
+            for i, r in enumerate(responses)
+        ]
 
     def collect_new_outputs(self) -> OutputsResult:
         """扫描 /work/outputs，按指纹 (路径: (大小, mtime)) 提取新增或修改的产物。不会为了扫描而创建沙箱。"""
@@ -1034,7 +1078,8 @@ class ModalSandbox:
             notes: list[str] = []
             try:
                 code, raw = self._capture(
-                    sb, ("find", "/work/outputs", "-mindepth", "1", "-type", "f", "-printf", "%P\\t%s\\t%T@\\0"),
+                    sb,
+                    ("find", "/work/outputs", "-mindepth", "1", "-type", "f", "-printf", "%P\\t%s\\t%T@\\0"),
                     _HELPER_EXEC_TIMEOUT,
                 )
             except Exception as e:
@@ -1063,11 +1108,11 @@ class ModalSandbox:
                 if self._seen_outputs.get(norm_rel) != (size, mtime):
                     new_or_modified.append((norm_rel, size, mtime))
 
-            deliver = config.file_delivery_active()                  # 调用时现读：cloud 且开关为真才交付非图片文件
-            candidates: list[tuple[str, int, float]] = []            # 可交付的非图片文件（稍后统一按 mtime 取）
+            deliver = config.file_delivery_active()  # 调用时现读：cloud 且开关为真才交付非图片文件
+            candidates: list[tuple[str, int, float]] = []  # 可交付的非图片文件（稍后统一按 mtime 取）
             subdir_skipped: list[str] = []
             for norm_rel, size, mtime in new_or_modified:
-                self._seen_outputs[norm_rel] = (size, mtime)       # 因超限被跳过的文件也记为已见
+                self._seen_outputs[norm_rel] = (size, mtime)  # 因超限被跳过的文件也记为已见
                 basename = posixpath.basename(norm_rel)
                 ext = posixpath.splitext(basename)[1].lower()
                 if ext not in _IMAGE_EXTS:
@@ -1082,10 +1127,10 @@ class ModalSandbox:
                     elif verdict[0] == "note":
                         other_files.append((norm_rel, size))
                         if "/" in norm_rel:
-                            subdir_skipped.append(norm_rel)          # 子目录里的文件：一次调用里合并成一条说明
+                            subdir_skipped.append(norm_rel)  # 子目录里的文件：一次调用里合并成一条说明
                         else:
                             notes.append(verdict[1])
-                    continue                                          # silent：不产生任何输出
+                    continue  # silent：不产生任何输出
                 if size > config.SANDBOX_MAX_IMAGE_MB * 1024 * 1024:
                     notes.append(
                         f"图片 {basename} 大小 ({size} 字节) 超过 {config.SANDBOX_MAX_IMAGE_MB}MB 上限，已跳过：{basename}，需要时请重新生成"
@@ -1114,8 +1159,12 @@ class ModalSandbox:
                     continue
                 images.append(SandboxImage(name=basename, data=data))
             if subdir_skipped:
-                shown = "、".join(subdir_skipped[:5]) + (f" 等 {len(subdir_skipped)} 个" if len(subdir_skipped) > 5 else "")
-                notes.append(f"只交付 /work/outputs/ 顶层的文件，这些在子目录里、没有交付：{shown}；请把成品放到顶层（或打成一个 zip）")
+                shown = "、".join(subdir_skipped[:5]) + (
+                    f" 等 {len(subdir_skipped)} 个" if len(subdir_skipped) > 5 else ""
+                )
+                notes.append(
+                    f"只交付 /work/outputs/ 顶层的文件，这些在子目录里、没有交付：{shown}；请把成品放到顶层（或打成一个 zip）"
+                )
             files = self._read_deliverables(sb, candidates, other_files, notes) if candidates else []
             return OutputsResult(images=images, other_files=other_files, notes=notes, files=files)
 
@@ -1140,7 +1189,7 @@ class ModalSandbox:
                 other_files.append((rel, size))
                 notes.append(f"读取 {rel} 失败，没有交付: {_safe_text(e)}")
                 continue
-            if len(data) > max_single:                               # 列表之后又被写大了
+            if len(data) > max_single:  # 列表之后又被写大了
                 other_files.append((rel, len(data)))
                 notes.append(f"{rel} 超过单文件上限 {config.DELIVERY_MAX_FILE_MB} MB，没有交付；请压缩或拆分")
                 continue
@@ -1214,6 +1263,7 @@ class ModalSandbox:
 # ModalSandboxPool：上限、驱逐、熔断
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class _Entry:
     __slots__ = ("sandbox", "busy", "last_used")
 
@@ -1267,8 +1317,11 @@ class ModalSandboxPool:
                     now = self._clock()
                     # 先剪掉已死且不在租用的条目，以及早该被 Modal 回收的空闲条目
                     stale_after = config.MODAL_IDLE_TIMEOUT_SECONDS + 60
-                    for k in [k for k, e in self._entries.items()
-                              if e.busy == 0 and (e.sandbox.dead or now - e.last_used > stale_after)]:
+                    for k in [
+                        k
+                        for k, e in self._entries.items()
+                        if e.busy == 0 and (e.sandbox.dead or now - e.last_used > stale_after)
+                    ]:
                         to_close.append((self._entries.pop(k), "evict"))
                     # 每用户上限：从这个用户自己的空闲条目里驱逐最久没用的
                     while sum(1 for k in self._entries if k[0] == user_id) >= config.MODAL_MAX_SANDBOXES_PER_USER:
@@ -1290,7 +1343,7 @@ class ModalSandboxPool:
                 entry.last_used = self._clock()
                 return entry
         finally:
-            for victim_entry, reason in to_close:        # 被摘掉的条目在池锁之外终止
+            for victim_entry, reason in to_close:  # 被摘掉的条目在池锁之外终止
                 victim_entry.sandbox.close(reason)
 
     def _oldest_idle(self, match: Callable[[tuple[str, str]], bool]) -> tuple[str, str] | None:
@@ -1346,7 +1399,13 @@ class ModalSandboxPool:
         """诊断 / 测试用：哈希后的 id、状态、busy、last_used。"""
         with self._lock:
             return [
-                {"u": _uhash(k[0]), "s": _shash(k[1]), "alive": e.sandbox.alive, "busy": e.busy, "last_used": e.last_used}
+                {
+                    "u": _uhash(k[0]),
+                    "s": _shash(k[1]),
+                    "alive": e.sandbox.alive,
+                    "busy": e.busy,
+                    "last_used": e.last_used,
+                }
                 for k, e in self._entries.items()
             ]
 
@@ -1399,6 +1458,7 @@ class ModalSandboxPool:
 # ModalRoutedSandbox：按请求上下文路由的无状态单例
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class ModalRoutedSandbox(BaseSandbox):
     """同时当 CompositeBackend 的 default 与 execute_python_code / SandboxOutputsMiddleware 的“沙箱”用。
 
@@ -1418,7 +1478,9 @@ class ModalRoutedSandbox(BaseSandbox):
         reason = None
         if ctx is None:
             reason, text = "no_context", _MSG_NO_IDENTITY
-        elif ctx.is_owner and not config.is_cloud_mode():       # desktop 下 owner 用本机 Docker，不该走到这里；cloud 下 owner 是普通租户
+        elif (
+            ctx.is_owner and not config.is_cloud_mode()
+        ):  # desktop 下 owner 用本机 Docker，不该走到这里；cloud 下 owner 是普通租户
             reason, text = "owner", _MSG_OWNER_DENIED
         elif not ctx.session_id or not isinstance(ctx.session_id, str):
             reason, text = "no_session", _MSG_NO_IDENTITY
@@ -1432,7 +1494,8 @@ class ModalRoutedSandbox(BaseSandbox):
                 "reject",
                 ctx.user_id if ctx is not None else None,
                 ctx.session_id if ctx is not None else None,
-                reason="context", detail=reason,
+                reason="context",
+                detail=reason,
             )
             raise SandboxUnavailable(text)
         return ctx.user_id, ctx.session_id
@@ -1531,6 +1594,7 @@ def load_modal() -> Any:
     if _modal_override is not None:
         return _modal_override
     import modal
+
     if _proxy_misconfigured():
         _console(
             "⚠️ [modal] 系统代理已启用，但缺少 python-socks，Modal 连不上："
@@ -1600,8 +1664,9 @@ _MSG_UPLOAD_FAILED = "文件放入云端工作区失败，请稍后重新发送"
 _MSG_UPLOAD_TOO_LARGE = "文件超过云端工作区允许的大小上限"
 
 
-def upload_session_file(user_id: str, session_id: str, remote_path: str, data: bytes,
-                        *, max_bytes: int | None = None) -> tuple[bool, str]:
+def upload_session_file(
+    user_id: str, session_id: str, remote_path: str, data: bytes, *, max_bytes: int | None = None
+) -> tuple[bool, str]:
     """把一个用户上传的文件写进这个 (用户, 会话) 的沙箱（desktop 下 member 专用，owner 绝不能走到这里；cloud 下 owner 是普通租户）。
     成功 -> (True, 沙箱代标识)；失败 -> (False, 给用户看的中文短句)。永不抛异常，返回的文案不含内部细节。
     阻塞调用：调用方用 asyncio.to_thread。"""
@@ -1610,10 +1675,17 @@ def upload_session_file(user_id: str, session_id: str, remote_path: str, data: b
             validate_user_id(user_id)
         except ValueError:
             return False, _MSG_UPLOAD_FAILED
-        if (user_id == OWNER_USER_ID and not config.is_cloud_mode()) or not isinstance(session_id, str) or not session_id:
+        if (
+            (user_id == OWNER_USER_ID and not config.is_cloud_mode())
+            or not isinstance(session_id, str)
+            or not session_id
+        ):
             return False, _MSG_UPLOAD_FAILED
-        if (not isinstance(remote_path, str) or not remote_path.startswith(_UPLOAD_ROOT)
-                or posixpath.normpath(remote_path) != remote_path):
+        if (
+            not isinstance(remote_path, str)
+            or not remote_path.startswith(_UPLOAD_ROOT)
+            or posixpath.normpath(remote_path) != remote_path
+        ):
             return False, _MSG_UPLOAD_FAILED
         pool = get_pool()
         with pool.lease(user_id, session_id, create=True) as sb:
@@ -1682,6 +1754,7 @@ atexit.register(shutdown_pool)
 # 编译期门控
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def member_code_status() -> tuple[bool, str]:
     """member 图能不能编译进云端 CodeAgent（纯静态判断：不联网、不导入 modal，每次现读 config）。
 
@@ -1704,7 +1777,7 @@ def member_code_status() -> tuple[bool, str]:
         return False, "无法识别 modal 版本（需要 >= 1.6）"
     m = re.match(r"^(\d+)\.(\d+)", str(version))
     if m is None:
-        return False, "无法识别 modal 版本（需要 >= 1.6）"          # 失败即关闭
+        return False, "无法识别 modal 版本（需要 >= 1.6）"  # 失败即关闭
     if (int(m.group(1)), int(m.group(2))) < (1, 6):
         return False, "modal 版本过低（需要 >= 1.6）"
     return True, ""

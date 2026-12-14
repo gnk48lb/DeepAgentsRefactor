@@ -73,17 +73,24 @@ def publish(src, dest):
 
 
 # ── 配置 ──
-DELIVERY_DIR = os.path.dirname(os.path.abspath(__file__))     # doc.css / pdf.css / reference.docx 和本脚本放在同一个目录（镜像里是 /opt/delivery）
+DELIVERY_DIR = os.path.dirname(
+    os.path.abspath(__file__)
+)  # doc.css / pdf.css / reference.docx 和本脚本放在同一个目录（镜像里是 /opt/delivery）
 IMAGE_SEARCH_DIRS = ("/work/tmp", "/work/outputs", "/work/uploads", "/work")
 DEFAULT_IMAGE_MAX_WIDTH = 1600
 JPEG_QUALITY = 85
-BIG_IMAGE_BYTES = 300 * 1024          # 超过它的不带透明的图转 JPEG 以控制成品体积
+BIG_IMAGE_BYTES = 300 * 1024  # 超过它的不带透明的图转 JPEG 以控制成品体积
 PANDOC_TIMEOUT_SECONDS = 120
 _FORMATS = ("docx", "html", "pdf")
 
 _MIME_BY_EXT = {
-    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-    ".webp": "image/webp", ".svg": "image/svg+xml", ".bmp": "image/bmp",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".bmp": "image/bmp",
 }
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -128,7 +135,12 @@ def split_fences(text):
             buf.append(line)
         else:
             buf.append(line)
-            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and line.strip() == match.group(1):
+            if (
+                match
+                and match.group(1)[0] == fence[0]
+                and len(match.group(1)) >= len(fence)
+                and line.strip() == match.group(1)
+            ):
                 segments.append((True, "".join(buf)))
                 buf, fence = [], None
     if buf:
@@ -195,7 +207,9 @@ def prepare_image(src, dest_dir, index, max_width):
             has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
             needs_resize = width > max_width
             big = os.path.getsize(src) > BIG_IMAGE_BYTES
-            reencode = needs_resize or fmt not in ("PNG", "JPEG") or (big and not has_alpha) or orientation not in (None, 0, 1)
+            reencode = (
+                needs_resize or fmt not in ("PNG", "JPEG") or (big and not has_alpha) or orientation not in (None, 0, 1)
+            )
             if not reencode:
                 ext = ".png" if fmt == "PNG" else ".jpg"
                 dest = os.path.join(dest_dir, f"img_{index:03d}{ext}")
@@ -339,7 +353,9 @@ def pandoc_path():
 def pandoc_version():
     """(主, 次, ...) 版本元组；解析不出来返回 (0,)。"""
     if "version" not in _PANDOC_CACHE:
-        out = subprocess.run([pandoc_path(), "--version"], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+        out = subprocess.run([pandoc_path(), "--version"], capture_output=True, timeout=30).stdout.decode(
+            "utf-8", "replace"
+        )
         match = re.search(r"pandoc(?:\.exe)?\s+(\d+(?:\.\d+)*)", out)
         _PANDOC_CACHE["version"] = tuple(int(p) for p in match.group(1).split(".")) if match else (0,)
     return _PANDOC_CACHE["version"]
@@ -386,6 +402,7 @@ def _landscape_docx(path):
     from docx import Document
     from docx.enum.section import WD_ORIENT
     from docx.shared import Cm
+
     doc = Document(path)
     for section in doc.sections:
         width, height = section.page_width or Cm(21.0), section.page_height or Cm(29.7)
@@ -439,6 +456,7 @@ def count_pdf_pages(path):
         import pymupdf
     except ImportError:
         from pypdf import PdfReader
+
         return len(PdfReader(path).pages)
     with pymupdf.open(path) as doc:
         return doc.page_count
@@ -482,17 +500,28 @@ def _read_markdown(path, warnings):
 def run(argv=None):
     parser = argparse.ArgumentParser(
         description="Markdown → docx / html / pdf。--to 可重复；成品放到 --out-dir（默认 /work/outputs）。"
-                    "Markdown 里列表和表格前要留空行；图片用相对或绝对路径引用 /work/tmp、/work/uploads 里的文件。",
+        "Markdown 里列表和表格前要留空行；图片用相对或绝对路径引用 /work/tmp、/work/uploads 里的文件。",
     )
     parser.add_argument("input", help="输入的 Markdown 文件")
-    parser.add_argument("--to", dest="formats", action="append", choices=_FORMATS, required=True,
-                        help="输出格式，可重复：--to docx --to pdf")
+    parser.add_argument(
+        "--to",
+        dest="formats",
+        action="append",
+        choices=_FORMATS,
+        required=True,
+        help="输出格式，可重复：--to docx --to pdf",
+    )
     parser.add_argument("--out-dir", default=OUT_DIR, help="成品目录（默认 /work/outputs）")
     parser.add_argument("--name", default=None, help="成品文件名，不含后缀（默认取输入文件名）")
     parser.add_argument("--title", default=None, help="文档标题（覆盖 Markdown 里 YAML 头的 title）")
     parser.add_argument("--toc", action="store_true", help="生成目录")
     parser.add_argument("--landscape", action="store_true", help="横向页面（列很多的宽表格用）；对 docx 与 pdf 生效")
-    parser.add_argument("--image-max-width", type=int, default=DEFAULT_IMAGE_MAX_WIDTH, help="嵌入前把更宽的图缩小到这个像素宽（默认 1600）")
+    parser.add_argument(
+        "--image-max-width",
+        type=int,
+        default=DEFAULT_IMAGE_MAX_WIDTH,
+        help="嵌入前把更宽的图缩小到这个像素宽（默认 1600）",
+    )
     args = parser.parse_args(argv)
 
     source = os.path.abspath(args.input)
@@ -517,7 +546,9 @@ def run(argv=None):
         warnings.extend(rewriter.warnings)
 
         opts = {
-            "title": args.title, "toc": args.toc, "landscape": args.landscape,
+            "title": args.title,
+            "toc": args.toc,
+            "landscape": args.landscape,
             "pagetitle": args.title or first_heading(text) or name,
         }
         html_text = None
@@ -537,7 +568,7 @@ def run(argv=None):
                 entry["pages"] = build_pdf(pdf_html, tmp_out, base_dir)
             staged.append((fmt, tmp_out, entry))
         os.makedirs(args.out_dir, exist_ok=True)
-        for fmt, tmp_out, entry in staged:                       # 全部成功才落盘：前面任何一步失败都不会在输出目录留东西
+        for fmt, tmp_out, entry in staged:  # 全部成功才落盘：前面任何一步失败都不会在输出目录留东西
             dest = os.path.join(args.out_dir, f"{name}.{fmt}")
             size = os.path.getsize(tmp_out)
             publish(tmp_out, dest)
@@ -547,8 +578,11 @@ def run(argv=None):
 
     missing, missing_note = cap_list(rewriter.missing)
     result = {
-        "ok": True, "outputs": outputs, "images_embedded": rewriter.embedded,
-        "images_missing": missing, "warnings": cap_list(list(dict.fromkeys(warnings)))[0],
+        "ok": True,
+        "outputs": outputs,
+        "images_embedded": rewriter.embedded,
+        "images_missing": missing,
+        "warnings": cap_list(list(dict.fromkeys(warnings)))[0],
     }
     if missing_note:
         result["images_missing_note"] = missing_note

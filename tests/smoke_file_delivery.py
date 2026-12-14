@@ -14,6 +14,7 @@ tests/smoke_file_delivery.py
   H 端到端 真 ModalSandbox + 真中间件 + 真 _finalize_round
 自成一体：夹具照抄自 smoke_modal.py / smoke_session_archive.py，不 import 其他 smoke 模块（只用 tests/_fake_modal.py 与 _support.py）。
 """
+
 import asyncio
 import base64
 import contextlib
@@ -38,8 +39,15 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-for _k in ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY", "TAVILY_API_KEY"):
-    os.environ[_k] = "dummy"   # 占位值：本测试绝不应使用真实 key
+for _k in (
+    "GEMINI_API_KEY",
+    "SILICON_FLOW_API_KEY",
+    "HUGGINGFACEHUB_API_TOKEN",
+    "AMAP_API_KEY",
+    "MAGPIE_API_KEY",
+    "TAVILY_API_KEY",
+):
+    os.environ[_k] = "dummy"  # 占位值：本测试绝不应使用真实 key
 # 本机 .env 里可能有真实的 Modal 令牌 / 定时任务开关 / DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
 # 云端场景由各夹具临时 monkeypatch config.DEPLOY_MODE。
 os.environ["MODAL_DISABLED"] = "true"
@@ -73,7 +81,9 @@ _stub(app.agents, "orchestrator", build_main_agents=None)
 _stub(
     app.memory,
     "injector",
-    build_initial_messages=lambda user_query, history_messages=None, *, user_id: [HumanMessage(content=user_query, name="user")],
+    build_initial_messages=lambda user_query, history_messages=None, *, user_id: [
+        HumanMessage(content=user_query, name="user")
+    ],
 )
 _stub(app.memory, "extractor", extract_and_store_memory=_fake_extract_memory)
 _stub(app.services, "startup", run_global_database_init=lambda: None)
@@ -99,6 +109,7 @@ MIB = 1024 * 1024
 # ══════════════════════════════════════════════════════════════════════════════
 # 公用夹具
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 @contextlib.contextmanager
 def _setattrs(obj, **attrs):
@@ -149,7 +160,7 @@ class _Env:
         try:
             self.pool.shutdown(deadline_s=2.0)
         finally:
-            modal_sandbox.set_modal_module(None)             # 同时关闭审计 handler（Windows 上不关就删不掉临时目录）
+            modal_sandbox.set_modal_module(None)  # 同时关闭审计 handler（Windows 上不关就删不掉临时目录）
             for key, value in self._saved.items():
                 setattr(config, key, value)
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -197,20 +208,44 @@ def _names(items) -> list:
 # A 规则
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_a1_skip_rules():
     """A1 可交付判定：白名单 / 静默忽略 / 说明三类结果与顺序；大小写、边界值、EXTRA / DENY、图片后缀永不交付。"""
     with _setattrs(config, DELIVERY_MAX_FILE_MB=5, DELIVERY_EXTRA_EXTS=frozenset(), DELIVERY_DENY_EXTS=frozenset()):
         skip = delivery.deliverable_skip_reason
         for name in (
-            "项目方案对比.docx", "销售表.xlsx", "report.v2.final.md", "方案对比 (终版).xlsx", "批改脚本.py", "page.html",
-            "data.jsonl", "notes.tex", "icon.svg", "批处理成品.zip", "result_final.pdf", "output_report.docx", "REPORT.PDF", "新.md",
+            "项目方案对比.docx",
+            "销售表.xlsx",
+            "report.v2.final.md",
+            "方案对比 (终版).xlsx",
+            "批改脚本.py",
+            "page.html",
+            "data.jsonl",
+            "notes.tex",
+            "icon.svg",
+            "批处理成品.zip",
+            "result_final.pdf",
+            "output_report.docx",
+            "REPORT.PDF",
+            "新.md",
         ):
             assert skip(name, 1234) is None, name
 
         for name, size in (
-            (".hidden.md", 5), ("_draft.md", 5), ("~$报告.docx", 5), ("a.tmp", 5), ("b.part", 5), ("c.swp", 5),
-            ("d.crdownload", 5), ("e.bak", 5), ("empty.csv", 0), ("neg.csv", -1),
-            (".cache/x.csv", 5), ("__pycache__/m.pyc", 5), ("ok/_private/x.csv", 5), ("ok/.git/config.txt", 5),
+            (".hidden.md", 5),
+            ("_draft.md", 5),
+            ("~$报告.docx", 5),
+            ("a.tmp", 5),
+            ("b.part", 5),
+            ("c.swp", 5),
+            ("d.crdownload", 5),
+            ("e.bak", 5),
+            ("empty.csv", 0),
+            ("neg.csv", -1),
+            (".cache/x.csv", 5),
+            ("__pycache__/m.pyc", 5),
+            ("ok/_private/x.csv", 5),
+            ("ok/.git/config.txt", 5),
         ):
             assert skip(name, size) == ("silent", ""), (name, size, skip(name, size))
 
@@ -225,10 +260,24 @@ def test_a1_skip_rules():
         assert skip("big.pdf", 5 * MIB) is None, "恰好等于上限可以交付"
         verdict = skip("big.pdf", 5 * MIB + 1)
         assert verdict and verdict[0] == "note", verdict
-        assert "超过单文件上限 5 MB" in verdict[1] and "压缩或拆分" in verdict[1] and "同名覆盖后会重新触发交付" in verdict[1], verdict
+        assert (
+            "超过单文件上限 5 MB" in verdict[1]
+            and "压缩或拆分" in verdict[1]
+            and "同名覆盖后会重新触发交付" in verdict[1]
+        ), verdict
         assert skip("big.pdf", 5 * MIB + 1)[1] != skip("output.pdf", 5)[1], "超限优先于文件名过于笼统"
 
-        for name in ("output.pdf", "Result_1.xlsx", "tmp.txt", "TEMP 2.csv", "untitled.md", "final.docx", "export-3.csv", "doc.pdf", "FILE.csv"):
+        for name in (
+            "output.pdf",
+            "Result_1.xlsx",
+            "tmp.txt",
+            "TEMP 2.csv",
+            "untitled.md",
+            "final.docx",
+            "export-3.csv",
+            "doc.pdf",
+            "FILE.csv",
+        ):
             verdict = skip(name, 5)
             assert verdict and verdict[0] == "note" and "太笼统" in verdict[1], (name, verdict)
 
@@ -237,7 +286,9 @@ def test_a1_skip_rules():
         assert delivery.deliverable_skip_reason("a.csv", MIB + 1)[0] == "note"
         assert "超过单文件上限 1 MB" in delivery.deliverable_skip_reason("a.csv", MIB + 1)[1]
 
-    with _setattrs(config, DELIVERY_EXTRA_EXTS=frozenset({".rtf", ".png"}), DELIVERY_DENY_EXTS=frozenset({".sh", ".pdf"})):
+    with _setattrs(
+        config, DELIVERY_EXTRA_EXTS=frozenset({".rtf", ".png"}), DELIVERY_DENY_EXTS=frozenset({".sh", ".pdf"})
+    ):
         exts = delivery.deliverable_exts()
         assert ".rtf" in exts and ".docx" in exts, sorted(exts)
         assert ".png" not in exts and ".sh" not in exts and ".pdf" not in exts, "DENY 剔除；图片后缀永远不进白名单"
@@ -254,15 +305,28 @@ def test_a2_mime_defang_and_switch():
     assert files.guess_mime("x.xlsx") == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert files.guess_mime("a.zip") == "application/zip" and files.guess_mime("a.json") == "application/json"
     assert files.guess_mime("a.md").startswith("text/markdown") and files.guess_mime("a.csv").startswith("text/csv")
-    assert files.guess_mime("noext") == "application/octet-stream" and files.guess_mime(None) == "application/octet-stream"
+    assert (
+        files.guess_mime("noext") == "application/octet-stream" and files.guess_mime(None) == "application/octet-stream"
+    )
     assert files.guess_mime("a.unknownzzz") == "application/octet-stream"
 
     d = files.defang_file_names
     names = ["项目方案对比.docx", "report.pdf"]
     assert d("已生成 项目方案对比.docx 和 report.pdf。", names) == "已生成 项目方案对比[.]docx 和 report[.]pdf。"
-    assert d("项目方案对比.docx已发送，请查收report.pdf", names) == "项目方案对比[.]docx已发送，请查收report[.]pdf", "中文紧挨着文件名也要命中"
-    for text in ("myreport.pdf", "a.report.pdf", "path/report.pdf", "https://x.com/report.pdf", "report.pdf2", "report.pdf_old",
-                 "C:\\report.pdf", "me@report.pdf", "-report.pdf"):
+    assert d("项目方案对比.docx已发送，请查收report.pdf", names) == "项目方案对比[.]docx已发送，请查收report[.]pdf", (
+        "中文紧挨着文件名也要命中"
+    )
+    for text in (
+        "myreport.pdf",
+        "a.report.pdf",
+        "path/report.pdf",
+        "https://x.com/report.pdf",
+        "report.pdf2",
+        "report.pdf_old",
+        "C:\\report.pdf",
+        "me@report.pdf",
+        "-report.pdf",
+    ):
         assert d(text, names) == text, text
     assert d("<report.pdf>，report.pdf.", names) == "<report[.]pdf>，report[.]pdf."
     assert d("【report.pdf】", names) == "【report[.]pdf】"
@@ -274,10 +338,19 @@ def test_a2_mime_defang_and_switch():
     # 正则元字符、较长名字优先、空与无点的名字
     assert d("报告(1).docx", ["报告(1).docx"]) == "报告(1)[.]docx"
     assert d("draft_a.md 与 a.md", ["a.md", "draft_a.md"]) == "draft_a[.]md 与 a[.]md"
-    assert d("report.pdf", []) == "report.pdf" and d("report.pdf", ["", "noext", None, 5]) == "report.pdf" and d("", names) == ""
+    assert (
+        d("report.pdf", []) == "report.pdf"
+        and d("report.pdf", ["", "noext", None, 5]) == "report.pdf"
+        and d("", names) == ""
+    )
     assert d("报告.PDF", ["报告.pdf"]) == "报告.PDF", "精确匹配，大小写不同不算"
 
-    for deploy, flag, expect in (("cloud", True, True), ("cloud", False, False), ("desktop", True, False), ("desktop", False, False)):
+    for deploy, flag, expect in (
+        ("cloud", True, True),
+        ("cloud", False, False),
+        ("desktop", True, False),
+        ("desktop", False, False),
+    ):
         with _setattrs(config, DEPLOY_MODE=deploy, CLOUD_FILE_DELIVERY_ENABLED=flag):
             assert config.file_delivery_active() is expect, (deploy, flag)
 
@@ -285,6 +358,7 @@ def test_a2_mime_defang_and_switch():
 # ══════════════════════════════════════════════════════════════════════════════
 # B 采集
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_b1_cloud_collection_rules():
     """B1 cloud 下 run_python 采集：顶层白名单文件交付（mtime 升序），静默忽略的不产生任何输出，子目录合并成一条说明，
@@ -313,7 +387,9 @@ def test_b1_cloud_collection_rules():
         assert _names(res.files) == ["报告.pdf", "data.csv"], _names(res.files)
         assert res.files[0].data == pdf and res.files[0].size == len(pdf) and res.files[1].data == csv
         assert all(isinstance(f, SandboxFile) for f in res.files)
-        assert {i.name: i.data for i in res.images} == {"chart.png": png_a, "pic.png": png_b}, "图片管线不变，子目录里的图片照收"
+        assert {i.name: i.data for i in res.images} == {"chart.png": png_a, "pic.png": png_b}, (
+            "图片管线不变，子目录里的图片照收"
+        )
         other = dict(res.other_files)
         assert set(other) == {"sub/deep.csv", "sub2/x.json", "deck.pptx", "huge.zip", "output.docx"}, other
         blob = "\n".join(res.notes) + str(res.other_files)
@@ -325,11 +401,19 @@ def test_b1_cloud_collection_rules():
         assert any("huge.zip" in n and "超过单文件上限 5 MB" in n for n in res.notes), res.notes
         assert any("output.docx" in n and "太笼统" in n for n in res.notes), res.notes
         assert not any("/huge.zip" in p for p in reads), "超限文件不读字节"
-        assert sorted(reads) == sorted(["/work/outputs/报告.pdf", "/work/outputs/data.csv", "/work/outputs/chart.png", "/work/outputs/sub/pic.png"]), reads
+        assert sorted(reads) == sorted(
+            ["/work/outputs/报告.pdf", "/work/outputs/data.csv", "/work/outputs/chart.png", "/work/outputs/sub/pic.png"]
+        ), reads
 
         # run_python 之外直接采集也一样；指纹没变就什么也没有
         again = sb.collect_new_outputs()
-        assert isinstance(again, OutputsResult) and again.files == [] and again.images == [] and again.notes == [] and again.other_files == []
+        assert (
+            isinstance(again, OutputsResult)
+            and again.files == []
+            and again.images == []
+            and again.notes == []
+            and again.other_files == []
+        )
 
 
 def test_b2_fingerprint_dedupe():
@@ -341,17 +425,17 @@ def test_b2_fingerprint_dedupe():
         assert _names(first.files) == ["a.csv"] and any("big.zip" in n for n in first.notes)
         second = sb.collect_new_outputs()
         assert second.files == [] and second.notes == [] and second.other_files == [], "没变的文件与说明都不重复"
-        fs.put("/work/outputs/a.csv", b"1,2\n")                    # 内容相同、mtime 变了 = touch
+        fs.put("/work/outputs/a.csv", b"1,2\n")  # 内容相同、mtime 变了 = touch
         e.tick(5)
         third = sb.collect_new_outputs()
         assert _names(third.files) == ["a.csv"] and third.files[0].data == b"1,2\n"
-        e.put(fs, "/work/outputs/a.csv", b"1,2,3\n")                 # 改内容
+        e.put(fs, "/work/outputs/a.csv", b"1,2,3\n")  # 改内容
         fourth = sb.collect_new_outputs()
         assert [(f.name, f.data) for f in fourth.files] == [("a.csv", b"1,2,3\n")]
-        e.put(fs, "/work/outputs/big.zip", b"z" * (7 * MIB))         # 超限的文件被改写：再说明一次
+        e.put(fs, "/work/outputs/big.zip", b"z" * (7 * MIB))  # 超限的文件被改写：再说明一次
         fifth = sb.collect_new_outputs()
         assert fifth.files == [] and any("big.zip" in n and "超过单文件上限" in n for n in fifth.notes), fifth.notes
-        e.put(fs, "/work/outputs/big.zip", b"ok-now")                # 压小后同名覆盖：交付
+        e.put(fs, "/work/outputs/big.zip", b"ok-now")  # 压小后同名覆盖：交付
         sixth = sb.collect_new_outputs()
         assert _names(sixth.files) == ["big.zip"] and sixth.notes == []
 
@@ -398,7 +482,10 @@ def test_b4_not_active_keeps_legacy_behaviour():
             e.put(fs, "/work/outputs/a.png", _png())
             res = sb.run_python("print(1)")
             assert res.files == [], env_kwargs
-            assert sorted(res.other_files) == [(".hidden.md", 1), ("data.csv", 5), ("deep.csv", 1)], (env_kwargs, res.other_files)
+            assert sorted(res.other_files) == [(".hidden.md", 1), ("data.csv", 5), ("deep.csv", 1)], (
+                env_kwargs,
+                res.other_files,
+            )
             assert "非图片产物未导出：data.csv (5 字节)" in res.notes, res.notes
             assert [i.name for i in res.images] == ["a.png"]
             assert not e.audit() or all(r["event"] != "deliver" for r in e.audit())
@@ -415,7 +502,9 @@ def test_b5_audit_and_read_failures():
         events = [r for r in e.audit() if r["event"] == "deliver"]
         assert len(events) == 1 and events[0]["files"] == 2 and events[0]["bytes"] == len(secret) + 5, events
         text = e.audit_text()
-        assert "机密报告" not in text and "SECRET-BODY" not in text and "b.csv" not in text, "审计里不得出现文件名与内容"
+        assert "机密报告" not in text and "SECRET-BODY" not in text and "b.csv" not in text, (
+            "审计里不得出现文件名与内容"
+        )
 
     with _Env() as e, e.sandbox() as (sb, fs):
         e.put(fs, "/work/outputs/bad.csv", b"1")
@@ -460,12 +549,14 @@ def test_b6_routed_sandbox():
 # C 发件箱
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _file_item(name: str, data: bytes = b"x") -> dict:
     return {"name": name, "data": data, "mime": "text/plain"}
 
 
 def test_c1_outbox_semantics():
     """C1 文件发件箱：begin 清空、同名覆盖并移到末尾、没 begin 时是空操作；图片发件箱的旧语义不变。"""
+
     def inner():
         assert outbox.current_files() == [], "没调用 begin：空"
         outbox.push_file(_file_item("a.txt"))
@@ -503,6 +594,7 @@ def test_c1_outbox_semantics():
 
 def test_c2_outbox_isolation_and_threads():
     """C2 上下文隔离（每个用户 / 每条消息各自的发件箱）；asyncio.to_thread 里推进的文件主线程能看到；裸线程看不到也不报错。"""
+
     def user(name):
         outbox.begin()
         outbox.push_file(_file_item(name))
@@ -540,30 +632,42 @@ def test_c2_outbox_isolation_and_threads():
 # D 工具层
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _sf(name: str, size: int = 10) -> SandboxFile:
     return SandboxFile(name=name, data=b"x" * size, size=size)
 
 
 def test_d1_publish_files_caps():
     """D1 publish_files：文件名清洗与 MIME；每轮数量上限与合计上限；同名替换不重复计数；超限的不推送并说明原因。"""
+
     def inner():
         with _setattrs(config, DELIVERY_MAX_FILES_PER_TURN=2, DELIVERY_MAX_TOTAL_MB=2):
             outbox.begin()
             delivered, failed = code_tools.publish_files([_sf("报告.pdf", 2048), _sf("a/b.csv", 5)])
             assert delivered == ["报告.pdf (2.0 KB)", "b.csv (5 B)"] and failed == [], (delivered, failed)
             cur = outbox.current_files()
-            assert [(f["name"], f["mime"]) for f in cur] == [("报告.pdf", "application/pdf"), ("b.csv", "text/csv; charset=utf-8")]
+            assert [(f["name"], f["mime"]) for f in cur] == [
+                ("报告.pdf", "application/pdf"),
+                ("b.csv", "text/csv; charset=utf-8"),
+            ]
             delivered, failed = code_tools.publish_files([_sf("c.txt")])
-            assert delivered == [] and len(failed) == 1 and "c.txt" in failed[0] and "每轮上限 2 个" in failed[0], failed
+            assert delivered == [] and len(failed) == 1 and "c.txt" in failed[0] and "每轮上限 2 个" in failed[0], (
+                failed
+            )
             assert len(outbox.current_files()) == 2
-            delivered, failed = code_tools.publish_files([_sf("报告.pdf", 4096)])        # 同名替换：不算新增
+            delivered, failed = code_tools.publish_files([_sf("报告.pdf", 4096)])  # 同名替换：不算新增
             assert delivered == ["报告.pdf (4.0 KB)"] and failed == []
-            assert [f["name"] for f in outbox.current_files()] == ["b.csv", "报告.pdf"] and len(outbox.current_files()[1]["data"]) == 4096
+            assert [f["name"] for f in outbox.current_files()] == ["b.csv", "报告.pdf"] and len(
+                outbox.current_files()[1]["data"]
+            ) == 4096
 
-            outbox.begin()                                                                   # 合计上限 2 MiB（单个文件各自没超过）
+            outbox.begin()  # 合计上限 2 MiB（单个文件各自没超过）
             delivered, failed = code_tools.publish_files([_sf("a.csv", int(1.5 * MIB)), _sf("b.csv", int(1.5 * MIB))])
-            assert delivered == ["a.csv (1.5 MB)"] and len(failed) == 1 and "合计会超过 2 MB" in failed[0], (delivered, failed)
-            delivered, failed = code_tools.publish_files([_sf("a.csv", int(1.9 * MIB))])     # 同名替换后总量按新大小算
+            assert delivered == ["a.csv (1.5 MB)"] and len(failed) == 1 and "合计会超过 2 MB" in failed[0], (
+                delivered,
+                failed,
+            )
+            delivered, failed = code_tools.publish_files([_sf("a.csv", int(1.9 * MIB))])  # 同名替换后总量按新大小算
             assert len(delivered) == 1 and failed == []
 
     contextvars.Context().run(inner)
@@ -578,15 +682,31 @@ class _StubSandbox:
 
 
 def _run_result(**kw) -> RunResult:
-    base = dict(stdout="hello", stderr="", exit_code=0, timed_out=False, duration=0.5, work_listing=[], images=[], other_files=[], notes=[])
+    base = dict(
+        stdout="hello",
+        stderr="",
+        exit_code=0,
+        timed_out=False,
+        duration=0.5,
+        work_listing=[],
+        images=[],
+        other_files=[],
+        notes=[],
+    )
     base.update(kw)
     return RunResult(**base)
 
 
 def test_d2_run_code_text():
     """D2 _run_code：cloud 下交付文件并在文本里列出已交付 / 未能交付；desktop 的文本与改动前一致（没有“已向用户交付”）。"""
+
     def inner():
-        res = _run_result(files=[_sf("报告.pdf", 100)], other_files=[("deck.pptx", 5)], notes=["deck.pptx 的类型不支持"], work_listing=["a.txt"])
+        res = _run_result(
+            files=[_sf("报告.pdf", 100)],
+            other_files=[("deck.pptx", 5)],
+            notes=["deck.pptx 的类型不支持"],
+            work_listing=["a.txt"],
+        )
         with _setattrs(config, DEPLOY_MODE="cloud", CLOUD_FILE_DELIVERY_ENABLED=True):
             outbox.begin()
             text = code_tools._run_code(lambda: _StubSandbox(res), "print(1)", workspace_hint=False)
@@ -605,8 +725,12 @@ def test_d2_run_code_text():
             outbox.begin()
             res = _run_result(other_files=[("data.csv", 5)], notes=["非图片产物未导出：data.csv (5 字节)"])
             text = code_tools._run_code(lambda: _StubSandbox(res), "print(1)", workspace_hint=False)
-            assert "未导出的非图片产物: data.csv (5 字节)" in text and "已向用户交付" not in text and "未能交付" not in text, text
-            leaked = _run_result(files=[_sf("x.csv")])                    # 即使有人塞了 files：desktop 下不推送
+            assert (
+                "未导出的非图片产物: data.csv (5 字节)" in text
+                and "已向用户交付" not in text
+                and "未能交付" not in text
+            ), text
+            leaked = _run_result(files=[_sf("x.csv")])  # 即使有人塞了 files：desktop 下不推送
             code_tools._run_code(lambda: _StubSandbox(leaked), "print(1)", workspace_hint=False)
             assert outbox.current_files() == []
 
@@ -616,6 +740,7 @@ def test_d2_run_code_text():
 # ══════════════════════════════════════════════════════════════════════════════
 # E 中间件
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class _CountingSandbox:
     def __init__(self, sb):
@@ -662,8 +787,10 @@ def test_e1_middleware_triggers():
         # 异步入口同样
         async def go():
             before = counting.calls
+
             async def handler(req):
                 return ToolMessage(content="ok", name="x", tool_call_id="t1")
+
             await mw.awrap_tool_call(_request("write_file", file_path="/work/outputs/a.md"), handler)
             await mw.awrap_tool_call(_request("write_file", file_path="/work/other/a.md"), handler)
             await mw.awrap_tool_call(_request("execute", command="ls"), handler)
@@ -680,22 +807,30 @@ def test_e1_middleware_triggers():
         assert counting.calls == 1
     with _Env(CLOUD_FILE_DELIVERY_ENABLED=False) as e, e.sandbox() as (sb, fs):
         counting = _CountingSandbox(sb)
-        code_agent.SandboxOutputsMiddleware(counting).wrap_tool_call(_request("write_file", file_path="/work/outputs/a.md"), _tool_result())
+        code_agent.SandboxOutputsMiddleware(counting).wrap_tool_call(
+            _request("write_file", file_path="/work/outputs/a.md"), _tool_result()
+        )
         assert counting.calls == 0
 
 
 def test_e2_middleware_notices():
     """E2 [系统提示]：交付成功列出名称与大小；没交付的列出原因；图片与文件提示同时出现；没有产物时原样；
     每轮上限生效；非 ToolMessage 的结果（如 Command）原样返回但交付照常；列表内容追加一段文字。"""
+
     def inner():
         with _Env(DELIVERY_MAX_FILES_PER_TURN=4) as e, e.sandbox() as (sb, fs):
             mw = code_agent.SandboxOutputsMiddleware(sb)
             outbox.begin()
             e.put(fs, "/work/outputs/报告.md", "# 标题".encode())
             e.put(fs, "/work/outputs/deck.pptx", b"PK")
-            result = mw.wrap_tool_call(_request("write_file", file_path="/work/outputs/报告.md"), _tool_result("已写入"))
+            result = mw.wrap_tool_call(
+                _request("write_file", file_path="/work/outputs/报告.md"), _tool_result("已写入")
+            )
             assert isinstance(result.content, str) and result.content.startswith("已写入\n"), result.content
-            assert "[系统提示] 已向用户交付文件：报告.md (" in result.content and "同名文件每个版本只发一次" in result.content
+            assert (
+                "[系统提示] 已向用户交付文件：报告.md (" in result.content
+                and "同名文件每个版本只发一次" in result.content
+            )
             assert "[系统提示] deck.pptx 的类型（.pptx）不在可交付范围" in result.content, result.content
             assert [f["name"] for f in outbox.current_files()] == ["报告.md"]
             same = mw.wrap_tool_call(_request("execute", command="ls"), _tool_result("无变化"))
@@ -716,7 +851,10 @@ def test_e2_middleware_notices():
                 _request("execute", command="x"),
                 lambda req: ToolMessage(content=[{"type": "text", "text": "原文"}], name="x", tool_call_id="t1"),
             )
-            assert listy.content[0] == {"type": "text", "text": "原文"} and "已向用户交付文件：e.csv" in listy.content[1]["text"], listy.content
+            assert (
+                listy.content[0] == {"type": "text", "text": "原文"}
+                and "已向用户交付文件：e.csv" in listy.content[1]["text"]
+            ), listy.content
 
             # 非 ToolMessage：交付照常发生，返回值原样
             e.put(fs, "/work/outputs/f.csv", b"7")
@@ -737,7 +875,7 @@ def test_e2_middleware_notices():
             third = mw.wrap_tool_call(_request("execute", command="x"), _tool_result())
             assert "[系统提示] c.csv：本轮已交付 2 个文件，达到每轮上限 2 个" in third.content, third.content
             assert [f["name"] for f in outbox.current_files()] == ["a.csv", "b.csv"]
-            e.put(fs, "/work/outputs/a.csv", b"1-new")                    # 同名新版本：替换，不占新名额
+            e.put(fs, "/work/outputs/a.csv", b"1-new")  # 同名新版本：替换，不占新名额
             fourth = mw.wrap_tool_call(_request("execute", command="x"), _tool_result())
             assert "已向用户交付文件：a.csv" in fourth.content
             cur = outbox.current_files()
@@ -763,7 +901,9 @@ def test_e2_middleware_notices():
 
     buf = io.StringIO()
     with _setattrs(config, DEPLOY_MODE="cloud"), contextlib.redirect_stdout(buf):
-        got = code_agent.SandboxOutputsMiddleware(_Boom()).wrap_tool_call(_request("execute", command="x"), _tool_result("原样"))
+        got = code_agent.SandboxOutputsMiddleware(_Boom()).wrap_tool_call(
+            _request("execute", command="x"), _tool_result("原样")
+        )
     assert got.content == "原样" and "SandboxOutputsMiddleware warning" in buf.getvalue()
 
 
@@ -776,6 +916,7 @@ def test_e3_codeagent_tool_set_untouched():
 # ══════════════════════════════════════════════════════════════════════════════
 # F 服务层
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class _FakeAgent:
     def __init__(self, messages):
@@ -813,6 +954,7 @@ def test_f1_finalize_round_with_files():
     没有文件时回复与事件载荷与改动前完全一致；空文字时的兜底。"""
     st = _Store()
     try:
+
         def with_files():
             outbox.begin()
             outbox.push({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}})
@@ -823,11 +965,17 @@ def test_f1_finalize_round_with_files():
         reply = contextvars.Context().run(with_files)
         assert reply.text == "报告已生成，请查收。" and reply.atomic_files is False and not reply.awaiting_approval
         assert [(f.filename, f.data, f.mime) for f in reply.files] == [
-            ("报告.pdf", b"%PDF-body", "application/pdf"), ("a.csv", b"1,2", "text/csv; charset=utf-8")
+            ("报告.pdf", b"%PDF-body", "application/pdf"),
+            ("a.csv", b"1,2", "text/csv; charset=utf-8"),
         ], reply.files
         assert all(isinstance(f, cs.OutgoingFile) for f in reply.files) and len(reply.images) == 1
         payload = st.payloads()[-1]
-        assert payload == {"text": "报告已生成，请查收。", "image_count": 1, "file_count": 2, "file_names": ["报告.pdf", "a.csv"]}, payload
+        assert payload == {
+            "text": "报告已生成，请查收。",
+            "image_count": 1,
+            "file_count": 2,
+            "file_names": ["报告.pdf", "a.csv"],
+        }, payload
         assert "%PDF" not in json.dumps(payload, ensure_ascii=False)
 
         def without_files():
@@ -836,7 +984,9 @@ def test_f1_finalize_round_with_files():
 
         reply = contextvars.Context().run(without_files)
         assert reply.files == [] and reply.atomic_files is True and reply.text == "只有文字"
-        assert st.payloads()[-1] == {"text": "只有文字", "image_count": 0}, "没有文件：事件载荷与以前逐字相同（不含 file_count / file_names）"
+        assert st.payloads()[-1] == {"text": "只有文字", "image_count": 0}, (
+            "没有文件：事件载荷与以前逐字相同（不含 file_count / file_names）"
+        )
 
         def empty_text_with_files():
             outbox.begin()
@@ -872,6 +1022,7 @@ def test_f2_reply_defaults_and_replace():
 # ══════════════════════════════════════════════════════════════════════════════
 # G QQ 插件
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _load_chat_plugin():
     """不启动 NoneBot：把 on_message / get_driver 换成桩后，按文件路径加载 plugins/chat.py，拿到真实的 handle_chat（同 smoke_session_archive）。"""
@@ -929,7 +1080,7 @@ class _PluginEnv:
             env.sleeps.append(seconds)
             env.log.append(("sleep", seconds))
 
-        self.mod.asyncio = types.SimpleNamespace(sleep=fake_sleep)       # 插件里只用 asyncio.sleep
+        self.mod.asyncio = types.SimpleNamespace(sleep=fake_sleep)  # 插件里只用 asyncio.sleep
 
     def event(self, openid=OPENID, text="帮我做个报告"):
         sub = type("C2CEvt", (self.C2C,), {"get_message": lambda s: self.Message([self.MessageSegment.text(text)])})
@@ -940,19 +1091,33 @@ class _PluginEnv:
 
         class FakeMatcher:
             async def send(self, message=None):
-                event._reply_seq += 1                      # 模拟适配器 Bot.send 对 C2C 事件的做法
-                env.log.append(("send", event._reply_seq, message.extract_plain_text() if hasattr(message, "extract_plain_text") else message))
+                event._reply_seq += 1  # 模拟适配器 Bot.send 对 C2C 事件的做法
+                env.log.append(
+                    (
+                        "send",
+                        event._reply_seq,
+                        message.extract_plain_text() if hasattr(message, "extract_plain_text") else message,
+                    )
+                )
 
             async def finish(self, message=None):
                 if message is not None:
                     event._reply_seq += 1
-                env.log.append(("finish", event._reply_seq, message.extract_plain_text() if hasattr(message, "extract_plain_text") else message))
+                env.log.append(
+                    (
+                        "finish",
+                        event._reply_seq,
+                        message.extract_plain_text() if hasattr(message, "extract_plain_text") else message,
+                    )
+                )
                 raise env.FinishedException()
 
         return FakeMatcher()
 
     def response_error(self, status: int, code: int, message: str = "拒绝"):
-        return self.qq_exc.ActionFailed(self.Response(status, content=json.dumps({"code": code, "message": message}).encode("utf-8")))
+        return self.qq_exc.ActionFailed(
+            self.Response(status, content=json.dumps({"code": code, "message": message}).encode("utf-8"))
+        )
 
     def bot(self, *, upload_errors=None, send_fail_at=None):
         """upload_errors: {第几次上传请求: 要抛的异常}（第几次按所有上传请求累计，zip 重试也算一次）。"""
@@ -971,7 +1136,9 @@ class _PluginEnv:
                 env.log.append(("post_c2c", kwargs))
                 n = sum(1 for e in env.log if e[0] == "post_c2c")
                 if send_fail_at == n:
-                    raise env.qq_exc.ActionFailed(env.Response(500, content=json.dumps({"code": 1, "message": "发送失败"}).encode("utf-8")))
+                    raise env.qq_exc.ActionFailed(
+                        env.Response(500, content=json.dumps({"code": 1, "message": "发送失败"}).encode("utf-8"))
+                    )
                 return {"id": f"m{n}"}
 
         bot = FakeBot.__new__(FakeBot)
@@ -1030,10 +1197,26 @@ def test_g1_delivery_order_and_seq():
     bot = env.bot()
     event, finished, out = _run_plugin(env, bot)
     assert finished
-    assert env.kinds() == ["upload"] * 3 + ["send", "sleep", "post_c2c", "sleep", "post_c2c", "sleep", "post_c2c", "finish"], env.kinds()
+    assert env.kinds() == ["upload"] * 3 + [
+        "send",
+        "sleep",
+        "post_c2c",
+        "sleep",
+        "post_c2c",
+        "sleep",
+        "post_c2c",
+        "finish",
+    ], env.kinds()
     for request, f in zip(env.uploads(), fl):
-        assert request.method == "POST" and str(request.url) == f"https://api.sgroup.qq.com/v2/users/{OPENID}/files", request.url
-        assert request.json == {"file_type": 4, "file_data": base64.b64encode(f.data).decode("ascii"), "file_name": f.filename, "srv_send_msg": False}
+        assert request.method == "POST" and str(request.url) == f"https://api.sgroup.qq.com/v2/users/{OPENID}/files", (
+            request.url
+        )
+        assert request.json == {
+            "file_type": 4,
+            "file_data": base64.b64encode(f.data).decode("ascii"),
+            "file_name": f.filename,
+            "srv_send_msg": False,
+        }
         assert request.timeout == 90.0, "交付用 90 秒上传超时"
     assert env.sends() == [(1, "已为你生成 3 个文件。")]
     posts = env.posts()
@@ -1081,9 +1264,13 @@ def test_g3_partial_failures_keep_text_and_other_files():
         sends = env.sends()
         assert len(sends) == 1 and sends[0][0] == 1 and sends[0][1].startswith("三个文件"), sends
         assert "有文件没能发送成功，可以稍后让我重新发送。" in sends[0][1]
-        assert [p["media"].file_info for p in env.posts()] == ["FILE-INFO-1", "FILE-INFO-3"] and [p["msg_seq"] for p in env.posts()] == [2, 3]
+        assert [p["media"].file_info for p in env.posts()] == ["FILE-INFO-1", "FILE-INFO-3"] and [
+            p["msg_seq"] for p in env.posts()
+        ] == [2, 3]
         assert OPENID not in out and OPENID[:8] in out, out
-        assert not re.search(r"\.[A-Za-z]{2,5}", sends[0][1].replace("三个文件", "")), "失败说明里不得出现带后缀的文件名"
+        assert not re.search(r"\.[A-Za-z]{2,5}", sends[0][1].replace("三个文件", "")), (
+            "失败说明里不得出现带后缀的文件名"
+        )
     env = _PluginEnv(fl[:1], text="一个文件")
     _, finished, out = _run_plugin(env, env.bot(upload_errors={1: env.response_error(500, 850012)}))
     assert "status=500" in out and "code=850012" in out, out
@@ -1109,7 +1296,10 @@ def test_g5_zip_retry():
     """G5 4xx 才打成同名 zip 重试一次：先核对过 ActionFailed.status_code 才是 HTTP 状态码（e.code 是业务码）；
     401 / 408 / 429、5xx、网络错误、.zip 本身、打包后仍超限都不重试；重试也失败算失败。"""
     from nonebot.adapters.qq import exception as qq_exc
-    probe = qq_exc.ActionFailed(_PluginEnv([]).Response(400, content=json.dumps({"code": 40034105, "message": "m"}).encode()))
+
+    probe = qq_exc.ActionFailed(
+        _PluginEnv([]).Response(400, content=json.dumps({"code": 40034105, "message": "m"}).encode())
+    )
     assert probe.status_code == 400 and probe.code == 40034105, (probe.status_code, probe.code)
 
     py_file = cs.OutgoingFile("脚本.py", "print('你好')\n".encode() * 20, "text/x-python; charset=utf-8")
@@ -1139,7 +1329,11 @@ def test_g5_zip_retry():
         ("500", lambda e: e.response_error(500, 850012), py_file),
         ("network", lambda e: e.qq_exc.NetworkError("断线"), py_file),
         ("timeout", lambda e: TimeoutError(), py_file),
-        ("zip 本身", lambda e: e.response_error(400, 1), cs.OutgoingFile("包.zip", b"PK-not-really", "application/zip")),
+        (
+            "zip 本身",
+            lambda e: e.response_error(400, 1),
+            cs.OutgoingFile("包.zip", b"PK-not-really", "application/zip"),
+        ),
     ):
         env = _PluginEnv([file], text="x")
         _, finished, _ = _run_plugin(env, env.bot(upload_errors={1: error_factory(env)}))
@@ -1164,11 +1358,11 @@ def test_g6_send_stage_failure():
     assert [p["msg_seq"] for p in env.posts()] == [2, 3] and sends[1][0] == 4
     assert OPENID not in out and "status=500" in out and "code=1" in out, out
 
-    env = _PluginEnv(_out_files("a.csv", "b.csv", "c.csv"), text="三个文件")        # 1 + 3 = 4 次，没有余量
+    env = _PluginEnv(_out_files("a.csv", "b.csv", "c.csv"), text="三个文件")  # 1 + 3 = 4 次，没有余量
     _, finished, _ = _run_plugin(env, env.bot(send_fail_at=2))
     assert finished and len(env.posts()) == 3 and len(env.sends()) == 1, env.sends()
 
-    env = _PluginEnv(_out_files("a.csv", "b.csv"), text="两个文件")                  # 上传阶段已有失败：说明已并进文字，发送阶段不再补
+    env = _PluginEnv(_out_files("a.csv", "b.csv"), text="两个文件")  # 上传阶段已有失败：说明已并进文字，发送阶段不再补
     _, finished, _ = _run_plugin(env, env.bot(upload_errors={2: RuntimeError("x")}, send_fail_at=1))
     assert finished and len(env.sends()) == 1 and "有文件没能发送成功" in env.sends()[0][1]
 
@@ -1179,7 +1373,11 @@ def test_g7_atomic_path_unchanged():
     env = _PluginEnv(fl, text="已导出会话 abcd1234，正在发送文件。", atomic=True)
     _, finished, _ = _run_plugin(env, env.bot())
     assert finished and env.kinds() == ["upload", "send", "post_c2c", "finish"], env.kinds()
-    assert env.uploads()[0].timeout == 60.0 and env.sends() == [(1, "已导出会话 abcd1234，正在发送文件。")] and env.sleeps == []
+    assert (
+        env.uploads()[0].timeout == 60.0
+        and env.sends() == [(1, "已导出会话 abcd1234，正在发送文件。")]
+        and env.sleeps == []
+    )
     env = _PluginEnv(fl, text="已导出会话 abcd1234，正在发送文件。", atomic=True)
     _, finished, _ = _run_plugin(env, env.bot(upload_errors={1: env.response_error(400, 1)}))
     assert env.sends() == [(1, "导出文件发送失败，请稍后重试。")] and len(env.uploads()) == 1, "原子路径不做 zip 重试"
@@ -1209,7 +1407,7 @@ def test_g8_filename_defang_and_urls():
         env = _PluginEnv([], text="普通回复 report.pdf https://example.com/x", atomic=False)
         _, finished, _ = _run_plugin(env, env.bot())
         assert finished and env.kinds() == ["finish"] and env.log[0][2] == "普通回复 report.pdf （链接已省略）", env.log
-        env = _PluginEnv(_out_files("a.csv"), text="")                              # 文字为空：不拼空串，也不抛
+        env = _PluginEnv(_out_files("a.csv"), text="")  # 文字为空：不拼空串，也不抛
         _, finished, _ = _run_plugin(env, env.bot())
         assert finished and len(env.posts()) == 1
 
@@ -1218,24 +1416,30 @@ def test_g8_filename_defang_and_urls():
 # H 端到端
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_h1_end_to_end():
     """H1 真 ModalSandbox + 真中间件 + 真 _finalize_round：模型用 write_file 写 /work/outputs/ 与 run_python 各产出文件，
     收尾回复带齐文件、MIME 正确；desktop 形态下同样的动作不会产生任何文件。"""
     st = _Store()
     try:
+
         def cloud_turn():
             with _Env() as e, e.sandbox() as (sb, fs):
                 outbox.begin()
                 mw = code_agent.SandboxOutputsMiddleware(sb)
                 e.put(fs, "/work/outputs/项目方案对比.md", "# 方案\n内容".encode())
-                mw.wrap_tool_call(_request("write_file", file_path="/work/outputs/项目方案对比.md"), _tool_result("已写入"))
+                mw.wrap_tool_call(
+                    _request("write_file", file_path="/work/outputs/项目方案对比.md"), _tool_result("已写入")
+                )
                 e.put(fs, "/work/outputs/销售表.xlsx", b"PK\x03\x04-fake-xlsx")
                 text = code_tools._run_code(lambda: sb, "print(1)", workspace_hint=False)
                 assert "已向用户交付文件：销售表.xlsx" in text, text
                 return _finalize(st, "文档和表格都做好了。")
 
         reply = contextvars.Context().run(cloud_turn)
-        assert [f.filename for f in reply.files] == ["项目方案对比.md", "销售表.xlsx"], [f.filename for f in reply.files]
+        assert [f.filename for f in reply.files] == ["项目方案对比.md", "销售表.xlsx"], [
+            f.filename for f in reply.files
+        ]
         assert reply.files[0].mime.startswith("text/markdown") and reply.files[1].mime.endswith("spreadsheetml.sheet")
         assert reply.files[0].data == "# 方案\n内容".encode() and reply.atomic_files is False
 

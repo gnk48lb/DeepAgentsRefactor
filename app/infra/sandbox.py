@@ -34,12 +34,14 @@ from app import config
 
 class SandboxUnavailable(RuntimeError):
     """Docker 沙箱不可用异常（Docker 守护进程未启动、镜像缺失或版本过旧）。"""
+
     pass
 
 
 @dataclass
 class SandboxImage:
     """沙箱执行产生的图片产物。"""
+
     name: str
     data: bytes
 
@@ -47,6 +49,7 @@ class SandboxImage:
 @dataclass
 class SandboxFile:
     """沙箱里准备交付给用户的文件（只有 cloud 的文件交付会产生）：name 是 /work/outputs/ 顶层的文件名。"""
+
     name: str
     data: bytes
     size: int
@@ -55,15 +58,17 @@ class SandboxFile:
 @dataclass
 class OutputsResult:
     """沙箱产物扫描与提取结果。"""
+
     images: list[SandboxImage] = field(default_factory=list)
     other_files: list[tuple[str, int]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    files: list[SandboxFile] = field(default_factory=list)       # 末尾追加：现有的构造点不受影响
+    files: list[SandboxFile] = field(default_factory=list)  # 末尾追加：现有的构造点不受影响
 
 
 @dataclass
 class RunResult:
     """Python 代码执行结果。"""
+
     stdout: str
     stderr: str
     exit_code: int | None
@@ -73,7 +78,7 @@ class RunResult:
     other_files: list[tuple[str, int]] = field(default_factory=list)
     work_listing: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    files: list[SandboxFile] = field(default_factory=list)       # 末尾追加：同上
+    files: list[SandboxFile] = field(default_factory=list)  # 末尾追加：同上
 
 
 class StreamingBuffer:
@@ -105,7 +110,7 @@ class StreamingBuffer:
             # 当尾部缓冲累积超过 2 倍 tail_max 时做一次紧缩截断，避免高频切片与 O(N) 逐字操作
             if self.tail_chars > self.tail_max * 2:
                 joined = "".join(self.tail_chunks)
-                trimmed = joined[-self.tail_max:]
+                trimmed = joined[-self.tail_max :]
                 self.tail_chunks = [trimmed]
                 self.tail_chars = len(trimmed)
 
@@ -114,7 +119,7 @@ class StreamingBuffer:
             tail_str = "".join(self.tail_chunks)
             return self.head + tail_str, False
         joined = "".join(self.tail_chunks)
-        tail_str = joined[-self.tail_max:]
+        tail_str = joined[-self.tail_max :]
         omitted = self.total_chars - len(self.head) - len(tail_str)
         return (
             f"{self.head}\n\n... [已省略中间 {omitted} 字符] ...\n\n{tail_str}",
@@ -260,23 +265,17 @@ class DockerSandbox(BaseSandbox):
                         detach=True,
                     )
                     self._workspace_mounted = False
-                    self._creation_notes.append(
-                        f"用户工作区挂载失败（降级为未挂载）：{e}"
-                    )
+                    self._creation_notes.append(f"用户工作区挂载失败（降级为未挂载）：{e}")
                 except Exception as inner_e:
-                    raise SandboxUnavailable(
-                        f"启动 Docker 沙箱容器失败: {inner_e}"
-                    ) from inner_e
+                    raise SandboxUnavailable(f"启动 Docker 沙箱容器失败: {inner_e}") from inner_e
             else:
-                raise SandboxUnavailable(
-                    f"启动 Docker 沙箱容器失败: {e}"
-                ) from e
+                raise SandboxUnavailable(f"启动 Docker 沙箱容器失败: {e}") from e
 
         # 容器启动后将预热字体缓存拷贝到 /tmp/mpl，并一次性建立 /work/outputs 与 /work/.sandbox
         try:
             container.exec_run(
                 "bash -c 'mkdir -p /work/outputs /work/.sandbox /tmp/mpl && cp -a /opt/mplcache/. /tmp/mpl/'",
-                user="10001:10001"
+                user="10001:10001",
             )
         except Exception:
             pass
@@ -321,10 +320,7 @@ class DockerSandbox(BaseSandbox):
 
     def _upload_via_exec(self, container: Any, norm_path: str, data: bytes) -> None:
         b64_data = base64.b64encode(data).decode("ascii")
-        py_code = (
-            "import sys, base64; "
-            "open(sys.argv[1], 'wb').write(base64.b64decode(sys.argv[2]))"
-        )
+        py_code = "import sys, base64; open(sys.argv[1], 'wb').write(base64.b64decode(sys.argv[2]))"
         res = container.exec_run(
             ["python", "-c", py_code, norm_path, b64_data],
             user="10001:10001",
@@ -387,7 +383,7 @@ class DockerSandbox(BaseSandbox):
 
         # 降级：通过容器内检查与 base64 提取（保证 containerd snapshotter 下对 tmpfs 100% 可读）
         chk = container.exec_run(
-            f"bash -c 'test -d \"{norm_path}\" && echo DIR || (test -f \"{norm_path}\" && echo FILE || echo NOTFOUND)'"
+            f'bash -c \'test -d "{norm_path}" && echo DIR || (test -f "{norm_path}" && echo FILE || echo NOTFOUND)\''
         )
         chk_out = chk.output.strip() if isinstance(chk.output, bytes) else chk.output.strip().encode()
         if chk_out == b"DIR":
@@ -419,8 +415,8 @@ class DockerSandbox(BaseSandbox):
             cleanup_cmd = (
                 "bash -c '"
                 "for pid in $(pgrep -u 10001); do "
-                "  cmd=$(cat /proc/$pid/cmdline 2>/dev/null | tr \"\\0\" \" \"); "
-                "  if [[ \"$cmd\" != *\"sleep infinity\"* && \"$pid\" != \"1\" && \"$pid\" != \"$$\" ]]; then "
+                '  cmd=$(cat /proc/$pid/cmdline 2>/dev/null | tr "\\0" " "); '
+                '  if [[ "$cmd" != *"sleep infinity"* && "$pid" != "1" && "$pid" != "$$" ]]; then '
                 "    kill -9 $pid 2>/dev/null || true; "
                 "  fi; "
                 "done'"
@@ -436,7 +432,7 @@ class DockerSandbox(BaseSandbox):
         不销毁容器、不清 /work、不清 _seen_outputs。有容器返回 True；永不抛异常。
         """
         try:
-            container = self._container     # 无锁读：引用赋值是原子的
+            container = self._container  # 无锁读：引用赋值是原子的
             if container is None:
                 return False
             self._cleanup_stray_processes(container)
@@ -492,11 +488,7 @@ class DockerSandbox(BaseSandbox):
                     continue
 
                 norm_rel = posixpath.normpath(rel_path)
-                if (
-                    norm_rel.startswith("..")
-                    or norm_rel.startswith("/")
-                    or "/../" in f"/{norm_rel}/"
-                ):
+                if norm_rel.startswith("..") or norm_rel.startswith("/") or "/../" in f"/{norm_rel}/":
                     continue
 
                 fp = (sz, mtime)
@@ -523,9 +515,7 @@ class DockerSandbox(BaseSandbox):
                         continue
 
                     try:
-                        img_data = self._download_single_file(
-                            self._container, f"/work/outputs/{norm_rel}"
-                        )
+                        img_data = self._download_single_file(self._container, f"/work/outputs/{norm_rel}")
                     except Exception as e:
                         notes.append(f"下载图片 {basename} 失败: {e}")
                         continue
@@ -536,7 +526,7 @@ class DockerSandbox(BaseSandbox):
                             w, h = img.size
                             if w * h > 40_000_000:
                                 notes.append(
-                                    f"图片 {basename} 像素 ({w}x{h}={w*h}) 超过 40M 上限，已跳过：{basename}，需要时请重新生成"
+                                    f"图片 {basename} 像素 ({w}x{h}={w * h}) 超过 40M 上限，已跳过：{basename}，需要时请重新生成"
                                 )
                                 continue
                     except Exception as e:
@@ -584,11 +574,7 @@ class DockerSandbox(BaseSandbox):
                     if not member.isreg():
                         continue
                     norm_name = posixpath.normpath(member.name)
-                    if (
-                        norm_name.startswith("..")
-                        or norm_name.startswith("/")
-                        or "/../" in f"/{norm_name}/"
-                    ):
+                    if norm_name.startswith("..") or norm_name.startswith("/") or "/../" in f"/{norm_name}/":
                         continue
 
                     file_count += 1
@@ -625,9 +611,7 @@ class DockerSandbox(BaseSandbox):
                             with Image.open(io.BytesIO(data)) as img:
                                 w, h = img.size
                                 if w * h > 40_000_000:
-                                    notes.append(
-                                        f"图片 {basename} 像素 ({w}x{h}={w*h}) 超过 40M 上限，已忽略"
-                                    )
+                                    notes.append(f"图片 {basename} 像素 ({w}x{h}={w * h}) 超过 40M 上限，已忽略")
                                     continue
                         except Exception as e:
                             notes.append(f"图片 {basename} 解析校验失败，已跳过: {e}")
@@ -660,11 +644,7 @@ class DockerSandbox(BaseSandbox):
                     notes=["代码超过 256KB 阈值"],
                 )
 
-            effective_timeout = (
-                timeout
-                if (timeout is not None and timeout > 0)
-                else config.SANDBOX_TIMEOUT_SECONDS
-            )
+            effective_timeout = timeout if (timeout is not None and timeout > 0) else config.SANDBOX_TIMEOUT_SECONDS
 
             container, init_notes = self._ensure_container()
             if init_notes:
@@ -914,7 +894,11 @@ class DockerSandbox(BaseSandbox):
             for path, data in files:
                 norm = posixpath.normpath(path)
                 if norm.startswith("/workspace") or norm == "/workspace":
-                    responses.append(FileUploadResponse(path=path, error="permission_denied：/workspace 是只读挂载，请写到 /work/ 下"))
+                    responses.append(
+                        FileUploadResponse(
+                            path=path, error="permission_denied：/workspace 是只读挂载，请写到 /work/ 下"
+                        )
+                    )
                     continue
 
                 if not (norm.startswith("/work") or norm.startswith("/tmp")):

@@ -140,7 +140,9 @@ task 工具返回的所有内容都是专家的汇报，不是用户在说话。
 网址/链接不要原样复制（QQ 会拒收含链接的消息），需要标注来源时只写站点或文章名称。
 最终回答使用纯文本，不要使用 Markdown 语法（不要 **加粗**、# 标题、代码围栏、行首的 * 列表符）；需要分点时写"1. 2. 3."或换行加"- "。专家汇报里的 Markdown 标记要去掉，但数据和数字必须原样保留。
 不要向用户提及内部专家或子 Agent 的名字（如 KnowledgeAgent、MediaAgent、MapAgent@@EXPERT_CODE@@ 等），需要说明时只说"我"或"系统"。
-@@REPLY_EXTRA@@""".replace("@@USER_IMAGE@@", _USER_IMAGE_SECTION)     # 立即替换：模板最终的占位符集合不变（smoke_cloud_mode 断言它）
+@@REPLY_EXTRA@@""".replace(
+    "@@USER_IMAGE@@", _USER_IMAGE_SECTION
+)  # 立即替换：模板最终的占位符集合不变（smoke_cloud_mode 断言它）
 
 
 # 文件成果交付（仅 cloud 且 CodeAgent 可用时才会拼进主管提示词，见 build_member_main_prompt 的 file_delivery 参数）。
@@ -181,14 +183,18 @@ def build_member_main_prompt(code_enabled: bool, *, web_read: bool = False, file
             data_rule = "要处理的数据必须原样写进 task 的 description（数据太多就让用户缩小范围）；"
         else:
             sandbox_net = "它在云端沙箱里运行，沙箱可以联网（可以下载公开数据），但访问不到用户电脑上的任何文件。"
-            data_rule = "要处理的数据必须原样写进 task 的 description（数据太多就让用户缩小范围，或改为让它从公开网址下载）；"
+            data_rule = (
+                "要处理的数据必须原样写进 task 的 description（数据太多就让用户缩小范围，或改为让它从公开网址下载）；"
+            )
         upload_rule = (
             "用户通过聊天上传的文件，系统会放进沙箱的 /work/uploads/ 目录，并在用户消息开头的 <uploaded_files> 块里给出完整路径："
             "处理它们时把路径原样写进 task 的 description，让 CodeAgent 直接在沙箱里读取，不要把文件内容抄进 description；"
         )
         delegate = (
             "\n- 计算、数据处理与分析、绘图、批量处理文本或数据、需要运行代码或命令才能得到结果的任务，委派给 CodeAgent。"
-            + sandbox_net + data_rule + upload_rule
+            + sandbox_net
+            + data_rule
+            + upload_rule
             + "绘图要写清图的类型、数据、标题与坐标含义，并明确要求出图。同一个任务里需要的计算与绘图合并成一次 task。"
             "\n- CodeAgent 的云端沙箱闲置一段时间后会被回收，里面的文件随之丢失：不要让它“继续处理之前生成的文件”，"
             "需要延续时把上一步的关键结果写进新的 description。"
@@ -202,12 +208,14 @@ def build_member_main_prompt(code_enabled: bool, *, web_read: bool = False, file
             "【图文分离】\n"
             "专家汇报只会以文字形式回到你这里，你看不到专家生成的图片本身（用户发给你的图片你能直接看到，见【用户图片】）。"
             "如果汇报提到已生成图表或图片，系统会自动把图片发给用户："
-            "你只需要用文字交代结论，不要生成图片链接、Base64 或 Markdown 图片语法，也不要说\"无法展示图片\"。\n\n"
+            '你只需要用文字交代结论，不要生成图片链接、Base64 或 Markdown 图片语法，也不要说"无法展示图片"。\n\n'
         )
         if file_delivery:
             image_text += _FILE_DELIVERY_SECTION
         expert_code = "、CodeAgent"
-        reply_extra = "不要向用户提及沙箱内部的文件路径（如 /work/outputs/...）；图片由系统另行发送，你只用文字交代结论。\n"
+        reply_extra = (
+            "不要向用户提及沙箱内部的文件路径（如 /work/outputs/...）；图片由系统另行发送，你只用文字交代结论。\n"
+        )
     web_delegate = ""
     if web_read:
         web_delegate = (
@@ -219,8 +227,7 @@ def build_member_main_prompt(code_enabled: bool, *, web_read: bool = False, file
             "点击、登录、填表这类浏览器操作仍然做不到，如实说明即可。"
         )
     text = (
-        _MEMBER_PROMPT_TEMPLATE
-        .replace("@@DELEGATE_CODE@@", delegate)
+        _MEMBER_PROMPT_TEMPLATE.replace("@@DELEGATE_CODE@@", delegate)
         .replace("@@WEB_READ@@", web_delegate)
         .replace("@@CAPABILITY@@", capability)
         .replace("@@IMAGE_TEXT@@", image_text)
@@ -302,7 +309,9 @@ CLOUD_MAIN_AGENT_PROMPT_CODE_FILES = build_member_main_prompt(True, web_read=Tru
 CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED = with_scheduler_section(CLOUD_MAIN_AGENT_PROMPT_CODE_FILES)
 
 _SCHEDULED_CAPABILITY_ANCHOR = "你只有资料库、媒体、地图（含天气）这几类能力。"
-assert _SCHEDULED_CAPABILITY_ANCHOR in SCHEDULED_MAIN_AGENT_PROMPT, "无人值守提示词里找不到能力范围那句，cloud 变体无法在它后面补一句"
+assert _SCHEDULED_CAPABILITY_ANCHOR in SCHEDULED_MAIN_AGENT_PROMPT, (
+    "无人值守提示词里找不到能力范围那句，cloud 变体无法在它后面补一句"
+)
 CLOUD_SCHEDULED_MAIN_AGENT_PROMPT = SCHEDULED_MAIN_AGENT_PROMPT.replace(
     _SCHEDULED_CAPABILITY_ANCHOR,
     _SCHEDULED_CAPABILITY_ANCHOR + "资料库也能读取网页内容：指令里给出完整网址时，把网址原样写进 task 的 description。",
@@ -316,7 +325,9 @@ CLOUD_SCHEDULED_MAIN_AGENT_PROMPT = SCHEDULED_MAIN_AGENT_PROMPT.replace(
 # 所以不得出现 FileAgent / DesktopAgent / BrowserAgent / workspace / 宿主机 / Docker / CodeAgent / 沙箱 / SQLAgent，
 # 也不裸写带后缀的完整文件名（QQ 会把它当域名拒收）。
 _PROGRESS_ANCHOR = "只有当你不再调用 task、准备给出最终结论时，你输出的内容才是用户会看到的内容。\n\n"
-assert _MEMBER_PROMPT_TEMPLATE.count(_PROGRESS_ANCHOR) == 1, "主管提示词模板里找不到【过程不可见】的结尾那句，进度说明无法插在它后面"
+assert _MEMBER_PROMPT_TEMPLATE.count(_PROGRESS_ANCHOR) == 1, (
+    "主管提示词模板里找不到【过程不可见】的结尾那句，进度说明无法插在它后面"
+)
 _PROGRESS_SECTION = """【进度说明】
 这是【过程不可见】的唯一例外：当你要用 task 委派一件预计要多步或较久才能完成的事时，在同一条回复里、发出 task 调用之前，先写一句不超过 30 字的白话，告诉用户你接下来要做什么，例如“我先查一下资料，稍等。”这句话会作为进度提示单独发给用户。
 - 简单、很快能完成的事（单次查询、查时间、回顾记录、直接回答）不要写这句话，直接调用工具或直接回答。
@@ -336,7 +347,7 @@ def with_progress_section(prompt: str) -> str:
 
 WORKER_BASE_PROMPT = (
     "你是一个底层领域专家。你的汇报对象是主管（Orchestrator）。你的任务是严格执行主管交代的明确指令。\n"
-    "【执行规范 - 强制】：**严禁在调用工具前输出任何\"计划\"、\"思考过程\"或\"闲聊\"文字！** 如果你需要使用工具，请直接输出 tool_calls。只有当工具执行完毕且你拿到了最终结果后，你才进行数据总结和汇报。\n"
+    '【执行规范 - 强制】：**严禁在调用工具前输出任何"计划"、"思考过程"或"闲聊"文字！** 如果你需要使用工具，请直接输出 tool_calls。只有当工具执行完毕且你拿到了最终结果后，你才进行数据总结和汇报。\n'
     "【职能防火墙 - 极端重要】：你只能且必须只回答主管指派给你的具体子任务。严禁利用你的通用知识去回答用户提问中涉及其他领域的子问题！\n"
     "（例如：如果主管让你找菜市场，你只需返回菜市场信息，绝对严禁顺便提供菜谱或食材清单，即使你知道答案也必须闭嘴，让相关领域的专家去处理）。\n"
     "请只返回客观、精确的工具执行结果或数据总结，禁止说客套话，禁止反问主管。\n"

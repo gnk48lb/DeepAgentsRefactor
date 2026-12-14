@@ -43,6 +43,7 @@ from app.tools import code_tools
 # 手写 FakeDocker 系列类
 # -----------------------------------------------------------------------------
 
+
 class FakeImage:
     def __init__(self, labels: dict[str, str] | None = None):
         self.labels = labels if labels is not None else {"gnk48.sandbox.version": config.SANDBOX_IMAGE_VERSION}
@@ -56,6 +57,7 @@ class FakeImages:
     def get(self, name: str) -> FakeImage:
         if self._raise_missing:
             import docker.errors
+
             raise docker.errors.ImageNotFound(f"Image {name} not found")
         return self._image
 
@@ -74,6 +76,7 @@ class FakeContainer:
     def reload(self) -> None:
         if self.removed:
             import docker.errors
+
             raise docker.errors.NotFound("Container removed")
 
     def kill(self) -> None:
@@ -103,6 +106,7 @@ class FakeContainer:
         if path == "/work/outputs" and self.mock_outputs_tar:
             return [self.mock_outputs_tar], {"name": "outputs"}
         import docker.errors
+
         raise docker.errors.NotFound(f"Path {path} not found")
 
 
@@ -122,6 +126,7 @@ class FakeContainers:
         if self.fail_mount_once and not self._mount_failed and kwargs.get("volumes"):
             self._mount_failed = True
             import docker.errors
+
             raise docker.errors.DockerException("Simulated drive sharing mount failure")
 
         c = FakeContainer(self.client, cid=f"fake-c-{len(self.created_containers) + 1}")
@@ -133,9 +138,7 @@ class FakeAPI:
     def __init__(self, client: Any):
         self.client = client
         self.exec_calls: list[dict[str, Any]] = []
-        self.next_stream_chunks: list[tuple[bytes | None, bytes | None]] = [
-            (b"Hello from sandbox stdout\n", None)
-        ]
+        self.next_stream_chunks: list[tuple[bytes | None, bytes | None]] = [(b"Hello from sandbox stdout\n", None)]
         self.next_exit_code = 0
 
     def exec_create(self, container_id: str, cmd: str, **kwargs) -> dict[str, str]:
@@ -159,6 +162,7 @@ class FakeDockerClient:
 # -----------------------------------------------------------------------------
 # 测试用例 A - K
 # -----------------------------------------------------------------------------
+
 
 def test_a_creation_parameters_and_isolation():
     """A 容器创建参数安全与挂载唯一性验证。"""
@@ -394,11 +398,13 @@ def test_h_base_sandbox_contract_and_composite():
         assert resp_zero.exit_code == 0
 
         # 3. upload_files 校验：写入 /workspace 返回 permission_denied
-        up_res = sb.upload_files([
-            ("/workspace/data.csv", b"a,b\n1,2\n"),
-            ("/work/code.py", b"print('ok')\n"),
-            ("/invalid_dir/bad.txt", b"bad"),
-        ])
+        up_res = sb.upload_files(
+            [
+                ("/workspace/data.csv", b"a,b\n1,2\n"),
+                ("/work/code.py", b"print('ok')\n"),
+                ("/invalid_dir/bad.txt", b"bad"),
+            ]
+        )
         assert len(up_res) == 3
         assert up_res[0].error.startswith("permission_denied")
         assert up_res[1].error is None
@@ -553,8 +559,6 @@ def test_k_code_tools_integration_and_outbox():
         set_docker_client(None)
 
 
-
-
 def test_l_p0_1_command_wrapping_list():
     """L (P0-1) execute 命令包装为 list，不经 shlex，workdir=/work，user=10001:10001。"""
     fake = FakeDockerClient()
@@ -620,6 +624,7 @@ def test_n_p0_3_execute_large_output_json_not_truncated():
     try:
         sb = get_sandbox()
         import json
+
         large_data = {"files": [f"/work/file_{i}.txt" for i in range(5000)]}
         large_json_bytes = json.dumps(large_data).encode("utf-8")
         assert len(large_json_bytes) > 50000  # 远大于 8000
@@ -701,6 +706,7 @@ def test_q_collect_new_outputs_fingerprint():
         # 模拟 find 输出：chart1.png 大小 500, mtime 100.0
         find_raw = f"chart1.png\t{len(img_bytes)}\t100.0\0".encode()
         orig_exec_run = c.exec_run
+
         def mock_exec_run(cmd, **kwargs):
             if "find /work/outputs" in str(cmd):
                 mock = MagicMock()
@@ -708,6 +714,7 @@ def test_q_collect_new_outputs_fingerprint():
                 mock.output = find_raw
                 return mock
             return orig_exec_run(cmd, **kwargs)
+
         c.exec_run = mock_exec_run
 
         orig_dl = sb._download_single_file
@@ -744,15 +751,20 @@ def test_r_code_agent_assembly_and_routing():
     from app.agents.experts import code_agent
 
     calls_log = []
+
     class MockSandbox(BaseSandbox):
         @property
-        def id(self): return "mock-sb"
+        def id(self):
+            return "mock-sb"
+
         def execute(self, cmd, *, timeout=None):
             calls_log.append(("execute", cmd))
             return ExecuteResponse(output="ok\n", exit_code=0)
+
         def upload_files(self, files):
             calls_log.append(("upload", [f[0] for f in files]))
             return [FileUploadResponse(path=p, error=None) for p, _ in files]
+
         def download_files(self, paths):
             calls_log.append(("download", paths))
             return [FileDownloadResponse(path=p, content=b"content", error=None) for p in paths]
@@ -788,6 +800,7 @@ def test_s_sandbox_outputs_middleware():
     class FakeOutputsSandbox:
         def __init__(self):
             self.called = False
+
         def collect_new_outputs(self):
             self.called = True
             buf = io.BytesIO()
@@ -822,6 +835,7 @@ def test_s_sandbox_outputs_middleware():
     assert res_ls.content == "file.txt"
     outbox.begin()
 
+
 # 阶段 2 之前算出的 owner 工具描述（docstring，字节级）的 sha256：member 的云端版工具不得影响它
 _OWNER_TOOL_DESCRIPTION_SHA256 = "a4a175f5278277119cb2c22f62ce59117e600b8909585571f9725faace2c85f4"
 
@@ -832,9 +846,15 @@ def test_u_owner_tool_unchanged_by_stage2():
     import hashlib
 
     from app.infra import sandbox as sandbox_module
+
     description = code_tools.execute_python_code.description
-    assert hashlib.sha256(description.encode("utf-8")).hexdigest() == _OWNER_TOOL_DESCRIPTION_SHA256, "owner 工具的描述被改动了"
-    assert code_tools.TOOLS == [code_tools.execute_python_code] and code_tools.execute_python_code.name == "execute_python_code"
+    assert hashlib.sha256(description.encode("utf-8")).hexdigest() == _OWNER_TOOL_DESCRIPTION_SHA256, (
+        "owner 工具的描述被改动了"
+    )
+    assert (
+        code_tools.TOOLS == [code_tools.execute_python_code]
+        and code_tools.execute_python_code.name == "execute_python_code"
+    )
     assert list(code_tools.execute_python_code.args) == ["code"]
     assert "Docker" in description and "/workspace" in description and "无网络访问权限" in description
 
@@ -892,6 +912,7 @@ def main():
         except Exception as e:
             print(f"  [FAIL] {name}: {e!r}")
             import traceback
+
             traceback.print_exc()
             failed += 1
     print("=" * 70)

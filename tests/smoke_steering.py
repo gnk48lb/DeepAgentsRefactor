@@ -18,6 +18,7 @@ tests/smoke_steering.py
 T9（构建物）在 tests/smoke_cloud_mode.py 的 C10。
 自成一体：夹具照抄自 smoke_chat_service.py，不 import 其他 smoke 文件（它们在 import 时会改 sys.modules）。
 """
+
 import asyncio
 import base64
 import contextlib
@@ -86,14 +87,19 @@ async def _fake_extract_memory(user_text, *, user_id):
 
 
 _stub(app.agents, "orchestrator", build_main_agents=None)
+
+
 def _fake_build_initial_messages(user_query, history_messages=None, *, user_id, image_refs=()):
     """与真实 injector 一致：带图时内容是 占位 + 原话，引用 id 放在 additional_kwargs；没有图时与原来逐字相同。"""
     if not image_refs:
         return [HumanMessage(content=user_query, name="user")]
-    return [HumanMessage(
-        content=image_stash.placeholder_text(len(image_refs), user_query), name="user",
-        additional_kwargs={"image_refs": list(image_refs)},
-    )]
+    return [
+        HumanMessage(
+            content=image_stash.placeholder_text(len(image_refs), user_query),
+            name="user",
+            additional_kwargs={"image_refs": list(image_refs)},
+        )
+    ]
 
 
 _stub(app.memory, "injector", build_initial_messages=_fake_build_initial_messages)
@@ -131,9 +137,11 @@ register_harness_profile(
 # 夹具：能控制时序的假模型 / 闸门 / 临时环境
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class SteerModel(BaseChatModel):
     """按调用次数依次返回：steps 的每一项可以是 AIMessage、str（纯文字回复）或 callable(messages) -> (AIMessage | str | awaitable)。
     handler(n, messages) 优先于 steps（n 是第几次调用）。calls 记录每次调用收到的完整消息列表。只用 ainvoke，所以只实现 _agenerate。"""
+
     steps: list[Any] = []
     handler: Any | None = None
     idx: int = 0
@@ -184,6 +192,7 @@ def _slow_tool(gate: Gate):
         gate.started.set()
         await gate.release.wait()
         return "工具结果"
+
     return slow_tool
 
 
@@ -203,7 +212,7 @@ class _Env:
 _env: _Env | None = None
 _saved_cfg: dict = {}
 _saved_attrs: list = []
-_starts: list = []                 # 每次 cli_logger.log_turn_start 的文本：拿到锁、真正开始处理的消息（静默退出的补充不在里面）
+_starts: list = []  # 每次 cli_logger.log_turn_start 的文本：拿到锁、真正开始处理的消息（静默退出的补充不在里面）
 
 
 def _cfg(**kv):
@@ -274,7 +283,7 @@ async def _teardown():
     """先关连接（含 -wal / -shm），再删目录（Windows 要求）。"""
     global _env
     cs._agents, cs._initialized, cs._checkpointer = {}, False, None
-    cs._reset_runtime_state()                  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
+    cs._reset_runtime_state()  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
     image_stash.reset_runtime_state()
     if _env is not None:
         await checkpointer.close_checkpointer(_env.saver)
@@ -343,13 +352,16 @@ def _assert_clean(sid, uid: str = OWNER):
 # T0 配置
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _probe(env_overrides: dict) -> list:
     code = "from app import config; print(config.STEERING_ENABLED, config.STEERING_MAX_FOLLOWUPS, config.STEERING_MAX_QUEUED)"
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "DEPLOY_MODE": "desktop", **env_overrides}
     for k in ("STEERING_ENABLED", "STEERING_MAX_FOLLOWUPS", "STEERING_MAX_QUEUED"):
         if k not in env_overrides:
             env.pop(k, None)
-    res = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8"
+    )
     assert res.returncode == 0, res.stderr[-500:]
     enabled, followups, queued = res.stdout.strip().splitlines()[-1].split()
     return [enabled == "True", int(followups), int(queued)]
@@ -368,6 +380,7 @@ def test_t0_config():
 # ══════════════════════════════════════════════════════════════════════════════
 # T1–T4 主流程
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 async def test_t1_step_boundary():
     """T1 A 调 1 次慢工具，期间 B、C 到达：第 2 次模型调用里 ToolMessage 之后依次是带外壳的 B、C；只回 1 条；B、C 返回 None。"""
@@ -388,7 +401,7 @@ async def test_t1_step_boundary():
     assert model.idx == 2, f"并入不应多调模型: {model.idx}"
     second = model.calls[1]
     last_tool = max(i for i, m in enumerate(second) if isinstance(m, ToolMessage))
-    after = second[last_tool + 1:]
+    after = second[last_tool + 1 :]
     assert len(after) == 2 and all(isinstance(m, HumanMessage) and m.name == "user" for m in after), _texts(after)
     assert "<user_followup>" in after[0].content and after[0].content.rstrip().endswith("补充B"), after[0].content
     assert "<user_followup>" in after[1].content and after[1].content.rstrip().endswith("补充C"), after[1].content
@@ -425,7 +438,9 @@ async def test_t2_pre_send_recheck():
     assert any("问题A" in t for t in second)
     payloads = [e.payload["text"] for e in _events(sid, "assistant_message")]
     assert payloads == ["最终：回答A与B"], payloads
-    assert not any("只回答了A" in json_text(e.payload) for e in _env.store.get_events(sid, limit=200)), "草稿不得出现在任何事件里"
+    assert not any("只回答了A" in json_text(e.payload) for e in _env.store.get_events(sid, limit=200)), (
+        "草稿不得出现在任何事件里"
+    )
     _assert_clean(sid)
     await asyncio.sleep(0.1)
     assert len(mem_calls) == 1 and "问题A" in mem_calls[0] and "补充B" in mem_calls[0], mem_calls
@@ -433,6 +448,7 @@ async def test_t2_pre_send_recheck():
 
 def json_text(obj) -> str:
     import json
+
     return json.dumps(obj, ensure_ascii=False)
 
 
@@ -447,7 +463,7 @@ async def test_t3_followup_cap():
     tb = _start("补充B")
     await _until(lambda: len(_user_events(sid)) == 2, what="B 入队")
     g1.release.set()
-    await _wait(g2.started.wait(), 10)                    # A 的补跑已经开始（吃到了 B）
+    await _wait(g2.started.wait(), 10)  # A 的补跑已经开始（吃到了 B）
     tc = _start("补充C")
     await _until(lambda: len(_user_events(sid)) == 3, what="C 入队")
     g2.release.set()
@@ -470,7 +486,7 @@ async def test_t3_followup_cap():
 async def test_t4_failure_does_not_swallow():
     """T4 A 超时：补充 B 没被并入，不能丢；B 拿锁后接管并正常回复；events 里有 A 的 turn_failed(timeout)。"""
     _cloud(AGENT_TURN_TIMEOUT_SECONDS=2.0)
-    gate = Gate()                                          # 永远不放行：A 一定超时
+    gate = Gate()  # 永远不放行：A 一定超时
     model = await _install([gate, "B的回复"])
     sid = _sid()
     ta = _start("问题A")
@@ -492,6 +508,7 @@ async def test_t4_failure_does_not_swallow():
 # ══════════════════════════════════════════════════════════════════════════════
 # T5 /stop 竞态回归
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _abandoned(sid) -> list:
     return [(e.payload.get("reason"), e.payload.get("event_seq")) for e in _events(sid, "turn_abandoned")]
@@ -609,6 +626,7 @@ async def test_t5d_stop_before_wake():
 # T6 回归：这些情形下仍是原来的忙提示
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 async def _busy_case(*, followup_text: str = "插队"):
     """A 慢跑，期间发一条消息，返回 (B 的回复, A 的回复)；放行后 A 正常结束。"""
     gate = Gate()
@@ -717,10 +735,13 @@ async def test_t6f_max_queued():
 # T7 文件
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 async def test_t7_uploaded_files():
     """T7 A 在跑，用户先上传文件再发 B：并入的 B 带 <uploaded_files> 块（块在 <user_followup> 之前，A 的输入里没有）。"""
     _cloud(QQ_FILE_ENABLED=True)
-    notice = file_staging.FileNotice(name="报告.pdf", size=1234, path="/work/uploads/报告.pdf", ts=time.time(), available=True)
+    notice = file_staging.FileNotice(
+        name="报告.pdf", size=1234, path="/work/uploads/报告.pdf", ts=time.time(), available=True
+    )
     target: dict = {}
 
     async def fake_collect(session_id, user_id, *, upto_seq):
@@ -752,6 +773,7 @@ async def test_t7_uploaded_files():
 # ══════════════════════════════════════════════════════════════════════════════
 # T8 中间件与 pull_pending 单元行为
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class _FakeStore:
     def __init__(self, events=()):
@@ -793,10 +815,13 @@ async def test_t8_unit():
         assert not any(isinstance(m, SystemMessage) for m in msgs)
         assert all(m.content.startswith("<user_followup>") for m in msgs)
         assert msgs[0].content.endswith("\n甲") and not msgs[0].additional_kwargs, "正文取 payload['text']"
-        assert "图片已失效" in msgs[1].content and msgs[1].content.endswith("乙\n" + image_stash.GONE_NOTE), \
+        assert "图片已失效" in msgs[1].content and msgs[1].content.endswith("乙\n" + image_stash.GONE_NOTE), (
             "带图事件在暂存里取不到图时，正文追加“图片已失效”"
+        )
         assert not msgs[1].additional_kwargs
-        assert steer.consumed_seq == 5 and steer.injected_texts == ["甲"], "带图的不进 injected_texts（记忆提取保持现状）"
+        assert steer.consumed_seq == 5 and steer.injected_texts == ["甲"], (
+            "带图的不进 injected_texts（记忆提取保持现状）"
+        )
 
         # 带图事件且暂存里有图：占位 + 原话，引用 id 放在 additional_kwargs（引用 id 不在事件 payload 里）
         refs = image_stash.put("owner", "sid-12345678", ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,BBBB"])
@@ -805,15 +830,22 @@ async def test_t8_unit():
         ev7.payload["image_count"] = 2
         store.events.append(ev7)
         store.events.append(_ev(8, "", has_image=True))
-        image_stash.bind_event("sid-12345678", 8, image_stash.put("owner", "sid-12345678", ["data:image/jpeg;base64,CCCC"]))
+        image_stash.bind_event(
+            "sid-12345678", 8, image_stash.put("owner", "sid-12345678", ["data:image/jpeg;base64,CCCC"])
+        )
         got = await steering.pull_pending()
         assert len(got) == 2 and all(type(m) is HumanMessage and m.name == "user" for m in got)
-        assert got[0].content == steering._wrap(image_stash.placeholder_text(2, "丙图")) and got[0].content.endswith("[附 2 张图片]\n丙图")
+        assert got[0].content == steering._wrap(image_stash.placeholder_text(2, "丙图")) and got[0].content.endswith(
+            "[附 2 张图片]\n丙图"
+        )
         assert got[0].additional_kwargs == {"image_refs": list(refs)}
-        assert got[1].content == steering._wrap("[用户发送了 1 张图片]") and len(got[1].additional_kwargs["image_refs"]) == 1
+        assert (
+            got[1].content == steering._wrap("[用户发送了 1 张图片]")
+            and len(got[1].additional_kwargs["image_refs"]) == 1
+        )
         assert not any("AAAA" in m.content or "base64" in m.content for m in got), "正文里没有图片字节"
         assert steer.consumed_seq == 8 and steer.injected_texts == ["甲"], "带图的补充仍不进 injected_texts"
-        steer.consumed_seq = 5                                    # 还原：后面的断言沿用原来的游标
+        steer.consumed_seq = 5  # 还原：后面的断言沿用原来的游标
         store.events[:] = [e for e in store.events if e.seq not in (7, 8)]
         image_stash.reset_runtime_state()
         assert await steering.pull_pending() == [], "同一事件不会被拉两次"
@@ -828,6 +860,7 @@ async def test_t8_unit():
         # ③ enrich 抛异常：退回原消息，补充照样并入
         async def boom(messages, ev):
             raise RuntimeError("boom")
+
         steer.enrich = boom
         store.events.append(_ev(11, "丁"))
         got = await steering.pull_pending()
@@ -836,6 +869,7 @@ async def test_t8_unit():
         # ④ enrich 期间被取消：补充仍是未消费状态，能被下一次拉到（不会被悄悄吞掉）
         async def cancelled(messages, ev):
             raise asyncio.CancelledError()
+
         steer.enrich = cancelled
         store.events.append(_ev(12, "戊"))
         try:
@@ -847,7 +881,12 @@ async def test_t8_unit():
 
         # ⑤ enrich 成功：用补全后的消息
         async def enrich(messages, ev):
-            return [messages[-1].model_copy(update={"content": "<uploaded_files>F</uploaded_files>\n\n" + messages[-1].content})]
+            return [
+                messages[-1].model_copy(
+                    update={"content": "<uploaded_files>F</uploaded_files>\n\n" + messages[-1].content}
+                )
+            ]
+
         steer.enrich = enrich
         got = await steering.pull_pending()
         assert len(got) == 1 and type(got[0]) is HumanMessage and got[0].content.startswith("<uploaded_files>")
@@ -855,7 +894,9 @@ async def test_t8_unit():
 
         # ⑥ 显式传入的 steer 优先于 ContextVar
         other = steering.SteerSession(session_id="other", store=_FakeStore([_ev(1, "己")]))
-        assert [m.content.endswith("\n己") for m in await steering.pull_pending(other)] == [True] and other.consumed_seq == 1
+        assert [m.content.endswith("\n己") for m in await steering.pull_pending(other)] == [
+            True
+        ] and other.consumed_seq == 1
     finally:
         steering.end(token)
     assert steering.current() is None
@@ -864,6 +905,7 @@ async def test_t8_unit():
 # ══════════════════════════════════════════════════════════════════════════════
 # T10 两个用户
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 async def test_t10_two_users():
     """T10 用户 1 的补充只会被用户 1 自己那一轮并入，用户 2 的轮不受影响；两个用户的锁与计数互不相干。"""
@@ -895,7 +937,9 @@ async def test_t10_two_users():
     r1, r2, rb = await _wait(asyncio.gather(t1, t2, tb))
 
     # 新 member 的第一条回复前会附带欢迎语，所以只比结尾
-    assert r1 is not None and r1.text.endswith("回复U1") and r2 is not None and r2.text.endswith("回复U2") and rb is None, (r1, r2, rb)
+    assert (
+        r1 is not None and r1.text.endswith("回复U1") and r2 is not None and r2.text.endswith("回复U2") and rb is None
+    ), (r1, r2, rb)
     u1_calls = [c for c in model.calls if any("问题U1" in t for t in _texts(c))]
     u2_calls = [c for c in model.calls if any("问题U2" in t for t in _texts(c))]
     assert len(u1_calls) == 2 and len(u2_calls) == 1, (len(u1_calls), len(u2_calls))
@@ -909,6 +953,7 @@ async def test_t10_two_users():
 # ══════════════════════════════════════════════════════════════════════════════
 # T11 时间不够不补跑
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 async def test_t11_no_budget_no_rerun():
     """T11 整轮剩余时间不足 MIN_FOLLOWUP_BUDGET_SECONDS：不补跑，直接发已有的回复；没吃到的补充自己接管（不放大总超时）。"""
@@ -926,7 +971,9 @@ async def test_t11_no_budget_no_rerun():
     assert ra is not None and ra.text == "回复A", ra
     assert rb is not None and rb.text == "回复B", rb
     assert model.idx == 2
-    assert isinstance(model.calls[1][-1], HumanMessage) and model.calls[1][-1].content == "补充B", "B 是自己接管的一轮，不带外壳"
+    assert isinstance(model.calls[1][-1], HumanMessage) and model.calls[1][-1].content == "补充B", (
+        "B 是自己接管的一轮，不带外壳"
+    )
     _assert_clean(sid)
 
 
@@ -935,9 +982,17 @@ async def test_t12_subagent_boundary():
     _cloud()
     gate = Gate()
     sub = SteerModel(steps=[_call("slow_tool"), "子专家完成"])
-    spec = {"name": "Helper", "description": "帮手", "system_prompt": "你是 Helper", "model": sub, "tools": [_slow_tool(gate)]}
-    task_call = AIMessage(content="", tool_calls=[
-        {"name": "task", "args": {"subagent_type": "Helper", "description": "去办事"}, "id": "t1"}])
+    spec = {
+        "name": "Helper",
+        "description": "帮手",
+        "system_prompt": "你是 Helper",
+        "model": sub,
+        "tools": [_slow_tool(gate)],
+    }
+    task_call = AIMessage(
+        content="",
+        tool_calls=[{"name": "task", "args": {"subagent_type": "Helper", "description": "去办事"}, "id": "t1"}],
+    )
     model = await _install([task_call, "最终回复"], subagents=[spec])
     sid = _sid()
     ta = _start("问题A")
@@ -949,12 +1004,16 @@ async def test_t12_subagent_boundary():
 
     assert ra is not None and ra.text == "最终回复" and rb is None, (ra, rb)
     assert sub.idx == 2, sub.idx
-    assert not any("<user_followup>" in t or "补充B" in t for c in sub.calls for t in _texts(c)), "子专家的输入里不得出现补充"
+    assert not any("<user_followup>" in t or "补充B" in t for c in sub.calls for t in _texts(c)), (
+        "子专家的输入里不得出现补充"
+    )
     assert model.idx == 2, model.idx
     second = model.calls[1]
     last_tool = max(i for i, m in enumerate(second) if isinstance(m, ToolMessage))
-    after = second[last_tool + 1:]
-    assert len(after) == 1 and isinstance(after[0], HumanMessage) and "<user_followup>" in after[0].content, _texts(after)
+    after = second[last_tool + 1 :]
+    assert len(after) == 1 and isinstance(after[0], HumanMessage) and "<user_followup>" in after[0].content, _texts(
+        after
+    )
     assert after[0].content.rstrip().endswith("补充B")
     _assert_clean(sid)
 
@@ -1007,7 +1066,9 @@ async def test_t13_image_followup():
     assert blocks[-1]["type"] == "text" and blocks[-1]["text"].startswith("<user_followup>"), blocks[-1]
     assert blocks[-1]["text"].endswith("[附 1 张图片]\n看这张图"), blocks[-1]["text"]
     n_system = lambda call: sum(isinstance(m, SystemMessage) for m in call)
-    assert merged[0].name == "user" and n_system(model.calls[1]) == n_system(model.calls[0]), "并入补充不得带来额外的 SystemMessage"
+    assert merged[0].name == "user" and n_system(model.calls[1]) == n_system(model.calls[0]), (
+        "并入补充不得带来额外的 SystemMessage"
+    )
     b64 = blocks[0]["image_url"]["url"].split(",", 1)[1]
     blob = _checkpoint_bytes()
     for needle in (b"data:image", b"base64", b"image_url", b64[:48].encode(), b64[-48:].encode()):

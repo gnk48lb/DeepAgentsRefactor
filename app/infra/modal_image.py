@@ -23,9 +23,28 @@ IMAGE_PYTHON_VERSION = "3.13"
 # fontconfig 让字体被发现；shared-mime-info 体积很小，新版 WeasyPrint 未必需要，构建验收证明不需要时可以删。
 # 明确不装 LibreOffice（保持轻量与快冷启），所以没有 Word / PPT 转 PDF
 APT_PACKAGES = (
-    "fonts-noto-cjk", "ripgrep", "jq", "unzip", "zip", "file", "tree",
-    "procps", "git", "curl", "wget", "ca-certificates", "build-essential", "poppler-utils", "sqlite3", "graphviz",
-    "pandoc", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fontconfig", "shared-mime-info",
+    "fonts-noto-cjk",
+    "ripgrep",
+    "jq",
+    "unzip",
+    "zip",
+    "file",
+    "tree",
+    "procps",
+    "git",
+    "curl",
+    "wget",
+    "ca-certificates",
+    "build-essential",
+    "poppler-utils",
+    "sqlite3",
+    "graphviz",
+    "pandoc",
+    "libpango-1.0-0",
+    "libpangoft2-1.0-0",
+    "libharfbuzz-subset0",
+    "fontconfig",
+    "shared-mime-info",
 )
 # 体积大、不一定用得到，默认不装，由 --with-optional 开启
 APT_OPTIONAL = ("ffmpeg", "nodejs", "npm")
@@ -35,16 +54,34 @@ APT_OPTIONAL = ("ffmpeg", "nodejs", "npm")
 # 2.x 另外会拉入 onnxruntime 等一批依赖，API 也没有在这里验证过），weasyprint 取写下这段时 PyPI 上的最新大版本（70）。
 # 明确不装：markitdown（裸装缺 docx / pptx 的转换依赖，还会拉入 onnxruntime）、python 的 markdown 包（pandoc 已负责解析）
 PIP_EXTRA = (
-    "httpx", "requests", "beautifulsoup4", "lxml", "pillow", "pypdf", "pdfplumber",
-    "python-docx", "python-pptx", "xlsxwriter", "networkx", "statsmodels",
-    "pymupdf>=1.27,<2", "pymupdf4llm>=1.27,<2", "weasyprint>=70,<71",
+    "httpx",
+    "requests",
+    "beautifulsoup4",
+    "lxml",
+    "pillow",
+    "pypdf",
+    "pdfplumber",
+    "python-docx",
+    "python-pptx",
+    "xlsxwriter",
+    "networkx",
+    "statsmodels",
+    "pymupdf>=1.27,<2",
+    "pymupdf4llm>=1.27,<2",
+    "weasyprint>=70,<71",
 )
 
 # 烘进镜像的预置脚本与样式（源文件在 deploy/sandbox/delivery/，镜像里在 /opt/delivery/）。
 # reference.docx 不是资产：它在构建期由 make_reference_docx.py 生成，可审阅、可复现，不进二进制文件
 DELIVERY_DIR = "/opt/delivery"
 DELIVERY_ASSETS = (
-    "doc.css", "pdf.css", "make_reference_docx.py", "mdconv.py", "pdftool.py", "office2md.py", "safe_unzip.py",
+    "doc.css",
+    "pdf.css",
+    "make_reference_docx.py",
+    "mdconv.py",
+    "pdftool.py",
+    "office2md.py",
+    "safe_unzip.py",
 )
 
 # 与 Docker 镜像的差异：MPLCONFIGDIR 直接用构建时预热过字体缓存的 /opt/mplcache
@@ -61,7 +98,7 @@ IMAGE_ENV = {
 }
 
 # 构建期 / 验收期自检：渲染含中文与负号的图，断言没有 Glyph missing 警告与 findfont 噪声（内容取自 deploy/sandbox/Dockerfile）
-_FONT_SELFCHECK_TEMPLATE = '''import sys, warnings, io
+_FONT_SELFCHECK_TEMPLATE = """import sys, warnings, io
 import matplotlib
 import matplotlib.pyplot as plt
 
@@ -87,7 +124,7 @@ for w in warns:
     msg = str(w.message)
     assert "Glyph" not in msg and "missing" not in msg.lower(), f"Glyph missing warning: {msg}"
 print("Font self check passed successfully.")
-'''
+"""
 
 
 def font_selfcheck_py(output_path: str = "/tmp/selftest.png") -> str:
@@ -141,10 +178,10 @@ def build_image(modal: Any, *, with_optional: bool = False, force: bool = False)
     pinned = read_pinned_requirements()
     image = modal.Image.debian_slim(python_version=IMAGE_PYTHON_VERSION, force_build=force)
     image = image.apt_install(*apt)
-    image = image.pip_install(*pinned, *PIP_EXTRA)                      # 同一层，让 pip 一次解析
+    image = image.pip_install(*pinned, *PIP_EXTRA)  # 同一层，让 pip 一次解析
     # 必须 copy=True，否则文件不会被烘进发布的镜像
     image = image.add_local_file(matplotlibrc_path(), "/opt/mplrc/matplotlibrc", copy=True)
-    for asset in DELIVERY_ASSETS:                                         # 逐个文件：FakeImage 只支持 add_local_file
+    for asset in DELIVERY_ASSETS:  # 逐个文件：FakeImage 只支持 add_local_file
         image = image.add_local_file(delivery_asset_path(asset), f"{DELIVERY_DIR}/{asset}", copy=True)
     image = image.env(dict(IMAGE_ENV))
     image = image.run_commands(*build_commands())

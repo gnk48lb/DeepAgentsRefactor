@@ -9,6 +9,7 @@ Milvus Lite 跨系统路径修复的离线冒烟测试：不需要 API Key / Doc
   L5 真 Lite 端到端：真的 MilvusClient 建库、改成 Windows 写法、守卫拒绝、修复、再打开条数一致（只在 Linux / macOS 上跑）
 自成一体：夹具照抄 smoke_cloud_data.py 的写法，不 import 其它 smoke 模块。
 """
+
 import contextlib
 import hashlib
 import importlib.util
@@ -27,9 +28,16 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-_PLACEHOLDER_KEYS = ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY", "TAVILY_API_KEY")
+_PLACEHOLDER_KEYS = (
+    "GEMINI_API_KEY",
+    "SILICON_FLOW_API_KEY",
+    "HUGGINGFACEHUB_API_TOKEN",
+    "AMAP_API_KEY",
+    "MAGPIE_API_KEY",
+    "TAVILY_API_KEY",
+)
 for _k in _PLACEHOLDER_KEYS:
-    os.environ[_k] = "dummy"   # 占位值:本测试绝不应使用真实 key
+    os.environ[_k] = "dummy"  # 占位值:本测试绝不应使用真实 key
 # 本机 .env 里可能有真实的 Modal 令牌 / 定时任务开关 / DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
 os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
@@ -40,7 +48,7 @@ from app.infra import lite_manifest, milvus_client  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS: dict = {}
-_FORBIDDEN = ("remove", "unlink", "rmtree", "delete", "drop", "truncate")   # 小写后做子串匹配
+_FORBIDDEN = ("remove", "unlink", "rmtree", "delete", "drop", "truncate")  # 小写后做子串匹配
 _HEAVY = ("pymilvus", "pymysql", "neo4j", "app.infra.milvus_client", "app.infra.models")
 
 
@@ -89,6 +97,7 @@ def _raises(exc_type, fn, *args, **kwargs):
 
 # ───────────────────────── 夹具：贴近真实的 Windows 生成的 Lite 目录 ─────────────────────────
 
+
 def _write_bytes(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
@@ -96,7 +105,7 @@ def _write_bytes(path, data):
 
 
 def _write_text(path, text):
-    _write_bytes(path, text.encode("utf-8"))              # 逐字写，不做换行转换
+    _write_bytes(path, text.encode("utf-8"))  # 逐字写，不做换行转换
 
 
 def _read_bytes(path):
@@ -109,11 +118,19 @@ def _manifest_obj(listed, extra=(), slashes=False):
     sep = "/" if slashes else "\\"
     parts = {}
     for name, files in listed.items():
-        parts[name] = {"data_files": [f"data{sep}{f}" for f in files] + list(extra),
-                       "delta_files": [f"delta{sep}delta_000001.parquet"]}
-    return {"active_wal_number": 3, "current_seq": 165,
-            "index_specs": {"vector": {"index_type": "AUTOINDEX", "metric_type": "COSINE"}},
-            "manifest_format_version": 2, "partitions": parts, "schema_version": 1, "version": 2}
+        parts[name] = {
+            "data_files": [f"data{sep}{f}" for f in files] + list(extra),
+            "delta_files": [f"delta{sep}delta_000001.parquet"],
+        }
+    return {
+        "active_wal_number": 3,
+        "current_seq": 165,
+        "index_specs": {"vector": {"index_type": "AUTOINDEX", "metric_type": "COSINE"}},
+        "manifest_format_version": 2,
+        "partitions": parts,
+        "schema_version": 1,
+        "version": 2,
+    }
 
 
 def _write_manifest(db, collection, listed, *, extra=(), newline="\n", ensure_ascii=True, slashes=False, indent=2):
@@ -122,11 +139,13 @@ def _write_manifest(db, collection, listed, *, extra=(), newline="\n", ensure_as
         text = text.replace("\n", newline)
     coll = os.path.join(db, "collections", collection)
     _write_text(os.path.join(coll, "manifest.json"), text)
-    _write_text(os.path.join(coll, "manifest.json.prev"), text)       # .prev 里同样有反斜杠，但绝不能被动
+    _write_text(os.path.join(coll, "manifest.json.prev"), text)  # .prev 里同样有反斜杠，但绝不能被动
     return text
 
 
-def _build_lite(base, collections=("knowledge", "av_works"), *, partitions=None, data_name="data_000001_000165.parquet", **kw):
+def _build_lite(
+    base, collections=("knowledge", "av_works"), *, partitions=None, data_name="data_000001_000165.parquet", **kw
+):
     """<base>/lite.db/collections/<集合>/{manifest.json, manifest.json.prev, schema.json, wal/, partitions/<分区>/{data,delta,indexes}/}，
     另有 LOCK。partitions: {分区: [磁盘上真实存在的数据文件名]}，manifest 里默认列出同样的文件。返回 Lite 目录。"""
     partitions = partitions or {"_default": [data_name]}
@@ -175,6 +194,7 @@ def _slashed(node):
 
 # ───────────────────────── L1 扫描与判断 ─────────────────────────
 
+
 def test_l1_scan_and_judge():
     both = [("collections/av_works/manifest.json", "av_works"), ("collections/knowledge/manifest.json", "knowledge")]
     with tempfile.TemporaryDirectory() as tmp:
@@ -186,7 +206,13 @@ def test_l1_scan_and_judge():
             assert len(r.to_convert) == 2 and r.needs_fix and not r.has_problem and r.new_text, r
             assert all(partition == "_default" for _, partition in r.to_convert)
         msg = lite_manifest.unfixed_message(lite_manifest.find_unfixed(db))
-        assert "\n" not in msg and "fix_lite_paths.py" in msg and "knowledge" in msg and "av_works" in msg and "2 个集合" in msg, msg
+        assert (
+            "\n" not in msg
+            and "fix_lite_paths.py" in msg
+            and "knowledge" in msg
+            and "av_works" in msg
+            and "2 个集合" in msg
+        ), msg
 
     # 没有反斜杠的目录（Linux 上生成的）：判断为空，也没有要转换的
     with tempfile.TemporaryDirectory() as tmp:
@@ -204,7 +230,11 @@ def test_l1_scan_and_judge():
     with tempfile.TemporaryDirectory() as tmp:
         db = _build_lite(tmp, ("c",), extra=["C:\\Users\\x\\a.parquet", "with space\\a.parquet"])
         r = lite_manifest.scan_lite_dir(db)[0]
-        assert r.others == ["C:\\Users\\x\\a.parquet", "with space\\a.parquet"] and r.has_problem and len(r.to_convert) == 2, r
+        assert (
+            r.others == ["C:\\Users\\x\\a.parquet", "with space\\a.parquet"]
+            and r.has_problem
+            and len(r.to_convert) == 2
+        ), r
         assert lite_manifest.find_unfixed(db) == [("collections/c/manifest.json", "c")]
     with tempfile.TemporaryDirectory() as tmp:
         db = _build_lite(tmp, ("c",), slashes=True, extra=["C:\\Users\\x\\a.parquet"])
@@ -224,7 +254,7 @@ def test_l1_scan_and_judge():
         r = lite_manifest.scan_lite_dir(db)[0]
         assert r.error and r.has_problem and not r.new_text, r
         assert lite_manifest.find_unfixed(db) == []
-        _write_bytes(_mpath(db, "c"), b'{"x": "\xff\xfe"}')                       # 不是 UTF-8
+        _write_bytes(_mpath(db, "c"), b'{"x": "\xff\xfe"}')  # 不是 UTF-8
         r = lite_manifest.scan_lite_dir(db)[0]
         assert r.error and r.has_problem
         assert lite_manifest.find_unfixed(db) == []
@@ -261,7 +291,9 @@ def test_l1_scan_and_judge():
     # 原文里用了别的写法（\u005c 表示反斜杠）：解析后是路径、文件也存在，但没法原样转换，必须拒绝而不是漏改
     with tempfile.TemporaryDirectory() as tmp:
         db = _build_lite(tmp, ("c",))
-        _write_text(_mpath(db, "c"), '{"partitions": {"_default": {"data_files": ["data\\u005cdata_000001_000165.parquet"]}}}')
+        _write_text(
+            _mpath(db, "c"), '{"partitions": {"_default": {"data_files": ["data\\u005cdata_000001_000165.parquet"]}}}'
+        )
         r = lite_manifest.scan_lite_dir(db)[0]
         assert len(r.to_convert) == 1 and not r.missing and r.unwritable == ["data\\data_000001_000165.parquet"], r
         assert r.has_problem and not r.new_text
@@ -271,6 +303,7 @@ def test_l1_scan_and_judge():
 
 
 # ───────────────────────── L2 修复 ─────────────────────────
+
 
 def _run_fix(*argv):
     rc, out = _capture(_load_script("fix_lite_paths").main, list(argv))
@@ -292,7 +325,9 @@ def test_l2_fix():
             assert line in out, out
         assert _digest(db) == before
         rc, out = _run_fix("--db", db, "--backup-dir", bk)
-        assert rc == 0 and "预演" in out and not os.path.exists(bk) and _digest(db) == before, "不带 --write 不写、不建备份目录"
+        assert rc == 0 and "预演" in out and not os.path.exists(bk) and _digest(db) == before, (
+            "不带 --write 不写、不建备份目录"
+        )
         rc, out = _run_fix("--db", db, "--write")
         assert rc == 2 and "--backup-dir" in out and _digest(db) == before, (rc, out)
         rc, out = _run_fix("--db", os.path.join(tmp, "nope"))
@@ -315,7 +350,9 @@ def test_l2_fix():
                 assert f"已转换 collections/{c}/manifest.json" in out, out
                 new = _read_bytes(_mpath(db, c))
                 assert new == orig[c].replace(b"\\\\", b"/"), f"{c}: 只该把路径里转义的反斜杠换成斜杠，其余字节不动"
-                assert _read_bytes(os.path.join(bk, "collections", c, "manifest.json")) == orig[c], "备份要与原文件逐字节相同"
+                assert _read_bytes(os.path.join(bk, "collections", c, "manifest.json")) == orig[c], (
+                    "备份要与原文件逐字节相同"
+                )
                 assert json.loads(new) == _slashed(json.loads(orig[c]))
                 if newline == "\r\n":
                     assert b"\r\n" in new and b"\n" not in new.replace(b"\r\n", b""), "CRLF 要保持原样"
@@ -342,7 +379,11 @@ def test_l2_fix():
     def rewrite_corrupt(db):
         _write_text(_mpath(db, "av_works"), '{"partitions": ')
 
-    for label, rewrite in (("文件缺失", rewrite_missing), ("其它含反斜杠", rewrite_other), ("JSON 损坏", rewrite_corrupt)):
+    for label, rewrite in (
+        ("文件缺失", rewrite_missing),
+        ("其它含反斜杠", rewrite_other),
+        ("JSON 损坏", rewrite_corrupt),
+    ):
         with tempfile.TemporaryDirectory() as tmp:
             db = _build_lite(tmp)
             rewrite(db)
@@ -352,7 +393,7 @@ def test_l2_fix():
             assert rc == 1 and "有问题，已拒绝写入" in out, (label, out)
             assert _digest(db) == before, f"{label}: 好集合也不能被改"
             assert not os.path.exists(bk), f"{label}: 不该建备份目录"
-            rc, out = _run_fix("--db", db)                                  # 预演同样退出码 1
+            rc, out = _run_fix("--db", db)  # 预演同样退出码 1
             assert rc == 1 and "未修改任何文件" in out, (label, out)
     with tempfile.TemporaryDirectory() as tmp:
         db = _build_lite(tmp)
@@ -396,7 +437,7 @@ def test_l2_fix():
     with tempfile.TemporaryDirectory() as tmp:
         db = _build_lite(tmp, ("c",))
         obj = _manifest_obj({"_default": ["data_000001_000165.parquet"]})
-        obj["note"] = "see data\\data_000001_000165.parquet later"           # 含空格：「其它」，会让整批被拒绝
+        obj["note"] = "see data\\data_000001_000165.parquet later"  # 含空格：「其它」，会让整批被拒绝
         _write_text(_mpath(db, "c"), json.dumps(obj, indent=2))
         before = _digest(db)
         rc, out = _run_fix("--db", db, "--backup-dir", os.path.join(tmp, "bk"), "--write")
@@ -405,8 +446,10 @@ def test_l2_fix():
 
 # ───────────────────────── L3 守卫 ─────────────────────────
 
+
 class _TripClient:
     """假的 MilvusClient：被构造就记录下来。"""
+
     created: list = []
 
     def __init__(self, uri=None, **kwargs):
@@ -489,6 +532,7 @@ _HELP_PROBE = (
 
 def test_l4_static():
     import ast
+
     manifest_path = ROOT / "app" / "infra" / "lite_manifest.py"
     fix_path = ROOT / "scripts" / "fix_lite_paths.py"
 
@@ -507,23 +551,42 @@ def test_l4_static():
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0 and node.module, "不用相对导入"
             roots.add(node.module.split(".")[0])
-    assert roots and roots <= set(sys.stdlib_module_names), f"lite_manifest 只能 import 标准库，实际: {sorted(roots - set(sys.stdlib_module_names))}"
+    assert roots and roots <= set(sys.stdlib_module_names), (
+        f"lite_manifest 只能 import 标准库，实际: {sorted(roots - set(sys.stdlib_module_names))}"
+    )
 
     # 3. fix_lite_paths 的 --help：退出码 0，没有为此 import 重依赖
     env = dict(os.environ)
     env.update({"PYTHONIOENCODING": "utf-8"})
-    res = subprocess.run([sys.executable, "-c", _HELP_PROBE, str(fix_path)], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, "-c", _HELP_PROBE, str(fix_path)],
+        env=env,
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     assert res.returncode == 0, f"--help 失败:\n{res.stdout}\n{res.stderr}"
     assert "EXIT 0" in res.stdout and "usage" in res.stdout.lower() and "HEAVY []" in res.stdout, res.stdout
-    direct = subprocess.run([sys.executable, str(fix_path), "--help"], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
+    direct = subprocess.run(
+        [sys.executable, str(fix_path), "--help"],
+        env=env,
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     assert direct.returncode == 0 and "--backup-dir" in direct.stdout and "--write" in direct.stdout, direct.stderr
 
 
 # ───────────────────────── L5 真 Lite 端到端 ─────────────────────────
 
+
 def test_l5_real_lite():
     if os.name == "nt":
-        raise Skip("Windows 上真 Lite 写出来的本来就是反斜杠写法，「Linux 上读不到」这件事只有在 Linux / macOS 上才成立")
+        raise Skip(
+            "Windows 上真 Lite 写出来的本来就是反斜杠写法，「Linux 上读不到」这件事只有在 Linux / macOS 上才成立"
+        )
     try:
         from pymilvus import MilvusClient
     except Exception as e:
@@ -556,7 +619,7 @@ def test_l5_real_lite():
         before = _digest(db)
 
         with _guard_env(db):
-            milvus_client.MilvusClient = MilvusClient                    # 这一项要用真的 MilvusClient
+            milvus_client.MilvusClient = MilvusClient  # 这一项要用真的 MilvusClient
             e = _raises(lite_manifest.LiteManifestError, milvus_client.get_client)
             assert "fix_lite_paths.py" in str(e) and milvus_client.client is None
         assert _digest(db) == before, "守卫拒绝时不该动 Lite 目录里的任何文件（包括真实的数据文件）"
@@ -568,7 +631,7 @@ def test_l5_real_lite():
 
         with _guard_env(db):
             milvus_client.MilvusClient = MilvusClient
-            client = milvus_client.get_client()                          # 修好之后守卫放行，打开的是真 Lite
+            client = milvus_client.get_client()  # 修好之后守卫放行，打开的是真 Lite
             try:
                 assert client.has_collection("t")
                 client.load_collection("t")

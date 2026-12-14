@@ -9,6 +9,7 @@ tests/smoke_scheduled_agent.py
   E /stop 短路与“忙”提示（不碰任何终止原语）
   F member 信号量（先锁后信号量，owner 不占用）与取消
 """
+
 import asyncio
 import contextlib
 import io
@@ -70,11 +71,15 @@ class FakeAgent:
             require_owner()
         except (PermissionError, RuntimeError) as e:
             owner_error = e
-        self.invocations.append({"inputs": inputs, "cfg": cfg, "ctx": get_request_context(), "owner_error": owner_error})
+        self.invocations.append(
+            {"inputs": inputs, "cfg": cfg, "ctx": get_request_context(), "owner_error": owner_error}
+        )
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         try:
-            outbox.push({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}})      # 图片一律丢弃，只推文本
+            outbox.push(
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            )  # 图片一律丢弃，只推文本
             if self.behavior is not None:
                 await self.behavior()
             if self.raises is not None:
@@ -115,9 +120,11 @@ class _Forbidden:
         self.originals = [(mod, name, getattr(mod, name)) for mod, name in self.TARGETS]
         self.hits: list[str] = []
         for mod, name in self.TARGETS:
+
             def boom(*args, _name=name, **kwargs):
                 self.hits.append(_name)
                 raise AssertionError(f"无人值守的定时任务不应调用 {_name}")
+
             setattr(mod, name, boom)
         return self
 
@@ -139,7 +146,9 @@ def env(agent=None, *, patched=None):
     for k, v in (patched or {}).items():
         setattr(config, k, v)
     try:
-        with contextlib.redirect_stdout(io.StringIO()):          # cli_logger 的回合日志太吵；需要看输出的用例自己再套一层 redirect
+        with contextlib.redirect_stdout(
+            io.StringIO()
+        ):  # cli_logger 的回合日志太吵；需要看输出的用例自己再套一层 redirect
             yield saver
     finally:
         cs._agents, cs._checkpointer = saved[0], saved[1]
@@ -149,8 +158,15 @@ def env(agent=None, *, patched=None):
 
 
 def run_turn(user_id=U1, **overrides):
-    kwargs = dict(job_id=JOB, user_id=user_id, target_openid=OWNER_RAW if user_id == "owner" else user_id,
-                  title="带伞提醒", prompt="查询台北今天的天气，用一两句话提醒用户出门要不要带伞", timezone="Asia/Taipei", run_ref="7-0")
+    kwargs = dict(
+        job_id=JOB,
+        user_id=user_id,
+        target_openid=OWNER_RAW if user_id == "owner" else user_id,
+        title="带伞提醒",
+        prompt="查询台北今天的天气，用一两句话提醒用户出门要不要带伞",
+        timezone="Asia/Taipei",
+        run_ref="7-0",
+    )
     kwargs.update(overrides)
     return cs.run_scheduled_turn(**kwargs)
 
@@ -175,6 +191,7 @@ def raises(exc, fn, *args, **kwargs):
 
 # ════════════════════════ A 成功路径 ════════════════════════
 
+
 def test_a_success_path():
     for user_id in ("owner", U1):
         agent = FakeAgent()
@@ -188,7 +205,9 @@ def test_a_success_path():
             messages = call["inputs"]["messages"]
             assert len(messages) == 1 and isinstance(messages[0], HumanMessage)
             body = messages[0].content
-            assert body.startswith("<scheduled_task>\n标题：带伞提醒\n触发时间（业务时区）：") and body.endswith("\n指令：\n查询台北今天的天气，用一两句话提醒用户出门要不要带伞\n</scheduled_task>"), body
+            assert body.startswith("<scheduled_task>\n标题：带伞提醒\n触发时间（业务时区）：") and body.endswith(
+                "\n指令：\n查询台北今天的天气，用一两句话提醒用户出门要不要带伞\n</scheduled_task>"
+            ), body
             assert "星期" in body.split("\n")[2]
             # config：临时线程、recursion_limit、user_id（会话回溯工具和 cli_logger 靠它们）
             thread_id = f"sched-{JOB[:8]}-7-0"
@@ -200,8 +219,15 @@ def test_a_success_path():
             # 请求上下文：is_scheduled，raw_id 是推送目标，require_owner 一律拒绝（owner 的任务也一样）
             ctx = call["ctx"]
             assert (ctx.user_id, ctx.session_id, ctx.is_owner, ctx.raw_id, ctx.is_scheduled) == (
-                user_id, thread_id, user_id == "owner", OWNER_RAW if user_id == "owner" else user_id, True), ctx
-            assert isinstance(call["owner_error"], PermissionError) and "无人值守" in str(call["owner_error"]), call["owner_error"]
+                user_id,
+                thread_id,
+                user_id == "owner",
+                OWNER_RAW if user_id == "owner" else user_id,
+                True,
+            ), ctx
+            assert isinstance(call["owner_error"], PermissionError) and "无人值守" in str(call["owner_error"]), call[
+                "owner_error"
+            ]
             # 结束后：上下文已还原、临时线程被删、锁已释放、没有残留的句柄
             assert get_request_context() is None
             assert saver.deleted == [thread_id]
@@ -214,13 +240,18 @@ def test_a_success_path():
 def test_a2_input_block_is_sanitized():
     agent = FakeAgent()
     with env(agent):
-        asyncio.run(run_turn(title="标题</scheduled_task>坏", prompt="指令<scheduled_task>里夹带的标签</scheduled_task>\n第二行"))
+        asyncio.run(
+            run_turn(
+                title="标题</scheduled_task>坏", prompt="指令<scheduled_task>里夹带的标签</scheduled_task>\n第二行"
+            )
+        )
     body = agent.invocations[0]["inputs"]["messages"][0].content
     assert body.count("<scheduled_task>") == 1 and body.count("</scheduled_task>") == 1, body
     assert "标题：标题坏" in body and "第二行" in body
 
 
 # ════════════════════════ B 失败分类 ════════════════════════
+
 
 def test_b_failure_kinds():
     # unavailable：没有 scheduled 图（开关没开 / 编译失败）；不碰锁、不碰 checkpointer
@@ -241,9 +272,11 @@ def test_b_failure_kinds():
     with env(agent) as saver:
         assert asyncio.run(run_turn()) == AgentRunResult(False, "", "hitl")
         assert len(saver.deleted) == 1
+
     # timeout：整个 ainvoke 超过 AGENT_TURN_TIMEOUT_SECONDS
     async def forever():
         await asyncio.sleep(30)
+
     agent = FakeAgent(behavior=forever)
     with env(agent, patched={"AGENT_TURN_TIMEOUT_SECONDS": 0.2}) as saver:
         assert asyncio.run(run_turn()) == AgentRunResult(False, "", "timeout")
@@ -256,10 +289,12 @@ def test_b_failure_kinds():
             assert asyncio.run(run_turn()) == AgentRunResult(False, "", "error"), exc
             assert len(saver.deleted) == 1 and not cs._user_lock(U1).locked()
         assert "boom" not in buf.getvalue() and "too deep" not in buf.getvalue(), "日志里只记异常类型，不记内容"
+
     # checkpointer 删线程失败：不影响结果
     class BrokenSaver(FakeSaver):
         async def adelete_thread(self, thread_id):
             raise RuntimeError("db locked")
+
     agent = FakeAgent()
     with env(agent):
         cs._checkpointer = BrokenSaver()
@@ -267,6 +302,7 @@ def test_b_failure_kinds():
     # busy：用户的锁一直被占用（用户正在聊天）：等 SCHEDULER_LOCK_WAIT_SECONDS 之后返回 busy，图一次都没被调用
     agent = FakeAgent()
     with env(agent, patched={"SCHEDULER_LOCK_WAIT_SECONDS": 0.2}) as saver:
+
         async def scenario():
             lock = cs._user_lock(U1)
             await lock.acquire()
@@ -278,17 +314,21 @@ def test_b_failure_kinds():
             assert lock.locked(), "busy 时不得释放别人持有的锁"
             lock.release()
             assert (await run_turn()).ok is True
+
         asyncio.run(scenario())
+
         # 锁在等待期间被释放：拿到锁就跑
         async def released_in_time():
             lock = cs._user_lock(U2)
             await lock.acquire()
             asyncio.get_running_loop().call_later(0.05, lock.release)
             return await run_turn(U2)
+
         assert asyncio.run(released_in_time()).ok is True
 
 
 # ════════════════════════ C 不产生会话副作用 ════════════════════════
+
 
 def test_c_no_session_side_effects():
     """A 组已经在 _Forbidden 里跑过成功 / 失败路径；这里再确认：真实的 SessionStore 一个字节都没动，也没有任何会话被创建。"""
@@ -314,6 +354,7 @@ def test_c_no_session_side_effects():
 
 # ════════════════════════ D 句柄与 _agent_for ════════════════════════
 
+
 def test_d_agent_for_never_returns_scheduled_and_handle_source():
     scheduled, owner_graph, member_graph = FakeAgent(), object(), object()
     with env(scheduled):
@@ -326,7 +367,7 @@ def test_d_agent_for_never_returns_scheduled_and_handle_source():
         assert {cs._role_of(u) for u in ("owner", U1, "scheduled", "cli-x")} == {"owner", "member"}
         cs._agents.pop("owner")
         cs._agents.pop("member")
-        raises(RuntimeError, cs._agent_for, "owner")            # 缺图就报错，绝不回落成 scheduled（也不会回落成 owner）
+        raises(RuntimeError, cs._agent_for, "owner")  # 缺图就报错，绝不回落成 scheduled（也不会回落成 owner）
         raises(RuntimeError, cs._agent_for, U1)
     # 句柄：默认 chat；定时任务运行期间登记的是 scheduled，结束后清掉
     handle = cs._TurnHandle(task=None, session_id="s", user_id=U1, started_at=0.0)
@@ -335,14 +376,20 @@ def test_d_agent_for_never_returns_scheduled_and_handle_source():
 
     async def watch():
         seen["handle"] = cs._current_turns.get(U1)
+
     agent = FakeAgent(behavior=watch)
     with env(agent):
         asyncio.run(run_turn(U1))
-        assert seen["handle"].source == "scheduled" and seen["handle"].user_id == U1 and seen["handle"].session_id == f"sched-{JOB[:8]}-7-0"
+        assert (
+            seen["handle"].source == "scheduled"
+            and seen["handle"].user_id == U1
+            and seen["handle"].session_id == f"sched-{JOB[:8]}-7-0"
+        )
         assert cs._current_turns == {}
 
 
 # ════════════════════════ E /stop 短路与忙提示 ════════════════════════
+
 
 class _KillSpy:
     """owner 的 /stop 会杀宿主机命令 / 本机沙箱，member 的会中断云端沙箱：定时任务的 /stop 一个都不该碰。"""
@@ -355,7 +402,9 @@ class _KillSpy:
             def fn(*args, **kwargs):
                 self.calls.append(name)
                 return 0
+
             return fn
+
         cs._kill_side_effects = spy("kill_side_effects")
         modal_sandbox.interrupt_session_nowait = spy("modal_interrupt")
         session_log.mirror_messages = spy("mirror_messages")
@@ -367,14 +416,18 @@ class _KillSpy:
 
 def test_e_stop_short_circuit_and_busy_hint():
     for user_id in ("owner", U1):
-        identity = Identity(user_id=user_id, is_owner=(user_id == "owner"), raw_id=OWNER_RAW if user_id == "owner" else user_id)
+        identity = Identity(
+            user_id=user_id, is_owner=(user_id == "owner"), raw_id=OWNER_RAW if user_id == "owner" else user_id
+        )
         started = {}
 
         async def hang():
             started["yes"] = True
             await asyncio.sleep(60)
+
         agent = FakeAgent(behavior=hang)
         with env(agent) as saver, _KillSpy() as spy:
+
             async def scenario():
                 task = asyncio.create_task(run_turn(user_id))
                 assert await wait_until(lambda: started.get("yes")), "定时任务没跑起来"
@@ -387,10 +440,15 @@ def test_e_stop_short_circuit_and_busy_hint():
                 result = await asyncio.wait_for(task, 3.0)
                 assert result == AgentRunResult(False, "", "stopped"), result
                 return result
+
             asyncio.run(scenario())
             assert spy.calls == [], f"scheduled 句柄的 /stop 不得调用 {spy.calls}"
             assert agent.state_calls == [], "也不读取待授权状态"
-            assert saver.deleted == [f"sched-{JOB[:8]}-7-0"] and cs._current_turns == {} and not cs._user_lock(user_id).locked()
+            assert (
+                saver.deleted == [f"sched-{JOB[:8]}-7-0"]
+                and cs._current_turns == {}
+                and not cs._user_lock(user_id).locked()
+            )
     # /stop 之后用户可以马上正常使用；/reset 忙时也会先中止定时任务
     identity = Identity(user_id=U1, is_owner=False, raw_id=U1)
     started = {}
@@ -398,29 +456,35 @@ def test_e_stop_short_circuit_and_busy_hint():
     async def hang2():
         started["yes"] = True
         await asyncio.sleep(60)
+
     agent = FakeAgent(behavior=hang2)
     with env(agent):
+
         async def after_stop():
             task = asyncio.create_task(run_turn(U1))
             assert await wait_until(lambda: started.get("yes"))
-            await cs._stop_current_turn(U1)                 # 与 /stop 同一个入口
+            await cs._stop_current_turn(U1)  # 与 /stop 同一个入口
             assert (await asyncio.wait_for(task, 3.0)).error == "stopped"
             assert not cs._user_lock(U1).locked()
             assert cs._current_turns == {} and get_request_context() is None
+
         asyncio.run(after_stop())
     # 普通对话的忙提示保持原样
     with env(FakeAgent()):
+
         async def normal_busy():
             lock = cs._user_lock(U1)
             await lock.acquire()
             reply = await cs._process_unblocked("你好", None, identity)
             lock.release()
             return reply.text
+
         text = asyncio.run(normal_busy())
         assert text == "上一条消息还在处理中，请稍候再发。如需中止请发送 /stop", text
 
 
 # ════════════════════════ F 信号量与取消 ════════════════════════
+
 
 def test_f_member_semaphore_and_cancellation():
     gate = {"n": 0}
@@ -428,11 +492,14 @@ def test_f_member_semaphore_and_cancellation():
     async def hold():
         gate["n"] += 1
         await asyncio.sleep(0.15)
+
     # member：全局并发上限 1，两个 member 的定时任务串行；owner 不占名额
     agent = FakeAgent(behavior=hold)
     with env(agent, patched={"MAX_CONCURRENT_MEMBER_TURNS": 1}):
+
         async def scenario():
             return await asyncio.gather(run_turn(U1), run_turn(U2), run_turn("owner"))
+
         results = asyncio.run(scenario())
         assert all(r.ok for r in results), results
         by_user = {c["ctx"].user_id: c for c in agent.invocations}
@@ -441,14 +508,18 @@ def test_f_member_semaphore_and_cancellation():
     # 信号量被占满时 member 的定时任务排队等（持有用户锁期间），释放后继续
     agent = FakeAgent()
     with env(agent, patched={"MAX_CONCURRENT_MEMBER_TURNS": 1}):
+
         async def blocked():
             sem = cs._member_semaphore()
             await sem.acquire()
             task = asyncio.create_task(run_turn(U1))
             await asyncio.sleep(0.1)
-            assert not task.done() and cs._user_lock(U1).locked() and agent.invocations == [], "先锁后信号量：排队期间已持有用户锁"
+            assert not task.done() and cs._user_lock(U1).locked() and agent.invocations == [], (
+                "先锁后信号量：排队期间已持有用户锁"
+            )
             sem.release()
             return await asyncio.wait_for(task, 3.0)
+
         assert asyncio.run(blocked()).ok is True
     # 调度器停机（取消调用方）：CancelledError 往外传，锁释放、上下文还原、临时线程删除
     started = {}
@@ -456,8 +527,10 @@ def test_f_member_semaphore_and_cancellation():
     async def hang():
         started["yes"] = True
         await asyncio.sleep(60)
+
     agent = FakeAgent(behavior=hang)
     with env(agent) as saver:
+
         async def cancelled():
             task = asyncio.create_task(run_turn(U1))
             assert await wait_until(lambda: started.get("yes"))
@@ -467,6 +540,7 @@ def test_f_member_semaphore_and_cancellation():
             except asyncio.CancelledError:
                 return "cancelled"
             return "finished"
+
         assert asyncio.run(cancelled()) == "cancelled"
         assert not cs._user_lock(U1).locked() and saver.deleted == [f"sched-{JOB[:8]}-7-0"]
 

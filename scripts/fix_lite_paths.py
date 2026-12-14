@@ -59,8 +59,10 @@ def _examples(report) -> str:
 def _report_line(report) -> str:
     if report.error and not report.to_convert:
         return f"{report.rel}: {report.error}，没有检查"
-    line = (f"{report.rel}: 需转换 {len(report.to_convert)} 条, 转换后找不到文件 {len(report.missing)} 条, "
-            f"原文里找不到写法 {len(report.unwritable)} 条, 其它含反斜杠 {len(report.others)} 条, 例: {_examples(report)}")
+    line = (
+        f"{report.rel}: 需转换 {len(report.to_convert)} 条, 转换后找不到文件 {len(report.missing)} 条, "
+        f"原文里找不到写法 {len(report.unwritable)} 条, 其它含反斜杠 {len(report.others)} 条, 例: {_examples(report)}"
+    )
     if report.error:
         line += f"；{report.error}"
     return line
@@ -68,9 +70,12 @@ def _report_line(report) -> str:
 
 def _parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="修复 Windows 生成的 Milvus Lite 目录里 manifest.json 的反斜杠路径。默认只预演；运行前确认没有任何进程在用 Lite。")
+        description="修复 Windows 生成的 Milvus Lite 目录里 manifest.json 的反斜杠路径。默认只预演；运行前确认没有任何进程在用 Lite。"
+    )
     parser.add_argument("--db", default=config.MILVUS_DB_PATH, help="Lite 目录，默认 config.MILVUS_DB_PATH")
-    parser.add_argument("--backup-dir", default=None, help="备份目录（写入时必须给；不能放在 Lite 目录里面，目标已存在会拒绝）")
+    parser.add_argument(
+        "--backup-dir", default=None, help="备份目录（写入时必须给；不能放在 Lite 目录里面，目标已存在会拒绝）"
+    )
     parser.add_argument("--write", action="store_true", help="真的写入（先备份再原子替换）；不加只预演")
     return parser.parse_args(argv)
 

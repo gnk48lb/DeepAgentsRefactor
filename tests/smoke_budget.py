@@ -15,6 +15,7 @@ tests/smoke_budget.py
 
 这些数字（模型调用次数、工具执行次数）都是按库源码推导出来的预期值；对不上时要查清原因，不要改断言迁就。
 """
+
 import asyncio
 import sys
 import tempfile
@@ -72,8 +73,10 @@ DA_REPORT = "【内部专家汇报 - 来源：DesktopAgent】"
 # 公共工具
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class ScriptedModel(BaseChatModel):
     """按脚本依次返回 AIMessage（超出脚本长度后重复最后一条）；idx = 模型被调用的次数。"""
+
     script: list[AIMessage]
     idx: int = 0
 
@@ -137,7 +140,9 @@ def task_call(sub_name, cid):
 def run_parent(main_script, subagents, thread, middleware=()):
     """与生产一致：用 AGENT_RECURSION_LIMIT、走异步 ainvoke（chat_service 就是这样调用主图的）。返回 (主模型, 结果)。"""
     main_m = ScriptedModel(script=main_script)
-    agent = create_deep_agent(model=main_m, subagents=subagents, middleware=list(middleware), checkpointer=MemorySaver())
+    agent = create_deep_agent(
+        model=main_m, subagents=subagents, middleware=list(middleware), checkpointer=MemorySaver()
+    )
     cfg = {"configurable": {"thread_id": thread}, "recursion_limit": config.AGENT_RECURSION_LIMIT}
     res = asyncio.run(agent.ainvoke({"messages": [HumanMessage(content="go")]}, config=cfg))
     return main_m, res
@@ -162,6 +167,7 @@ def expect_value_error(bad):
 # ══════════════════════════════════════════════════════════════════════════════
 # Group A: 纯函数与装配
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_a1_build_budget_middleware():
     """A1 返回 [软停止, 硬停止]；run_limit / exit_behavior 正确；非法参数抛 ValueError；每次返回新实例。"""
@@ -194,21 +200,34 @@ def test_a3_expert_spec_wires_budget():
     """A3 ExpertSpec.to_subagent 产出的字典带 "middleware"：登记过的名字用表值，未登记的用默认值；
     tool_limits 里的单工具限次追加在通用预算之后，通用预算的 tool_name 仍是 None（两者各数各的）。"""
     fake_models = SimpleNamespace(worker_llm=object())
-    spec = ExpertSpec(name="MapAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm")
+    spec = ExpertSpec(
+        name="MapAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm"
+    )
     mws = spec.to_subagent(fake_models)["middleware"]
     assert len(mws) == 2, mws
     assert mws[0].run_limit == config.SUBAGENT_TOOL_LIMITS["MapAgent"]
     assert mws[1].run_limit == config.SUBAGENT_TOOL_LIMITS["MapAgent"] + 2
-    other = ExpertSpec(name="NoSuchAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm")
+    other = ExpertSpec(
+        name="NoSuchAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm"
+    )
     mws2 = other.to_subagent(fake_models)["middleware"]
     assert mws2[0].run_limit == config.SUBAGENT_TOOL_LIMIT_DEFAULT
     assert mws2[1].run_limit == config.SUBAGENT_TOOL_LIMIT_DEFAULT + 2
-    limited = ExpertSpec(name="MapAgent", description="d", system_prompt="p", tools_factory=lambda: [], model_key="worker_llm",
-                         tool_limits=(("rag", 1), ("web_search", 2)))
+    limited = ExpertSpec(
+        name="MapAgent",
+        description="d",
+        system_prompt="p",
+        tools_factory=lambda: [],
+        model_key="worker_llm",
+        tool_limits=(("rag", 1), ("web_search", 2)),
+    )
     mws3 = limited.to_subagent(fake_models)["middleware"]
     assert len(mws3) == 4, mws3
     assert mws3[0].tool_name is None and mws3[0].run_limit == config.SUBAGENT_TOOL_LIMITS["MapAgent"]
-    assert [(m.tool_name, m.run_limit, m.exit_behavior) for m in mws3[2:]] == [("rag", 1, "continue"), ("web_search", 2, "continue")]
+    assert [(m.tool_name, m.run_limit, m.exit_behavior) for m in mws3[2:]] == [
+        ("rag", 1, "continue"),
+        ("web_search", 2, "continue"),
+    ]
     assert mws3[2] is not mws3[3], "每次调用都返回新实例"
 
 
@@ -216,13 +235,15 @@ def test_a3_expert_spec_wires_budget():
 # Group B: 声明式子 Agent
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_b1_declarative_soft_stop():
     """B1 N=3：第 4 次工具调用被拦截（没有真正执行），模型仍能写出汇报；子模型共调用 N+2=5 次。"""
     probe, hits = make_probe()
     sub_m = ScriptedModel(script=probe_calls(4) + [AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果")])
     main_m, res = run_parent(
         [task_call("Probe", "t1"), AIMessage(content="主任务完成")],
-        [declarative_sub(sub_m, probe, 3)], "b1",
+        [declarative_sub(sub_m, probe, 3)],
+        "b1",
     )
     assert sub_m.idx == 5, f"子模型调用数应为 5，实际 {sub_m.idx}"
     assert hits == ["p0", "p1", "p2"], hits
@@ -237,7 +258,8 @@ def test_b2_declarative_hard_stop():
     sub_m = ScriptedModel(script=probe_calls(13))
     _, res = run_parent(
         [task_call("Probe", "t1"), AIMessage(content="主任务完成")],
-        [declarative_sub(sub_m, probe, 3)], "b2",
+        [declarative_sub(sub_m, probe, 3)],
+        "b2",
     )
     assert sub_m.idx == 5, f"子模型调用数应为 5，实际 {sub_m.idx}"
     assert hits == ["p0", "p1", "p2"], hits
@@ -249,12 +271,17 @@ def test_b3_counter_isolation():
     """B3 N=3，主管另挂 task 工具上限 2：两次委派各自拿到完整的 3 次预算；第三次委派被主管拦下。"""
     probe, hits = make_probe()
     sub_m = ScriptedModel(
-        script=probe_calls(3, "a") + [AIMessage(content="r1 done")] + probe_calls(3, "b") + [AIMessage(content="r2 done")]
+        script=probe_calls(3, "a")
+        + [AIMessage(content="r1 done")]
+        + probe_calls(3, "b")
+        + [AIMessage(content="r2 done")]
     )
     parent_limit = ToolCallLimitMiddleware(tool_name="task", run_limit=2, exit_behavior="continue")
     _, res = run_parent(
         [task_call("Probe", "t1"), task_call("Probe", "t2"), task_call("Probe", "t3"), AIMessage(content="完成")],
-        [declarative_sub(sub_m, probe, 3)], "b3", middleware=[parent_limit],
+        [declarative_sub(sub_m, probe, 3)],
+        "b3",
+        middleware=[parent_limit],
     )
     assert len(hits) == 6, hits
     assert sub_m.idx == 8, f"第三次委派应被主管拦下，子模型调用数应为 8，实际 {sub_m.idx}"
@@ -271,7 +298,8 @@ def test_b4_declarative_runaway_under_production_recursion_limit():
     sub_m = ScriptedModel(script=probe_calls(n + 15))
     _, res = run_parent(
         [task_call("Probe", "t1"), AIMessage(content="主任务完成")],
-        [declarative_sub(sub_m, probe, n)], "b4",
+        [declarative_sub(sub_m, probe, n)],
+        "b4",
     )
     assert sub_m.idx == n + 2, f"子模型调用数应为 {n + 2}，实际 {sub_m.idx}"
     assert len(hits) == n, len(hits)
@@ -297,12 +325,14 @@ def test_b5_single_tool_limit_blocks_second_rag():
         web_hits.append(query)
         return f"web:{query}"
 
-    sub_m = ScriptedModel(script=[
-        call("rag", {"query": "a"}, "r1"),
-        call("rag", {"query": "b"}, "r2"),
-        call("web_search", {"query": "c"}, "w1"),
-        AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果"),
-    ])
+    sub_m = ScriptedModel(
+        script=[
+            call("rag", {"query": "a"}, "r1"),
+            call("rag", {"query": "b"}, "r2"),
+            call("web_search", {"query": "c"}, "w1"),
+            AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果"),
+        ]
+    )
     spec_mws = knowledge_agent.SPEC.to_subagent(SimpleNamespace(knowledge_llm=object()))["middleware"]
     sub = {
         "name": "Probe",
@@ -310,7 +340,7 @@ def test_b5_single_tool_limit_blocks_second_rag():
         "system_prompt": "你是 Probe，用于测试。",
         "tools": [rag, web_search],
         "model": sub_m,
-        "middleware": spec_mws,          # 用生产规格产出的中间件列表，不手写
+        "middleware": spec_mws,  # 用生产规格产出的中间件列表，不手写
     }
     main_m, res = run_parent([task_call("Probe", "t1"), AIMessage(content="主任务完成")], [sub], "b5")
     assert rag_hits == ["a"], f"rag 只应执行 1 次，实际 {rag_hits}"
@@ -338,11 +368,13 @@ def test_b6_media_agent_graph_limit():
         sql_hits.append(query)
         return f"sql:{query}"
 
-    sub_m = ScriptedModel(script=[
-        *[call("av_graph_rag", {"query": f"g{i}"}, f"g{i}") for i in range(5)],
-        call("execute_sql", {"query": "s0"}, "s0"),
-        AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果"),
-    ])
+    sub_m = ScriptedModel(
+        script=[
+            *[call("av_graph_rag", {"query": f"g{i}"}, f"g{i}") for i in range(5)],
+            call("execute_sql", {"query": "s0"}, "s0"),
+            AIMessage(content="【内部专家汇报 - 来源：Probe】部分结果"),
+        ]
+    )
     spec_mws = media_agent.SPEC.to_subagent(SimpleNamespace(worker_llm=object()))["middleware"]
     sub = {
         "name": "Probe",
@@ -350,7 +382,7 @@ def test_b6_media_agent_graph_limit():
         "system_prompt": "你是 Probe，用于测试。",
         "tools": [av_graph_rag, execute_sql],
         "model": sub_m,
-        "middleware": spec_mws,          # 用生产规格产出的中间件列表，不手写
+        "middleware": spec_mws,  # 用生产规格产出的中间件列表，不手写
     }
     main_m, res = run_parent([task_call("Probe", "t1"), AIMessage(content="主任务完成")], [sub], "b6")
     assert graph_hits == ["g0", "g1", "g2", "g3"], f"av_graph_rag 只应执行 4 次，实际 {graph_hits}"
@@ -363,6 +395,7 @@ def test_b6_media_agent_graph_limit():
 # ══════════════════════════════════════════════════════════════════════════════
 # Group C: FileAgent
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_c1_file_agent_soft_stop():
     """C1 N=2：第 3 次 ls 被拦截；最终汇报由脚本给出；模型共调用 4 次。"""
@@ -452,7 +485,8 @@ def test_c5_file_agent_runaway_nested_under_production_recursion_limit():
     with tempfile.TemporaryDirectory() as td:
         fam = ScriptedModel(script=ls_calls(40))
         sub = CompiledSubAgent(
-            name="FileAgent", description="本地文件专家",
+            name="FileAgent",
+            description="本地文件专家",
             runnable=file_agent.build_file_agent_runnable(fam, "prompt", td),
         )
         _, res = run_parent([task_call("FileAgent", "t1"), AIMessage(content="完成")], [sub], "c5")
@@ -464,6 +498,7 @@ def test_c5_file_agent_runaway_nested_under_production_recursion_limit():
 # ══════════════════════════════════════════════════════════════════════════════
 # Group D: DesktopAgent（手写 StateGraph，没有 middleware）
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _desktop_tools():
     clicks = []
@@ -486,10 +521,12 @@ def _run_desktop(script, **kwargs):
     tools, clicks = _desktop_tools()
     llm = ScriptedModel(script=script)
     graph = desktop_agent.build_desktop_agent_subgraph(desktop_tools=tools, system_prompt="x", llm=llm, **kwargs)
-    res = asyncio.run(graph.ainvoke(
-        {"messages": [HumanMessage(content="go")]},
-        config={"recursion_limit": config.AGENT_RECURSION_LIMIT},
-    ))
+    res = asyncio.run(
+        graph.ainvoke(
+            {"messages": [HumanMessage(content="go")]},
+            config={"recursion_limit": config.AGENT_RECURSION_LIMIT},
+        )
+    )
     return llm, clicks, res
 
 
@@ -507,7 +544,9 @@ def test_d1_desktop_budget_cut():
 
 def test_d2_desktop_normal_path_unchanged():
     """D2 预算没用完时汇报文案与改动前完全一致。"""
-    llm, clicks, res = _run_desktop([call("click_grid_center", {"grid_id": "A0"}, "c0"), AIMessage(content="已点击 A0")], max_tool_calls=3)
+    llm, clicks, res = _run_desktop(
+        [call("click_grid_center", {"grid_id": "A0"}, "c0"), AIMessage(content="已点击 A0")], max_tool_calls=3
+    )
     assert clicks == ["A0"], clicks
     assert res["messages"][-1].content == f"{DA_REPORT}\n已点击 A0", res["messages"][-1].content
     assert "步骤上限" not in res["messages"][-1].content
@@ -537,7 +576,7 @@ from deepagents.backends.sandbox import BaseSandbox
 class DummySandbox(BaseSandbox):
     @property
     def id(self) -> str:
-        return 'dummy-sandbox'
+        return "dummy-sandbox"
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         return ExecuteResponse(output='{"path": "/work/a.py", "is_dir": false}\n', exit_code=0)
@@ -551,40 +590,45 @@ class DummySandbox(BaseSandbox):
 
 def test_e1_code_agent_soft_stop():
     from app.agents.experts import code_agent
-    script = ls_calls(3) + [AIMessage(content='【内部专家汇报 - 来源：CodeAgent】分析完成')]
+
+    script = ls_calls(3) + [AIMessage(content="【内部专家汇报 - 来源：CodeAgent】分析完成")]
     cam = ScriptedModel(script=script)
-    runnable = code_agent.build_code_agent_runnable(cam, 'prompt', sandbox_backend=DummySandbox(), max_tool_calls=2)
-    res = runnable.invoke({'messages': [HumanMessage(content='go')]}, config={'recursion_limit': 100})
-    assert cam.idx == 4, f'模型调用数应为 4，实际 {cam.idx}'
-    blocked = tool_msgs(res, 'l2')
+    runnable = code_agent.build_code_agent_runnable(cam, "prompt", sandbox_backend=DummySandbox(), max_tool_calls=2)
+    res = runnable.invoke({"messages": [HumanMessage(content="go")]}, config={"recursion_limit": 100})
+    assert cam.idx == 4, f"模型调用数应为 4，实际 {cam.idx}"
+    blocked = tool_msgs(res, "l2")
     assert len(blocked) == 1 and LIMIT_ERR in str(blocked[0].content), blocked
-    assert 'CodeAgent' in str(res['messages'][-1].content)
+    assert "CodeAgent" in str(res["messages"][-1].content)
 
 
 def test_e2_code_agent_hard_stop():
     from app.agents.experts import code_agent
+
     cam = ScriptedModel(script=ls_calls(10))
-    runnable = code_agent.build_code_agent_runnable(cam, 'prompt', sandbox_backend=DummySandbox(), max_tool_calls=2)
-    res = runnable.invoke({'messages': [HumanMessage(content='go')]}, config={'recursion_limit': 100})
-    assert cam.idx == 4, f'模型调用数应为 4，实际 {cam.idx}'
-    assert MODEL_LIMIT_ERR in str(res['messages'][-1].content), res['messages'][-1]
+    runnable = code_agent.build_code_agent_runnable(cam, "prompt", sandbox_backend=DummySandbox(), max_tool_calls=2)
+    res = runnable.invoke({"messages": [HumanMessage(content="go")]}, config={"recursion_limit": 100})
+    assert cam.idx == 4, f"模型调用数应为 4，实际 {cam.idx}"
+    assert MODEL_LIMIT_ERR in str(res["messages"][-1].content), res["messages"][-1]
 
 
 def test_e3_code_agent_runaway_nested_under_production_recursion_limit():
     from app.agents.experts import code_agent
-    limit = config.SUBAGENT_TOOL_LIMITS['CodeAgent']
+
+    limit = config.SUBAGENT_TOOL_LIMITS["CodeAgent"]
     cam = ScriptedModel(script=ls_calls(40))
     sub = CompiledSubAgent(
-        name='CodeAgent',
-        description='代码专家',
-        runnable=code_agent.build_code_agent_runnable(cam, 'prompt', sandbox_backend=DummySandbox()),
+        name="CodeAgent",
+        description="代码专家",
+        runnable=code_agent.build_code_agent_runnable(cam, "prompt", sandbox_backend=DummySandbox()),
     )
-    _, res = run_parent([task_call('CodeAgent', 't1'), AIMessage(content='完成')], [sub], 'e3')
-    assert cam.idx == limit + 2, f'模型调用数应为 {limit + 2}，实际 {cam.idx}'
+    _, res = run_parent([task_call("CodeAgent", "t1"), AIMessage(content="完成")], [sub], "e3")
+    assert cam.idx == limit + 2, f"模型调用数应为 {limit + 2}，实际 {cam.idx}"
     tr = task_results(res)
     assert len(tr) == 1 and MODEL_LIMIT_ERR in str(tr[0].content), tr
 
+
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def main():
     print("=" * 70)

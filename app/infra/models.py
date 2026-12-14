@@ -53,10 +53,7 @@ class CloudflareWorkersAIEmbeddings(BaseModel, Embeddings):
                 "请登录 Cloudflare 控制台 (dash.cloudflare.com -> Workers 和 Pages) 获取 32 位的 Account ID，"
                 "并在 .env 文件中填入 CLOUDFLARE_ACCOUNT_ID"
             )
-        headers = {
-            "Authorization": f"Bearer {self.api_token}",
-            "Content-Type": "application/json"
-        }
+        headers = {"Authorization": f"Bearer {self.api_token}", "Content-Type": "application/json"}
         batch_size = 32
         all_embeddings = []
         for i in range(0, len(texts), batch_size):
@@ -98,7 +95,9 @@ class SiliconFlowEmbeddings(BaseModel, Embeddings):
             if "data" not in data or data["data"] is None:
                 # 记录详细错误，判断是否被模型网关拦截 (内容审核)
                 error_msg = data.get("error", data.get("message", "Unknown error"))
-                raise Exception(f"SiliconFlow Embedding Failed (Possible Censorship?): {error_msg}\nFull Response: {data}")
+                raise Exception(
+                    f"SiliconFlow Embedding Failed (Possible Censorship?): {error_msg}\nFull Response: {data}"
+                )
             all_embeddings.extend([item["embedding"] for item in data["data"]])
 
         return all_embeddings
@@ -109,6 +108,7 @@ class SiliconFlowEmbeddings(BaseModel, Embeddings):
 
 class RerankerUnavailable(Exception):
     """当重排模型 (Reranker) 服务不可用、网络异常或响应非预期时抛出。"""
+
     pass
 
 
@@ -123,16 +123,13 @@ class SiliconFlowReranker:
         """兼容 CrossEncoder 的接口"""
         if not pairs:
             return []
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
-        }
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         # 假设 pairs 格式为 [[query, doc1], [query, doc2], ...]
         payload = {
             "model": self.model_name,
             "query": pairs[0][0],
             "documents": [p[1] for p in pairs],
-            "top_n": len(pairs)
+            "top_n": len(pairs),
         }
         try:
             resp = requests.post(
@@ -142,9 +139,7 @@ class SiliconFlowReranker:
                 timeout=SILICONFLOW_RERANK_TIMEOUT,
             )
             if resp.status_code != 200:
-                raise RerankerUnavailable(
-                    f"[SiliconFlowReranker] HTTP {resp.status_code}: {resp.text}"
-                )
+                raise RerankerUnavailable(f"[SiliconFlowReranker] HTTP {resp.status_code}: {resp.text}")
             data = resp.json()
             if "results" not in data:
                 raise RerankerUnavailable(
@@ -363,6 +358,3 @@ def __getattr__(name):
         if name not in _cache:
             _cache[name] = f()
         return _cache[name]
-
-
-

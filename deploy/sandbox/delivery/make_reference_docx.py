@@ -53,17 +53,67 @@ def publish(src, dest):
 # ── 样式 ──
 # w:pPr 子元素在 OOXML schema 里有固定顺序，乱序 Word 可能报文件损坏；这里按 schema 顺序插入
 _PPR_ORDER = (
-    "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers",
-    "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE",
-    "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents",
-    "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle",
-    "rPr", "sectPr", "pPrChange",
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
 )
 # w:style 子元素的顺序（只列用到的）
 _STYLE_ORDER = (
-    "name", "aliases", "basedOn", "next", "link", "autoRedefine", "hidden", "uiPriority", "semiHidden",
-    "unhideWhenUsed", "qFormat", "locked", "personal", "personalCompose", "personalReply", "rsid",
-    "pPr", "rPr", "tblPr", "trPr", "tcPr", "tblStylePr",
+    "name",
+    "aliases",
+    "basedOn",
+    "next",
+    "link",
+    "autoRedefine",
+    "hidden",
+    "uiPriority",
+    "semiHidden",
+    "unhideWhenUsed",
+    "qFormat",
+    "locked",
+    "personal",
+    "personalCompose",
+    "personalReply",
+    "rsid",
+    "pPr",
+    "rPr",
+    "tblPr",
+    "trPr",
+    "tcPr",
+    "tblStylePr",
 )
 
 _THEME_ATTRS = ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme")
@@ -93,6 +143,7 @@ def _insert_ordered(parent, child, order):
 def _el(tag, **attrs):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
+
     element = OxmlElement(tag)
     for key, value in attrs.items():
         element.set(qn(f"w:{key}"), str(value))
@@ -116,6 +167,7 @@ def _get_style(styles, name, kind, base="Normal"):
 def _set_fonts(style, latin, east):
     """显式写 rFonts，并去掉主题字体属性（主题属性优先于显式字体，不清掉就改不动）。"""
     from docx.oxml.ns import qn
+
     rpr = style.element.get_or_add_rPr()
     rfonts = rpr.find(qn("w:rFonts"))
     if rfonts is None:
@@ -150,6 +202,7 @@ def _left_border(color, size=18, space=8):
 def _table_style(styles):
     """pandoc 的表格都套 "Table" 样式：细边框 + 单元格内边距 + 首行加粗浅灰底。"""
     from docx.enum.style import WD_STYLE_TYPE
+
     style = _get_style(styles, "Table", WD_STYLE_TYPE.TABLE, base=None)
     element = style.element
     for child in list(element):
@@ -254,7 +307,17 @@ def selfcheck(path):
     doc = Document(path)
     names = {style.name for style in doc.styles}
     results = []
-    for name in ("Normal", "Body Text", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Source Code", "Block Text", "Table"):
+    for name in (
+        "Normal",
+        "Body Text",
+        "Heading 1",
+        "Heading 2",
+        "Heading 3",
+        "Heading 4",
+        "Source Code",
+        "Block Text",
+        "Table",
+    ):
         results.append((f"样式 {name}", name in names, ""))
     table = next((s for s in doc.styles if s.name == "Table"), None)
     xml = table.element.xml if table is not None else ""
@@ -264,7 +327,9 @@ def selfcheck(path):
     east = normal.get(qn("w:eastAsia")) if normal is not None else None
     results.append(("Normal 东亚字体 = 微软雅黑", east == "微软雅黑", str(east)))
     section = doc.sections[0]
-    results.append(("页面为 A4", abs(section.page_width.cm - 21.0) < 0.05 and abs(section.page_height.cm - 29.7) < 0.05, ""))
+    results.append(
+        ("页面为 A4", abs(section.page_width.cm - 21.0) < 0.05 and abs(section.page_height.cm - 29.7) < 0.05, "")
+    )
     return results
 
 
@@ -287,7 +352,8 @@ def run(argv=None):
         draft = os.path.join(workdir, "reference.docx")
         proc = subprocess.run(
             [pandoc, "-o", draft, "--print-default-data-file", "reference.docx"],
-            capture_output=True, timeout=60,
+            capture_output=True,
+            timeout=60,
         )
         if proc.returncode != 0 or not os.path.exists(draft):
             raise ToolError("pandoc 取默认模板失败：" + proc.stderr.decode("utf-8", "replace").strip()[-300:])
@@ -300,12 +366,14 @@ def run(argv=None):
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
-    emit({
-        "ok": True,
-        "outputs": [{"path": args.out, "bytes": os.path.getsize(args.out)}],
-        "checks": [label for label, _, _ in results],
-        "warnings": [],
-    })
+    emit(
+        {
+            "ok": True,
+            "outputs": [{"path": args.out, "bytes": os.path.getsize(args.out)}],
+            "checks": [label for label, _, _ in results],
+            "warnings": [],
+        }
+    )
     return 0
 
 

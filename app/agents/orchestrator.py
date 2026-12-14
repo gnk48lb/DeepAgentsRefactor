@@ -162,17 +162,29 @@ async def _local_subagents() -> tuple[CompiledSubAgent, CompiledSubAgent, Compil
 _MEMBER_EXPERT_NAMES = ("KnowledgeAgent", "MediaAgent", "MapAgent")
 
 # member 图里显式传入的工具（主管 tools 与各声明式子专家 tools）不得出现的宿主机相关工具名：启动期断言
-_MEMBER_FORBIDDEN_TOOL_NAMES = frozenset({
-    "run_host_command", "move_file", "create_directory", "convert_to_markdown",
-    "take_grid_screenshot", "click_grid_center", "safe_input_text", "press_hotkey",
-    "execute_complex_browser_action", "execute_python_code",
-    "execute", "write_file", "edit_file",
-})
+_MEMBER_FORBIDDEN_TOOL_NAMES = frozenset(
+    {
+        "run_host_command",
+        "move_file",
+        "create_directory",
+        "convert_to_markdown",
+        "take_grid_screenshot",
+        "click_grid_center",
+        "safe_input_text",
+        "press_hotkey",
+        "execute_complex_browser_action",
+        "execute_python_code",
+        "execute",
+        "write_file",
+        "edit_file",
+    }
+)
 
 
 @dataclass(frozen=True)
 class MainAgents:
     """两张编译好的主图，以及各自挂了哪些专家（启动时打印用）。"""
+
     owner: Any
     member: Any
     owner_experts: tuple
@@ -187,9 +199,18 @@ def _tool_names(tools) -> set:
 
 
 # 经过验证的 member CodeAgent 的工具集合：恰为这 8 个，不含 delete
-_MEMBER_CODE_TOOL_NAMES = frozenset({
-    "execute_python_code", "ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute",
-})
+_MEMBER_CODE_TOOL_NAMES = frozenset(
+    {
+        "execute_python_code",
+        "ls",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "glob",
+        "grep",
+        "execute",
+    }
+)
 
 
 def _member_subagents(code=None, *, cloud=False, files=False) -> list:
@@ -202,11 +223,13 @@ def _member_subagents(code=None, *, cloud=False, files=False) -> list:
         by_name[knowledge_agent.CLOUD_SPEC.name] = knowledge_agent.CLOUD_SPEC
     subagents = [by_name[name].to_subagent(models) for name in _MEMBER_EXPERT_NAMES]
     if code is not None:
-        subagents.append(CompiledSubAgent(
-            name=code_agent.NAME,
-            description=code_agent.CLOUD_CODE_DESCRIPTION if files else code_agent.MEMBER_DESCRIPTION,
-            runnable=code.runnable,
-        ))
+        subagents.append(
+            CompiledSubAgent(
+                name=code_agent.NAME,
+                description=code_agent.CLOUD_CODE_DESCRIPTION if files else code_agent.MEMBER_DESCRIPTION,
+                runnable=code.runnable,
+            )
+        )
     return subagents
 
 
@@ -352,21 +375,25 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
     elif files and code is not None:
         subagents = _member_subagents(code, cloud=True, files=True)
     else:
-        subagents = _member_subagents(code, cloud=True)         # files 只影响 CodeAgent 的描述：没有 CodeAgent 时不传，保持原来的调用形状
+        subagents = _member_subagents(
+            code, cloud=True
+        )  # files 只影响 CodeAgent 的描述：没有 CodeAgent 时不传，保持原来的调用形状
     supervisor_tools = [knowledge_tools.get_current_time, *session_tools.TOOLS]
     if cloud:
         code_prompt = CLOUD_MAIN_AGENT_PROMPT_CODE_FILES if files else CLOUD_MAIN_AGENT_PROMPT_CODE
         system_prompt = code_prompt if code is not None else CLOUD_MAIN_AGENT_PROMPT
     else:
         system_prompt = MEMBER_MAIN_AGENT_PROMPT_CODE if code is not None else MEMBER_MAIN_AGENT_PROMPT
-    if config.SCHEDULER_ENABLED:            # 开关在调用时现读：打开才追加调度说明与三个 schedule 工具，关闭时与原来完全一致
+    if config.SCHEDULER_ENABLED:  # 开关在调用时现读：打开才追加调度说明与三个 schedule 工具，关闭时与原来完全一致
         supervisor_tools = [*supervisor_tools, *schedule_tools.TOOLS]
         if cloud:
             code_sched = CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED if files else CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED
             system_prompt = code_sched if code is not None else CLOUD_MAIN_AGENT_PROMPT_SCHED
         else:
             system_prompt = MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED if code is not None else MEMBER_MAIN_AGENT_PROMPT_SCHED
-    if cloud and config.PROGRESS_ENABLED:       # 阶段性进度汇报（开关在调用时现读）：开关关闭时传给 create_deep_agent 的仍是上面选出的原常量对象本身
+    if (
+        cloud and config.PROGRESS_ENABLED
+    ):  # 阶段性进度汇报（开关在调用时现读）：开关关闭时传给 create_deep_agent 的仍是上面选出的原常量对象本身
         system_prompt = with_progress_section(system_prompt)
     _assert_member_graph_safe(supervisor_tools, subagents, vetted_code=code)
     if cloud:
@@ -374,11 +401,15 @@ def _build_member_agent(checkpointer: BaseCheckpointSaver, *, cloud=False):
 
     middleware = [
         ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"),
-        image_stash.build_vision_hydration_middleware(),     # 用户图片只在发给主管模型的瞬间还原；scheduled 图没有用户图片，不挂
+        image_stash.build_vision_hydration_middleware(),  # 用户图片只在发给主管模型的瞬间还原；scheduled 图没有用户图片，不挂
     ]
-    if cloud and config.STEERING_ENABLED:       # 运行中插话：只挂在 cloud 的主图上，追加在末尾（ToolCallLimitMiddleware 仍是第一项）
+    if (
+        cloud and config.STEERING_ENABLED
+    ):  # 运行中插话：只挂在 cloud 的主图上，追加在末尾（ToolCallLimitMiddleware 仍是第一项）
         middleware.append(steering.build_steering_middleware())
-    if cloud and config.PROGRESS_ENABLED:       # 进度汇报：同样只挂 cloud 主图、追加在末尾；只用 awrap_model_call，不给图增加节点 / 递归步数
+    if (
+        cloud and config.PROGRESS_ENABLED
+    ):  # 进度汇报：同样只挂 cloud 主图、追加在末尾；只用 awrap_model_call，不给图增加节点 / 递归步数
         middleware.append(progress.build_progress_middleware())
 
     agent = create_deep_agent(
@@ -419,10 +450,10 @@ async def _build_owner_agent(checkpointer: BaseCheckpointSaver):
         decl_subagents[0],  # KnowledgeAgent
         decl_subagents[1],  # MediaAgent
         decl_subagents[2],  # MapAgent
-        code_subagent,      # CodeAgent
+        code_subagent,  # CodeAgent
         decl_subagents[3],  # BrowserAgent
-        file_subagent,      # FileAgent
-        desktop_subagent,   # DesktopAgent
+        file_subagent,  # FileAgent
+        desktop_subagent,  # DesktopAgent
     ]
 
     # 断言除 FileAgent 外，任何声明式子 Agent 的工具列表都不得包含 convert_to_markdown
@@ -430,13 +461,11 @@ async def _build_owner_agent(checkpointer: BaseCheckpointSaver):
         if isinstance(sa, dict) and sa.get("name") != "FileAgent":
             tool_names = [getattr(t, "name", str(t)) for t in sa.get("tools", [])]
             if "convert_to_markdown" in tool_names:
-                raise RuntimeError(
-                    f"子 Agent '{sa.get('name')}' 违规持有 convert_to_markdown 工具！"
-                )
+                raise RuntimeError(f"子 Agent '{sa.get('name')}' 违规持有 convert_to_markdown 工具！")
 
     supervisor_tools = [knowledge_tools.get_current_time, *session_tools.TOOLS]
     system_prompt = MAIN_AGENT_PROMPT
-    if config.SCHEDULER_ENABLED:            # 开关在调用时现读：打开才追加调度说明与三个 schedule 工具，关闭时与原来完全一致
+    if config.SCHEDULER_ENABLED:  # 开关在调用时现读：打开才追加调度说明与三个 schedule 工具，关闭时与原来完全一致
         supervisor_tools = [*supervisor_tools, *schedule_tools.TOOLS]
         system_prompt = MAIN_AGENT_PROMPT_SCHED
 
@@ -485,12 +514,16 @@ async def build_main_agents(
         owner, owner_experts = await _build_owner_agent(checkpointer)
         member, member_experts = _build_member_agent(checkpointer)
     scheduled, scheduled_experts = None, ()
-    if config.SCHEDULER_ENABLED:            # 开关在调用时现读：关闭时不编译第三张图
+    if config.SCHEDULER_ENABLED:  # 开关在调用时现读：关闭时不编译第三张图
         if cloud:
             scheduled, scheduled_experts = _build_scheduled_agent(checkpointer, cloud=True)
         else:
             scheduled, scheduled_experts = _build_scheduled_agent(checkpointer)
     return MainAgents(
-        owner=owner, member=member, owner_experts=owner_experts, member_experts=member_experts,
-        scheduled=scheduled, scheduled_experts=scheduled_experts,
+        owner=owner,
+        member=member,
+        owner_experts=owner_experts,
+        member_experts=member_experts,
+        scheduled=scheduled,
+        scheduled_experts=scheduled_experts,
     )

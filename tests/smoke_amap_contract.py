@@ -26,7 +26,9 @@ SNAPSHOT_RUNTIME_PATH = ROOT / "app/tools/amap/tools_snapshot.json"
 async def test_snapshot_file_consistency():
     fixture_text = SNAPSHOT_FIXTURE_PATH.read_text(encoding="utf-8")
     runtime_text = SNAPSHOT_RUNTIME_PATH.read_text(encoding="utf-8")
-    assert fixture_text == runtime_text, "app/tools/amap/tools_snapshot.json 与 tests/fixtures/amap/tools_snapshot.json 内容不一致！"
+    assert fixture_text == runtime_text, (
+        "app/tools/amap/tools_snapshot.json 与 tests/fixtures/amap/tools_snapshot.json 内容不一致！"
+    )
     fixture_json = json.loads(fixture_text)
     assert len(fixture_json) == 12, f"快照中工具数量应为 12，实际为 {len(fixture_json)}"
 
@@ -42,20 +44,18 @@ async def test_tools_contract():
     snap_names = set(snap_map.keys())
     assert tool_names == snap_names, f"工具名称集合不一致: diff={tool_names ^ snap_names}"
 
-    assert not any(t.name.endswith(("_by_address", "_by_coordinates")) for t in tools), "存在旧的 _by_address 或 _by_coordinates 工具"
+    assert not any(t.name.endswith(("_by_address", "_by_coordinates")) for t in tools), (
+        "存在旧的 _by_address 或 _by_coordinates 工具"
+    )
 
     tools_by_name = {t.name: t for t in tools}
     for t in tools:
         expected = snap_map[t.name]
         assert t.description == expected["description"], (
-            f"工具 {t.name} 的 description 与快照不一致:\n"
-            f"Expected: {expected['description']}\n"
-            f"Actual: {t.description}"
+            f"工具 {t.name} 的 description 与快照不一致:\nExpected: {expected['description']}\nActual: {t.description}"
         )
         assert t.args_schema == expected["inputSchema"], (
-            f"工具 {t.name} 的 args_schema 与快照不一致:\n"
-            f"Expected: {expected['inputSchema']}\n"
-            f"Actual: {t.args_schema}"
+            f"工具 {t.name} 的 args_schema 与快照不一致:\nExpected: {expected['inputSchema']}\nActual: {t.args_schema}"
         )
         assert any("\u4e00" <= c <= "\u9fff" for c in t.description), f"{t.name} description 应含中文"
         assert "Args:" not in t.description, f"{t.name} description 不应含 Args:"
@@ -68,6 +68,7 @@ async def test_tools_contract():
 
 async def test_schema_matches_impl_signature():
     from app.tools.amap import impl
+
     for t in amap.get_tools():
         sig = inspect.signature(getattr(impl, t.name)).parameters
         props, req = t.args_schema["properties"], t.args_schema["required"]
@@ -81,6 +82,7 @@ async def test_schema_matches_impl_signature():
 
 async def test_coord_validation():
     from app.tools.amap import registry
+
     tools_map = {t.name: t for t in amap.get_tools()}
     expected_msg = (
         "工具 'maps_regeocode' 调用失败：参数 'location' 格式错误。"
@@ -90,13 +92,14 @@ async def test_coord_validation():
     )
     assert await tools_map["maps_regeocode"].ainvoke({"location": "市府路1号"}) == expected_msg
     probe = {"location": "市府路1号", "origin": "市府路1号", "destination": "望京SOHO", "origins": "市府路1号"}
-    for name in tools_map:   # 直接测纯函数，不走 ainvoke，避免本机有 key 时打真实请求
+    for name in tools_map:  # 直接测纯函数，不走 ainvoke，避免本机有 key 时打真实请求
         assert (registry._check_coords(name, probe) is not None) == (name == "maps_regeocode"), name
     assert registry._check_coords("maps_regeocode", {"location": " 116.48, 39.99 "}) is None
 
 
 async def test_coordinate_normalization():
     from app.tools.amap import impl
+
     assert impl.normalize_coordinates("116.481488,39.990464") == "116.481488,39.990464"
     assert impl.normalize_coordinates(" 116.48 , 39.99 ") == "116.48,39.99"
     assert impl.normalize_coordinates("116.48，39.99") == "116.48,39.99"

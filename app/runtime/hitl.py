@@ -5,6 +5,7 @@ app/runtime/hitl.py - 人工授权（HITL）公共辅助 (L1)
   1. deepagents / langchain 原生：{"action_requests": [...], "review_configs": [...]}（FileAgent）
   2. 手写 interrupt("提示字符串")（DesktopAgent）
 """
+
 from typing import Any
 
 # reject 时发给模型的文案：保持旧版“严禁重试”的强语义（Gemini 被拒后容易再试一次）
@@ -50,7 +51,7 @@ def _target(name: str, args: dict) -> str:
 
 def format_hitl_warning(state) -> str:
     blocks: list[str] = []  # 原生 payload 的“操作/目标”块
-    texts: list[str] = []   # 手写字符串 payload（DesktopAgent）
+    texts: list[str] = []  # 手写字符串 payload（DesktopAgent）
     for intr in pending_interrupts(state):
         val = getattr(intr, "value", intr)
         if isinstance(val, dict) and "action_requests" in val:
@@ -66,9 +67,7 @@ def format_hitl_warning(state) -> str:
     if blocks:
         note = "（Y/N 将同时作用于以上全部操作）\n" if len(blocks) > 1 else ""
         parts.append(
-            "⚠️ 敏感操作授权拦截\n──────────────────\n"
-            + "\n\n".join(blocks)
-            + f"\n──────────────────\n{note}{_FOOTER}"
+            "⚠️ 敏感操作授权拦截\n──────────────────\n" + "\n\n".join(blocks) + f"\n──────────────────\n{note}{_FOOTER}"
         )
     parts.extend(texts)
     return "\n\n".join(parts) if parts else f"⚠️ 请求执行一项敏感操作，{_FOOTER}"

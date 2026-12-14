@@ -88,7 +88,9 @@ def list_sessions(store, limit: int, user_ref: str = "", archived_only: bool = F
     if archived_only:
         print(f"=== 已归档会话列表（库: {store.path}{scope}，共 {total} 个已归档，显示最近 {len(infos)} 个）===")
     else:
-        print(f"=== 会话列表（库: {store.path}{scope}，共 {total} 个（含 {n_archived} 个已归档），显示最近 {len(infos)} 个）===")
+        print(
+            f"=== 会话列表（库: {store.path}{scope}，共 {total} 个（含 {n_archived} 个已归档），显示最近 {len(infos)} 个）==="
+        )
     for info in infos:
         mark = " [活动]" if info.id == active.get(info.user_id) else ""
         archived = " [已归档]" if info.is_archived else ""
@@ -108,7 +110,9 @@ def show_session(store, ref: str, start_seq: int, limit: int, types: str):
     type_list = [t.strip() for t in types.split(",") if t.strip()] if types else None
     events = store.get_events(info.id, start_seq=start_seq, limit=limit, types=type_list)
     archived = f"[已归档 {format_time(info.archived_at)}] " if info.is_archived else ""
-    print(f"=== 会话 {info.id}「{info.title or '（无标题）'}」{archived}共 {info.events} 条事件，处理游标 {info.processed_seq} ===")
+    print(
+        f"=== 会话 {info.id}「{info.title or '（无标题）'}」{archived}共 {info.events} 条事件，处理游标 {info.processed_seq} ==="
+    )
     ts = store.load_turn_state(info.id)
     if ts is not None:
         print(f"[挂起态] 原话: {ts.user_text!r} | 暂存图片: {len(ts.outbox)} 张")
@@ -131,7 +135,9 @@ def unarchive_session(store, ref: str):
     if not store.unarchive_session(info.id):
         print(f"❌ 恢复失败：会话 {info.id[:8]} 刚刚已不在归档状态。")
         return 1
-    print(f"✅ 已恢复会话 {info.id[:8]}「{info.title or '（无标题）'}」（用户 {_user_label(store, info.user_id)}），它现在又出现在该用户的 /sessions 里了。")
+    print(
+        f"✅ 已恢复会话 {info.id[:8]}「{info.title or '（无标题）'}」（用户 {_user_label(store, info.user_id)}），它现在又出现在该用户的 /sessions 里了。"
+    )
     print(
         "ℹ️ 归档时 checkpoint 已清除，恢复后模型上下文是空的（事件日志完整，仍可经回溯工具查阅）；"
         "它不会自动变成活动会话，用户需自己 /switch。"
@@ -144,7 +150,9 @@ def delete_session(store, ref: str, yes: bool):
     if info is None:
         return 1
     archived = "（已归档）" if info.is_archived else ""
-    print(f"即将彻底删除会话 {info.id}「{info.title or '（无标题）'}」{archived}：{info.events} 条事件 + 挂起态 + checkpoint 线程，不可恢复。")
+    print(
+        f"即将彻底删除会话 {info.id}「{info.title or '（无标题）'}」{archived}：{info.events} 条事件 + 挂起态 + checkpoint 线程，不可恢复。"
+    )
     if not yes:
         try:
             answer = input("确认删除？输入 yes 继续: ").strip().lower()
@@ -153,7 +161,7 @@ def delete_session(store, ref: str, yes: bool):
         if answer != "yes":
             print("已取消。")
             return 1
-    was_active = info.id == store.peek_active_session_id(user_id=info.user_id)      # 只读：不能为这个用户新建会话
+    was_active = info.id == store.peek_active_session_id(user_id=info.user_id)  # 只读：不能为这个用户新建会话
     store.delete_session(info.id)
     # checkpoint 线程：用官方同步 SqliteSaver 在 checkpoints.db 上删除（自己开连接，用完关闭）
     try:

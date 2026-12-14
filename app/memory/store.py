@@ -176,22 +176,26 @@ def init_memory_collection() -> None:
                         ok, reason = check_memory_text(txt)
                         status = "active" if ok else "deleted"
                         if not ok:
-                            print(f"⚠️ [记忆迁移] 旧记忆 (id={item.get('id')}) 文本不合规 ({reason})，置为 deleted: {txt[:50]}")
+                            print(
+                                f"⚠️ [记忆迁移] 旧记忆 (id={item.get('id')}) 文本不合规 ({reason})，置为 deleted: {txt[:50]}"
+                            )
 
                         safe_txt = txt[:2048]
-                        v2_rows.append({
-                            "id": _generate_id(),
-                            "vector": vec,
-                            "text": safe_txt,
-                            "kind": "fact",
-                            "status": status,
-                            "source": "legacy",
-                            "evidence": "",
-                            "retired_evidence": "",
-                            "created_at": now,
-                            "updated_at": now,
-                            "supersedes": -1,
-                        })
+                        v2_rows.append(
+                            {
+                                "id": _generate_id(),
+                                "vector": vec,
+                                "text": safe_txt,
+                                "kind": "fact",
+                                "status": status,
+                                "source": "legacy",
+                                "evidence": "",
+                                "retired_evidence": "",
+                                "created_at": now,
+                                "updated_at": now,
+                                "supersedes": -1,
+                            }
+                        )
 
                     if v2_rows:
                         c.insert(collection_name=v2_name, data=v2_rows)
@@ -240,7 +244,7 @@ def _resolve_collection(c, user_id: str, *, create: bool) -> str | None:
 
 def search_memory(query: str, top_k: int = 3, min_score: float | None = None, *, user_id: str) -> list[str]:
     """检索该用户的长期记忆，只返回相似度 >= 阈值的有效事实（status=active 且 kind=fact），按相似度从高到低。"""
-    validate_user_id(user_id)            # 在 try 之外：编程错误要响亮地抛出，而不是被吞成“没有记忆”
+    validate_user_id(user_id)  # 在 try 之外：编程错误要响亮地抛出，而不是被吞成“没有记忆”
     if min_score is None:
         min_score = config.MEMORY_MIN_SCORE
     try:
@@ -300,11 +304,13 @@ def recall_similar(text: str, top_k: int | None = None, *, user_id: str) -> list
         candidates = []
         for hits in res:
             for hit in hits:
-                candidates.append({
-                    "id": hit["id"],
-                    "text": hit["entity"]["text"],
-                    "score": hit["distance"],
-                })
+                candidates.append(
+                    {
+                        "id": hit["id"],
+                        "text": hit["entity"]["text"],
+                        "score": hit["distance"],
+                    }
+                )
         return candidates
     except Exception as e:
         print(f"❌ [候选记忆召回失败]: {e}")
@@ -341,24 +347,28 @@ def add_memory(
             )
             for item in active_existing:
                 if normalize_text(item.get("text", "")) == norm_new:
-                    print(f"🧠 [记忆写入] ADD 丢弃 (已存在规范化完全相同的事实, id={item.get('id')}): '{item.get('text')}'")
+                    print(
+                        f"🧠 [记忆写入] ADD 丢弃 (已存在规范化完全相同的事实, id={item.get('id')}): '{item.get('text')}'"
+                    )
                     return None
 
             new_id = _generate_id()
             now = int(time.time())
-            data = [{
-                "id": new_id,
-                "vector": vector,
-                "text": text,
-                "kind": "fact",
-                "status": "active",
-                "source": source,
-                "evidence": evidence,
-                "retired_evidence": "",
-                "created_at": now,
-                "updated_at": now,
-                "supersedes": -1,
-            }]
+            data = [
+                {
+                    "id": new_id,
+                    "vector": vector,
+                    "text": text,
+                    "kind": "fact",
+                    "status": "active",
+                    "source": source,
+                    "evidence": evidence,
+                    "retired_evidence": "",
+                    "created_at": now,
+                    "updated_at": now,
+                    "supersedes": -1,
+                }
+            ]
             c.insert(collection_name=coll_name, data=data)
             try:
                 c.flush(coll_name)
@@ -485,12 +495,14 @@ def retire_memory(mem_id: int, *, evidence: str = "", user_id: str) -> bool:
             now = int(time.time())
             c.upsert(
                 collection_name=coll_name,
-                data=[{
-                    "id": mem_id,
-                    "status": "deleted",
-                    "updated_at": now,
-                    "retired_evidence": evidence,
-                }],
+                data=[
+                    {
+                        "id": mem_id,
+                        "status": "deleted",
+                        "updated_at": now,
+                        "retired_evidence": evidence,
+                    }
+                ],
                 partial_update=True,
             )
             try:
@@ -555,8 +567,16 @@ def list_memories(include_inactive: bool = False, *, user_id: str) -> list[dict[
             collection_name=coll_name,
             filter=filter_expr,
             output_fields=[
-                "id", "text", "kind", "status", "source",
-                "evidence", "retired_evidence", "created_at", "updated_at", "supersedes",
+                "id",
+                "text",
+                "kind",
+                "status",
+                "source",
+                "evidence",
+                "retired_evidence",
+                "created_at",
+                "updated_at",
+                "supersedes",
             ],
         )
         return results or []

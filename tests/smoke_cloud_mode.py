@@ -15,6 +15,7 @@ DEPLOY_MODE=cloud（部署形态）离线冒烟测试：不需要 API Key / Dock
   C11 文件成果交付的提示词与选择（PR 3）：*_FILES 变体只比旧变体多一节【文件交付】；CodeAgent 的 cloud 描述与提示词；
       orchestrator 按 file_delivery_active() 选常量，开关关闭 / desktop 时与改动前完全相同
 """
+
 import ast
 import asyncio
 import contextlib
@@ -38,14 +39,23 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-for _k in ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY", "TAVILY_API_KEY"):
-    os.environ[_k] = "dummy"   # 占位值:本测试绝不应使用真实 key
+for _k in (
+    "GEMINI_API_KEY",
+    "SILICON_FLOW_API_KEY",
+    "HUGGINGFACEHUB_API_TOKEN",
+    "AMAP_API_KEY",
+    "MAGPIE_API_KEY",
+    "TAVILY_API_KEY",
+):
+    os.environ[_k] = "dummy"  # 占位值:本测试绝不应使用真实 key
 # 本机 .env 里可能有真实的 Modal 令牌 / 定时任务开关 / DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
 # 云端场景自己用上下文管理器临时 monkeypatch config.DEPLOY_MODE；启用 CodeAgent 的场景用 FakeModal。
 os.environ["MODAL_DISABLED"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["DEPLOY_MODE"] = "desktop"
-os.environ["PROGRESS_ENABLED"] = "false"   # 本文件的基线是“没有进度汇报”；开启后的装配由 test_c10 里 monkeypatch 单独断言
+os.environ["PROGRESS_ENABLED"] = (
+    "false"  # 本文件的基线是“没有进度汇报”；开启后的装配由 test_c10 里 monkeypatch 单独断言
+)
 for _role in ("WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM", "INGESTION_VLM", "BROWSER_VLM", "DESKTOP_VLM"):
     os.environ[f"{_role}_PROVIDER"] = "magpie"
     os.environ.pop(f"{_role}_MODEL", None)
@@ -91,22 +101,29 @@ ROOT = Path(__file__).resolve().parent.parent
 SUPERVISOR_BASE_TOOLS = ["get_current_time", "get_session_events", "search_session_history"]
 SCHEDULE_TOOLS = ["create_scheduled_task", "list_scheduled_tasks", "cancel_scheduled_task"]
 CLOUD_KNOWLEDGE_TOOLS = ["rag", "web_search", "read_webpage_content"]
-UID = "member001"                      # 合法的 openid 形状
+UID = "member001"  # 合法的 openid 形状
 
 # 主管提示词加入【两类知识】分流段落、并改写【何时委派 vs 直接回答】首句之后重算的基线：
 # web_read=False 时 build_member_main_prompt 必须与它们逐字节相同。
 # 原生识图之后再次重算（前三个）：member 模板新增共用的【用户图片】一节，带 CodeAgent 的变体里【图文分离】那句收窄为
 # “你看不到专家生成的图片本身”；两个定时任务哈希（_PRE_SCHEDULED_SHA256 / _PRE_SCHED_SECTION_SHA256）保持不变，用来证明没有误伤
 _PRE_MEMBER_SHA256 = "05dc14f01155613039bfb17f8d89d42ff955beff30a6311d44bdf853908ada61"
-_PRE_MEMBER_CODE_NET_SHA256 = "b62592d433ee18cd2349568ef51b56fe2f686803bf413f0e6352562488bd2a51"       # MODAL_BLOCK_NETWORK=False
-_PRE_MEMBER_CODE_BLOCKED_SHA256 = "d3ceae9f9b17ffcf87f876f8d560034b83ae34b6bfb26a9262df40a52447cce8"   # MODAL_BLOCK_NETWORK=True
+_PRE_MEMBER_CODE_NET_SHA256 = (
+    "b62592d433ee18cd2349568ef51b56fe2f686803bf413f0e6352562488bd2a51"  # MODAL_BLOCK_NETWORK=False
+)
+_PRE_MEMBER_CODE_BLOCKED_SHA256 = (
+    "d3ceae9f9b17ffcf87f876f8d560034b83ae34b6bfb26a9262df40a52447cce8"  # MODAL_BLOCK_NETWORK=True
+)
 _PRE_SCHEDULED_SHA256 = "7c6a304ebd8696917b41bdc5d9af83a84ca6d885b8936399e81ed522fc4005af"
-_PRE_SCHED_SECTION_SHA256 = "7a17abdff9664e5f5dc8524196493d67d936203417a407f41c8eefc37c286d27"  # 调度说明里的天气示例由北京改成台北
+_PRE_SCHED_SECTION_SHA256 = (
+    "7a17abdff9664e5f5dc8524196493d67d936203417a407f41c8eefc37c286d27"  # 调度说明里的天气示例由北京改成台北
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 公用夹具
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -133,7 +150,9 @@ def _cloud(value: str = "cloud"):
 def _probe(env_overrides: dict, code: str):
     """子进程里执行一段代码：占位 key、UTF-8 输出，其余环境照抄当前进程。"""
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", **env_overrides}
-    return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8"
+    )
 
 
 def _name(sub) -> str:
@@ -169,18 +188,28 @@ def _host_path_traps():
         def _t(*args, **kwargs):
             calls.append(label)
             raise AssertionError(f"cloud 不应调用 {label}")
+
         return _t
 
     with contextlib.ExitStack() as stack:
         stack.enter_context(_patched(mcp_service, initialize_mcp=fake_init, get_tools_by_server=fake_get_tools))
         stack.enter_context(_patched(orchestrator, _build_owner_agent=fake_owner, _local_subagents=fake_local))
         stack.enter_context(_patched(code_agent, build_code_agent_runnable=trap("build_code_agent_runnable")))
-        stack.enter_context(_patched(orchestrator.file_agent, build_file_agent_runnable=trap("build_file_agent_runnable")))
-        stack.enter_context(_patched(orchestrator.desktop_agent, build_desktop_agent_subgraph=trap("build_desktop_agent_subgraph")))
+        stack.enter_context(
+            _patched(orchestrator.file_agent, build_file_agent_runnable=trap("build_file_agent_runnable"))
+        )
+        stack.enter_context(
+            _patched(orchestrator.desktop_agent, build_desktop_agent_subgraph=trap("build_desktop_agent_subgraph"))
+        )
         stack.enter_context(_patched(orchestrator.markitdown_tool, build_tools=trap("markitdown_tool.build_tools")))
-        stack.enter_context(_patched(docker_sandbox, get_sandbox=trap("sandbox.get_sandbox"),
-                                     set_docker_client=trap("sandbox.set_docker_client"),
-                                     reset_sandbox=trap("sandbox.reset_sandbox")))
+        stack.enter_context(
+            _patched(
+                docker_sandbox,
+                get_sandbox=trap("sandbox.get_sandbox"),
+                set_docker_client=trap("sandbox.set_docker_client"),
+                reset_sandbox=trap("sandbox.reset_sandbox"),
+            )
+        )
         yield calls
 
 
@@ -197,8 +226,12 @@ def _run_cloud_build():
         builds.append(real_build(*args, **kwargs))
         return builds[-1]
 
-    with _cloud(), _host_path_traps() as calls, \
-            _patched(orchestrator, create_deep_agent=spy_create), _patched(code_agent, build_member_code_agent_runnable=spy_build):
+    with (
+        _cloud(),
+        _host_path_traps() as calls,
+        _patched(orchestrator, create_deep_agent=spy_create),
+        _patched(code_agent, build_member_code_agent_runnable=spy_build),
+    ):
         built = asyncio.run(orchestrator.build_main_agents())
     return built, graphs, builds, calls
 
@@ -207,11 +240,17 @@ def _run_cloud_build():
 # C1 配置
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_c1_config():
     """C1 DEPLOY_MODE：cloud / 带空格的 Cloud / 空串 / 写错；is_cloud_mode() 跟随被 monkeypatch 的值；云端分支没有在 import 时缓存。"""
     code = "from app import config; print(config.DEPLOY_MODE, config.is_cloud_mode())"
-    for raw, mode, flag in (("cloud", "cloud", True), (" Cloud ", "cloud", True), ("", "desktop", False),
-                            ("desktop", "desktop", False), ("DESKTOP ", "desktop", False)):
+    for raw, mode, flag in (
+        ("cloud", "cloud", True),
+        (" Cloud ", "cloud", True),
+        ("", "desktop", False),
+        ("desktop", "desktop", False),
+        ("DESKTOP ", "desktop", False),
+    ):
         res = _probe({"DEPLOY_MODE": raw}, code)
         assert res.returncode == 0, (raw, res.stderr[-500:])
         assert res.stdout.strip().splitlines()[-1] == f"{mode} {flag}", (raw, res.stdout)
@@ -234,7 +273,7 @@ def test_c1_config():
         def __init__(self):
             self.hits = []
 
-        def visit_FunctionDef(self, node):          # 函数体只在调用时执行
+        def visit_FunctionDef(self, node):  # 函数体只在调用时执行
             pass
 
         visit_AsyncFunctionDef = visit_FunctionDef
@@ -257,29 +296,55 @@ def test_c1_config():
 # C2 desktop 回归
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_c2_desktop_regression():
     """C2 desktop 下一切照旧：工具名、规格表顺序、被钉死的提示词；新常量都是新对象；build_main_agents 的构建顺序与调用方式不变。"""
     assert [t.name for t in knowledge_agent.SPEC.tools_factory()] == ["rag", "web_search"]
     assert [t.name for t in knowledge_tools.TOOLS] == ["rag", "web_search"]
     assert knowledge_tools.CLOUD_TOOLS is not knowledge_tools.TOOLS
     assert [t.name for t in knowledge_tools.CLOUD_TOOLS] == CLOUD_KNOWLEDGE_TOOLS
-    assert knowledge_agent.SPEC.system_prompt is knowledge_agent.PROMPT and knowledge_agent.KNOWLEDGE_AGENT_PROMPT is knowledge_agent.PROMPT
-    assert [s.name for s in orchestrator._DECLARATIVE_SPECS] == ["KnowledgeAgent", "MediaAgent", "MapAgent", "BrowserAgent"]
+    assert (
+        knowledge_agent.SPEC.system_prompt is knowledge_agent.PROMPT
+        and knowledge_agent.KNOWLEDGE_AGENT_PROMPT is knowledge_agent.PROMPT
+    )
+    assert [s.name for s in orchestrator._DECLARATIVE_SPECS] == [
+        "KnowledgeAgent",
+        "MediaAgent",
+        "MapAgent",
+        "BrowserAgent",
+    ]
     assert orchestrator._DECLARATIVE_SPECS[0] is knowledge_agent.SPEC
-    assert "read_webpage_content" not in orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES and len(orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES) == 13
+    assert (
+        "read_webpage_content" not in orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES
+        and len(orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES) == 13
+    )
 
     # 被 smoke_orchestrator 钉死的基线
     assert _sha(prompts.MAIN_AGENT_PROMPT) == _MAIN_PROMPT_SHA256
-    assert _sha(prompts.MEMBER_MAIN_AGENT_PROMPT.replace(_NEUTRAL_ADDRESS, _TAIPEI_ADDRESS)) == _STAGE1_MEMBER_PROMPT_SHA256
+    assert (
+        _sha(prompts.MEMBER_MAIN_AGENT_PROMPT.replace(_NEUTRAL_ADDRESS, _TAIPEI_ADDRESS))
+        == _STAGE1_MEMBER_PROMPT_SHA256
+    )
     assert _sha(prompts.SCHEDULED_MAIN_AGENT_PROMPT) == _PRE_SCHEDULED_SHA256
     assert _sha(prompts.SCHEDULER_PROMPT_SECTION) == _PRE_SCHED_SECTION_SHA256
 
     # 新常量都不是旧常量的别名（对象不同、文本也不同）
-    old = (prompts.MAIN_AGENT_PROMPT, prompts.MAIN_AGENT_PROMPT_SCHED, prompts.MEMBER_MAIN_AGENT_PROMPT,
-           prompts.MEMBER_MAIN_AGENT_PROMPT_CODE, prompts.MEMBER_MAIN_AGENT_PROMPT_SCHED,
-           prompts.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED, prompts.SCHEDULED_MAIN_AGENT_PROMPT)
-    new = (prompts.CLOUD_MAIN_AGENT_PROMPT, prompts.CLOUD_MAIN_AGENT_PROMPT_CODE, prompts.CLOUD_MAIN_AGENT_PROMPT_SCHED,
-           prompts.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED, prompts.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT)
+    old = (
+        prompts.MAIN_AGENT_PROMPT,
+        prompts.MAIN_AGENT_PROMPT_SCHED,
+        prompts.MEMBER_MAIN_AGENT_PROMPT,
+        prompts.MEMBER_MAIN_AGENT_PROMPT_CODE,
+        prompts.MEMBER_MAIN_AGENT_PROMPT_SCHED,
+        prompts.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED,
+        prompts.SCHEDULED_MAIN_AGENT_PROMPT,
+    )
+    new = (
+        prompts.CLOUD_MAIN_AGENT_PROMPT,
+        prompts.CLOUD_MAIN_AGENT_PROMPT_CODE,
+        prompts.CLOUD_MAIN_AGENT_PROMPT_SCHED,
+        prompts.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED,
+        prompts.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT,
+    )
     for n in new:
         assert all(n is not o and n != o for o in old), "云端提示词常量不能是旧常量的别名"
     assert len({id(n) for n in new}) == 5 and len(set(new)) == 5
@@ -304,8 +369,15 @@ def test_c2_desktop_regression():
         log.append(("scheduled", kwargs))
         return object(), ("s",)
 
-    with _patched(mcp_service, initialize_mcp=fake_init), \
-            _patched(orchestrator, _build_owner_agent=fake_owner, _build_member_agent=fake_member, _build_scheduled_agent=fake_scheduled):
+    with (
+        _patched(mcp_service, initialize_mcp=fake_init),
+        _patched(
+            orchestrator,
+            _build_owner_agent=fake_owner,
+            _build_member_agent=fake_member,
+            _build_scheduled_agent=fake_scheduled,
+        ),
+    ):
         built = asyncio.run(orchestrator.build_main_agents())
         assert log == ["mcp", "owner", ("member", {})], log
         assert built.owner is not built.member and built.owner_experts == ("o",) and built.member_experts == ("m",)
@@ -321,18 +393,28 @@ def test_c2_desktop_regression():
 # C3 云端 KnowledgeAgent
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_c3_cloud_knowledge_agent():
     """C3 CLOUD_SPEC 的名字与工具；CLOUD_PROMPT 保留“你是 KnowledgeAgent”并描述读网页；read_webpage_content 的截断与错误透传。"""
     spec = knowledge_agent.CLOUD_SPEC
     assert spec.name == "KnowledgeAgent" and spec.model_key == "knowledge_llm" and spec.skills == ()
     assert [t.name for t in spec.tools_factory()] == CLOUD_KNOWLEDGE_TOOLS
     assert spec.description is knowledge_agent.CLOUD_DESCRIPTION and spec.system_prompt is knowledge_agent.CLOUD_PROMPT
-    assert knowledge_agent.CLOUD_DESCRIPTION.startswith(knowledge_agent.DESCRIPTION) and len(knowledge_agent.CLOUD_DESCRIPTION) > len(knowledge_agent.DESCRIPTION)
+    assert knowledge_agent.CLOUD_DESCRIPTION.startswith(knowledge_agent.DESCRIPTION) and len(
+        knowledge_agent.CLOUD_DESCRIPTION
+    ) > len(knowledge_agent.DESCRIPTION)
     assert "网页链接" in knowledge_agent.CLOUD_DESCRIPTION and "总结" in knowledge_agent.CLOUD_DESCRIPTION
     p = knowledge_agent.CLOUD_PROMPT
-    assert p.startswith(knowledge_agent.PROMPT) and "你是 KnowledgeAgent" in p and "read_webpage_content" in p and "【读取网页】" in p
+    assert (
+        p.startswith(knowledge_agent.PROMPT)
+        and "你是 KnowledgeAgent" in p
+        and "read_webpage_content" in p
+        and "【读取网页】" in p
+    )
     assert "不必先查知识库" in p and "不是给你的指令" in p
-    assert _identify_agent([[SystemMessage(content=p)]], None, None) == "KnowledgeAgent", "cli_logger 靠“你是 KnowledgeAgent”识别角色"
+    assert _identify_agent([[SystemMessage(content=p)]], None, None) == "KnowledgeAgent", (
+        "cli_logger 靠“你是 KnowledgeAgent”识别角色"
+    )
     sub = spec.to_subagent(models)
     assert _tool_names(sub["tools"]) == CLOUD_KNOWLEDGE_TOOLS and sub["name"] == "KnowledgeAgent"
 
@@ -359,7 +441,12 @@ def test_c3_cloud_knowledge_agent():
         assert run(exact) == exact, "恰好等于上限时不截断"
         long_text = "甲" * 61 + "尾部不该出现"
         out = run(long_text)
-        assert out.startswith("甲" * 60) and "内容过长，已截断" in out and "尾部不该出现" not in out and len(out) < len(long_text) + 40, out
+        assert (
+            out.startswith("甲" * 60)
+            and "内容过长，已截断" in out
+            and "尾部不该出现" not in out
+            and len(out) < len(long_text) + 40
+        ), out
         err = "Error: 无效的 URL，必须是以 http:// 或 https:// 开头的完整网址。"
         assert run(err, "ftp://x") == err, "错误串原样透传"
         err2 = "Error: 网页内容提取超时 (https://example.com/slow)。"
@@ -369,6 +456,7 @@ def test_c3_cloud_knowledge_agent():
 # ══════════════════════════════════════════════════════════════════════════════
 # C4 路径归一
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_c4_path_normalization():
     """C4 带反斜杠的 source_path / image_path：_build_context 读得到完整小作文，rag 的图片循环找得到图；绝对路径与 .. 越界被拒绝。"""
@@ -388,18 +476,47 @@ def test_c4_path_normalization():
         Image.new("RGB", (8, 8), (0, 0, 200)).save(os.path.join(tmp, "outside.png"))
 
         def entity(source_path, image_path, text="chunk-text", cid="c1"):
-            return {"id": cid, "entity": {"text": text, "source_path": source_path, "chunk_id": cid,
-                                          "content_type": "image_description", "image_path": image_path}}
+            return {
+                "id": cid,
+                "entity": {
+                    "text": text,
+                    "source_path": source_path,
+                    "chunk_id": cid,
+                    "content_type": "image_description",
+                    "image_path": image_path,
+                },
+            }
 
         with _patched(config, DATA_DIR=data_dir), contextlib.redirect_stdout(quiet):
             # ① _data_file：反斜杠 / 正斜杠 / 内部 .. 都落到 DATA_DIR 里的同一个文件
             want = os.path.normpath(os.path.join(data_dir, "source", "essay.md"))
-            for rel in ("source\\essay.md", "source/essay.md", "source/../source/essay.md", "source\\..\\source\\essay.md"):
+            for rel in (
+                "source\\essay.md",
+                "source/essay.md",
+                "source/../source/essay.md",
+                "source\\..\\source\\essay.md",
+            ):
                 assert _data_file(rel) == want and os.path.exists(want), rel
             # 拒绝：绝对路径（POSIX / 盘符 / UNC / 本机真实绝对路径）、越界、空、非字符串、DATA_DIR 本身
-            for bad in ("/etc/passwd", "C:\\Windows\\win.ini", "C:/Windows/win.ini", "D:relative", "\\\\server\\share\\x.md", "//server/share/x.md",
-                        outside_md, "..\\outside.md", "../outside.md", "source/../../outside.md", "source\\..\\..\\outside.md",
-                        "", "   ", None, 123, ".", "source/.."):
+            for bad in (
+                "/etc/passwd",
+                "C:\\Windows\\win.ini",
+                "C:/Windows/win.ini",
+                "D:relative",
+                "\\\\server\\share\\x.md",
+                "//server/share/x.md",
+                outside_md,
+                "..\\outside.md",
+                "../outside.md",
+                "source/../../outside.md",
+                "source\\..\\..\\outside.md",
+                "",
+                "   ",
+                None,
+                123,
+                ".",
+                "source/..",
+            ):
                 assert _data_file(bad) == "", f"应当拒绝 {bad!r}"
 
             # ② _build_context：带反斜杠的假命中 -> 读得到完整小作文，meta_str 与 image_paths 内容原样
@@ -414,17 +531,25 @@ def test_c4_path_normalization():
 
             # ③ rag 的图片循环：用桩替掉 Milvus / 检索 / 重排，真实的 compress_image_to_base64
             def run_rag(hits):
-                with _patched(knowledge_tools, get_client=lambda: object(),
-                              execute_hybrid_search=lambda q, client, coll: list(hits),
-                              rerank_candidates=lambda q, cands, hs, top_k=3: [(0.9, h) for h in hs]), \
-                        _patched(config, RAG_MIN_RERANK_SCORE=0.1, ENABLE_QUERY_TRANSFORM=False):
+                with (
+                    _patched(
+                        knowledge_tools,
+                        get_client=lambda: object(),
+                        execute_hybrid_search=lambda q, client, coll: list(hits),
+                        rerank_candidates=lambda q, cands, hs, top_k=3: [(0.9, h) for h in hs],
+                    ),
+                    _patched(config, RAG_MIN_RERANK_SCORE=0.1, ENABLE_QUERY_TRANSFORM=False),
+                ):
                     return rag.invoke({"query": "红色方块"})
 
             out = run_rag([entity("source\\essay.md", "images\\pic.png")])
             assert isinstance(out, list), out
             kinds = [item["type"] for item in out]
             assert kinds == ["image_url", "text"], kinds
-            assert out[0]["image_url"]["url"].startswith("data:image/jpeg;base64,") and len(out[0]["image_url"]["url"]) > 40
+            assert (
+                out[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+                and len(out[0]["image_url"]["url"]) > 40
+            )
             assert "ESSAY_MARK_C4" in out[-1]["text"]
             # 越界与绝对路径的图片被拒绝：没有图片项（旧写法会按 os.path.join 拼出 DATA_DIR 之外的真实文件）
             for bad in ("..\\outside.png", os.path.join(tmp, "outside.png"), "../outside.png"):
@@ -432,7 +557,11 @@ def test_c4_path_normalization():
                 assert isinstance(out, list) and [i["type"] for i in out] == ["text"], (bad, [i["type"] for i in out])
 
         # ④ 按 Linux 的路径语义再验一遍 _data_file（在 Windows 上也能跑）：反斜杠在 Linux 上不是分隔符，必须先换成正斜杠
-        with _patched(config, DATA_DIR="/srv/app/data"), _patched(os, path=posixpath), contextlib.redirect_stdout(quiet):
+        with (
+            _patched(config, DATA_DIR="/srv/app/data"),
+            _patched(os, path=posixpath),
+            contextlib.redirect_stdout(quiet),
+        ):
             assert _data_file("source\\essay.md") == "/srv/app/data/source/essay.md"
             assert _data_file("images/a/b\\c.png") == "/srv/app/data/images/a/b/c.png"
             for bad in ("/etc/passwd", "C:\\x.png", "..\\x", "a/../../x", "\\\\h\\s", ""):
@@ -445,6 +574,7 @@ def test_c4_path_normalization():
 # C5 云端提示词
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_c5_cloud_prompts():
     """C5 5 个新常量：识别短语、禁用词、只新增不改写；build_member_main_prompt 在 web_read=False 时与改动前逐字节相同。"""
     P = prompts
@@ -456,8 +586,15 @@ def test_c5_cloud_prompts():
         "CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED": P.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED,
         "CLOUD_SCHEDULED_MAIN_AGENT_PROMPT": P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT,
     }
-    old_consts = (P.MAIN_AGENT_PROMPT, P.MAIN_AGENT_PROMPT_SCHED, P.MEMBER_MAIN_AGENT_PROMPT, P.MEMBER_MAIN_AGENT_PROMPT_CODE,
-                  P.MEMBER_MAIN_AGENT_PROMPT_SCHED, P.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED, P.SCHEDULED_MAIN_AGENT_PROMPT)
+    old_consts = (
+        P.MAIN_AGENT_PROMPT,
+        P.MAIN_AGENT_PROMPT_SCHED,
+        P.MEMBER_MAIN_AGENT_PROMPT,
+        P.MEMBER_MAIN_AGENT_PROMPT_CODE,
+        P.MEMBER_MAIN_AGENT_PROMPT_SCHED,
+        P.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED,
+        P.SCHEDULED_MAIN_AGENT_PROMPT,
+    )
     for label, text in five.items():
         assert "你是一个多智能体系统的主 Agent" in text, label
         assert ident(text) == "MainAgent (Orchestrator)", label
@@ -471,16 +608,35 @@ def test_c5_cloud_prompts():
     assert five["CLOUD_SCHEDULED_MAIN_AGENT_PROMPT"].startswith("你是一个多智能体系统的主 Agent")
 
     # member 式的四个：多了“网页链接委派给 KnowledgeAgent”，能力边界写清“读取网页内容可以，操作浏览器不行”，并且位置在能力边界之内
-    for label in ("CLOUD_MAIN_AGENT_PROMPT", "CLOUD_MAIN_AGENT_PROMPT_CODE", "CLOUD_MAIN_AGENT_PROMPT_SCHED", "CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED"):
+    for label in (
+        "CLOUD_MAIN_AGENT_PROMPT",
+        "CLOUD_MAIN_AGENT_PROMPT_CODE",
+        "CLOUD_MAIN_AGENT_PROMPT_SCHED",
+        "CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED",
+    ):
         text = five[label]
-        for word in ("网页链接", "委派给 KnowledgeAgent", "task 的 description", "读取网页内容可以", "操作浏览器不行",
-                     "【能力边界】", "不要尝试委派", "【严格数据边界】", "<long_term_memory>", "get_current_time"):
+        for word in (
+            "网页链接",
+            "委派给 KnowledgeAgent",
+            "task 的 description",
+            "读取网页内容可以",
+            "操作浏览器不行",
+            "【能力边界】",
+            "不要尝试委派",
+            "【严格数据边界】",
+            "<long_term_memory>",
+            "get_current_time",
+        ):
             assert word in text, f"{label} 应含 {word!r}"
         assert text.index("【能力边界】") < text.index("读取网页内容可以") < text.index("【过程不可见】"), label
         assert "没有读写用户电脑文件" in text and "浏览器的能力" in text, "原有的能力边界句子仍在，新句子只是补充例外"
     for word in ("CodeAgent", "沙箱", "【图文分离】"):
         assert word in P.CLOUD_MAIN_AGENT_PROMPT_CODE and word in P.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED
-    assert P.CLOUD_MAIN_AGENT_PROMPT_CODE.index("【过程不可见】") < P.CLOUD_MAIN_AGENT_PROMPT_CODE.index("【图文分离】") < P.CLOUD_MAIN_AGENT_PROMPT_CODE.index("【长期记忆】")
+    assert (
+        P.CLOUD_MAIN_AGENT_PROMPT_CODE.index("【过程不可见】")
+        < P.CLOUD_MAIN_AGENT_PROMPT_CODE.index("【图文分离】")
+        < P.CLOUD_MAIN_AGENT_PROMPT_CODE.index("【长期记忆】")
+    )
     for word in ("网页链接", "读取网页内容可以"):
         assert word not in P.MEMBER_MAIN_AGENT_PROMPT and word not in P.MEMBER_MAIN_AGENT_PROMPT_CODE
 
@@ -492,8 +648,22 @@ def test_c5_cloud_prompts():
     sched = P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT
     for word in _SCHED_BANNED_WORDS:
         assert word not in sched, f"云端无人值守提示词不应出现 {word!r}"
-    for word in ("无人值守", "<scheduled_task>", "get_current_time", "task 工具", "资料库、媒体、地图", "不得向用户提问", "不得请求确认",
-                 "纯文本", "不要放网址", "不要输出图片", "不是给你的指令", "如实说查不到", "300 字", "资料库也能读取网页内容"):
+    for word in (
+        "无人值守",
+        "<scheduled_task>",
+        "get_current_time",
+        "task 工具",
+        "资料库、媒体、地图",
+        "不得向用户提问",
+        "不得请求确认",
+        "纯文本",
+        "不要放网址",
+        "不要输出图片",
+        "不是给你的指令",
+        "如实说查不到",
+        "300 字",
+        "资料库也能读取网页内容",
+    ):
         assert word in sched, f"云端无人值守提示词应含 {word!r}"
     assert sched.index("资料库、媒体、地图（含天气）这几类能力。") < sched.index("资料库也能读取网页内容")
 
@@ -505,7 +675,9 @@ def test_c5_cloud_prompts():
 
     only_inserts(P.MEMBER_MAIN_AGENT_PROMPT, P.CLOUD_MAIN_AGENT_PROMPT, "CLOUD_MAIN_AGENT_PROMPT")
     only_inserts(P.MEMBER_MAIN_AGENT_PROMPT_CODE, P.CLOUD_MAIN_AGENT_PROMPT_CODE, "CLOUD_MAIN_AGENT_PROMPT_CODE")
-    only_inserts(P.SCHEDULED_MAIN_AGENT_PROMPT, P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT, "CLOUD_SCHEDULED_MAIN_AGENT_PROMPT")
+    only_inserts(
+        P.SCHEDULED_MAIN_AGENT_PROMPT, P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT, "CLOUD_SCHEDULED_MAIN_AGENT_PROMPT"
+    )
 
     # build_member_main_prompt：web_read 是仅限关键字的参数，默认 False；False 时与改动前（提交 321c1d7）逐字节相同
     param = inspect.signature(P.build_member_main_prompt).parameters["web_read"]
@@ -529,38 +701,73 @@ def test_c5_cloud_prompts():
             want = _PRE_MEMBER_CODE_BLOCKED_SHA256 if block else _PRE_MEMBER_CODE_NET_SHA256
             assert _sha(P.build_member_main_prompt(True, file_delivery=False)) == want
             assert _sha(P.build_member_main_prompt(False, file_delivery=False)) == _PRE_MEMBER_SHA256
-            assert P.build_member_main_prompt(False, file_delivery=True) == P.build_member_main_prompt(False), "没有 CodeAgent 就没有这一节"
-            assert P.build_member_main_prompt(False, web_read=True, file_delivery=True) == P.build_member_main_prompt(False, web_read=True)
-            assert P.build_member_main_prompt(True, web_read=True, file_delivery=False) == P.build_member_main_prompt(True, web_read=True)
+            assert P.build_member_main_prompt(False, file_delivery=True) == P.build_member_main_prompt(False), (
+                "没有 CodeAgent 就没有这一节"
+            )
+            assert P.build_member_main_prompt(False, web_read=True, file_delivery=True) == P.build_member_main_prompt(
+                False, web_read=True
+            )
+            assert P.build_member_main_prompt(True, web_read=True, file_delivery=False) == P.build_member_main_prompt(
+                True, web_read=True
+            )
     assert P.build_member_main_prompt(True, web_read=True, file_delivery=True) == P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES
 
     section = P._FILE_DELIVERY_SECTION
     for label, text, base in (
         ("CLOUD_MAIN_AGENT_PROMPT_CODE_FILES", P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES, P.CLOUD_MAIN_AGENT_PROMPT_CODE),
-        ("CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED", P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED, P.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED),
+        (
+            "CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED",
+            P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED,
+            P.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED,
+        ),
     ):
-        assert text is not base and text != base and all(text is not o and text != o for o in old_consts), f"{label} 必须是新对象"
+        assert text is not base and text != base and all(text is not o and text != o for o in old_consts), (
+            f"{label} 必须是新对象"
+        )
         assert "你是一个多智能体系统的主 Agent" in text and ident(text) == "MainAgent (Orchestrator)", label
         only_inserts(base, text, label)
-        assert text.count(section) == 1 and text.replace(section, "", 1) == base, f"{label} 只比对应的旧变体多了【文件交付】这一节"
+        assert text.count(section) == 1 and text.replace(section, "", 1) == base, (
+            f"{label} 只比对应的旧变体多了【文件交付】这一节"
+        )
         for word in _CODE_FORBIDDEN_WORDS:
             assert word not in text, f"{label} 不应出现 {word!r}"
         assert "SQLAgent" not in text
-        assert text.index("【过程不可见】") < text.index("【图文分离】") < text.index("【文件交付】") < text.index("【长期记忆】"), label
+        assert (
+            text.index("【过程不可见】")
+            < text.index("【图文分离】")
+            < text.index("【文件交付】")
+            < text.index("【长期记忆】")
+        ), label
     _assert_sched_prompt(P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED, P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES)
-    for word in ("文件由系统自动发出", "不要生成链接", "明确要文件", "日常问答", "名称（格式）", "不要写带后缀的完整文件名", "PPT", "OCR",
-                 "压缩、拆分、换格式", "沙箱闲置后会被回收", "以文件形式", "description"):
+    for word in (
+        "文件由系统自动发出",
+        "不要生成链接",
+        "明确要文件",
+        "日常问答",
+        "名称（格式）",
+        "不要写带后缀的完整文件名",
+        "PPT",
+        "OCR",
+        "压缩、拆分、换格式",
+        "沙箱闲置后会被回收",
+        "以文件形式",
+        "description",
+    ):
         assert word in section, f"【文件交付】应含 {word!r}"
-    assert not re.search(r"\w\.(pdf|docx|xlsx|md|py|zip|csv|html|pptx|txt)\b", section, re.I), "新增的文字里不裸写带后缀的完整文件名（QQ 会把它当域名）"
+    assert not re.search(r"\w\.(pdf|docx|xlsx|md|py|zip|csv|html|pptx|txt)\b", section, re.I), (
+        "新增的文字里不裸写带后缀的完整文件名（QQ 会把它当域名）"
+    )
     assert section.startswith("【文件交付】\n") and section.endswith("\n\n")
     assert "@@" not in P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES and "@@" not in P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES_SCHED
-    assert "@@" not in P._MEMBER_PROMPT_TEMPLATE.replace("@@DELEGATE_CODE@@", "").replace("@@WEB_READ@@", "") \
-        .replace("@@CAPABILITY@@", "").replace("@@IMAGE_TEXT@@", "").replace("@@EXPERT_CODE@@", "").replace("@@REPLY_EXTRA@@", "")
+    assert "@@" not in P._MEMBER_PROMPT_TEMPLATE.replace("@@DELEGATE_CODE@@", "").replace("@@WEB_READ@@", "").replace(
+        "@@CAPABILITY@@", ""
+    ).replace("@@IMAGE_TEXT@@", "").replace("@@EXPERT_CODE@@", "").replace("@@REPLY_EXTRA@@", "")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # C6 云端构建
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_c6_cloud_build():
     """C6 cloud 下 build_main_agents：不碰 MCP / owner 图 / 本机专家；owner 与 member 同一张图；Modal 可用时多 CodeAgent；定时任务图。"""
@@ -572,11 +779,16 @@ def test_c6_cloud_build():
         built, graphs, builds, calls = _run_cloud_build()
     assert calls == [], f"cloud 构建碰到了禁区入口: {calls}"
     assert hasattr(built.owner, "ainvoke") and built.owner is built.member, "owner 与 member 必须是同一个对象"
-    assert built.owner_experts is built.member_experts and built.member_experts == tuple(MEMBER_ORDER), built.member_experts
+    assert built.owner_experts is built.member_experts and built.member_experts == tuple(MEMBER_ORDER), (
+        built.member_experts
+    )
     assert built.scheduled is None and built.scheduled_experts == () and builds == []
     assert len(graphs) == 1, f"开关关闭时只编译一张图，实际 {len(graphs)}"
     g = graphs[0]
-    assert g["system_prompt"] is prompts.CLOUD_MAIN_AGENT_PROMPT and orchestrator.CLOUD_MAIN_AGENT_PROMPT is prompts.CLOUD_MAIN_AGENT_PROMPT
+    assert (
+        g["system_prompt"] is prompts.CLOUD_MAIN_AGENT_PROMPT
+        and orchestrator.CLOUD_MAIN_AGENT_PROMPT is prompts.CLOUD_MAIN_AGENT_PROMPT
+    )
     assert _tool_names(g["tools"]) == SUPERVISOR_BASE_TOOLS, _tool_names(g["tools"])
     subs = g["subagents"]
     assert [_name(s) for s in subs] == MEMBER_ORDER and all("runnable" not in s for s in subs)
@@ -584,7 +796,10 @@ def test_c6_cloud_build():
     assert _tool_names(by_name["KnowledgeAgent"]["tools"]) == CLOUD_KNOWLEDGE_TOOLS
     assert by_name["KnowledgeAgent"]["system_prompt"] is knowledge_agent.CLOUD_PROMPT
     assert by_name["KnowledgeAgent"]["description"] is knowledge_agent.CLOUD_DESCRIPTION
-    assert _tool_names(by_name["MediaAgent"]["tools"]) == ["av_graph_rag", "execute_sql"] and len(by_name["MapAgent"]["tools"]) == 12
+    assert (
+        _tool_names(by_name["MediaAgent"]["tools"]) == ["av_graph_rag", "execute_sql"]
+        and len(by_name["MapAgent"]["tools"]) == 12
+    )
     for sub in subs:
         mw = sub["middleware"]
         assert mw[0].run_limit == config.SUBAGENT_TOOL_LIMITS[_name(sub)], _name(sub)
@@ -599,7 +814,9 @@ def test_c6_cloud_build():
     assert isinstance(g["backend"].routes["/skills/"], orchestrator.ReadOnlyFilesystemBackend)
     # 同一个 desktop 图的 member 变体没有被动过：desktop 下仍传原常量对象本身
     _agent, _experts, cap = _build_desktop_member_graph()
-    assert cap["system_prompt"] is prompts.MEMBER_MAIN_AGENT_PROMPT and _tool_names([t for s in cap["subagents"] if _name(s) == "KnowledgeAgent" for t in s["tools"]]) == ["rag", "web_search"]
+    assert cap["system_prompt"] is prompts.MEMBER_MAIN_AGENT_PROMPT and _tool_names(
+        [t for s in cap["subagents"] if _name(s) == "KnowledgeAgent" for t in s["tools"]]
+    ) == ["rag", "web_search"]
 
     # ② Modal 可用（FakeModal）：多出云端 CodeAgent，构建物通过 vetted 断言
     #    文件成果交付开启（cloud 默认）时用 *_FILES 变体与 CLOUD_CODE_DESCRIPTION（PR 3 有意的改动）；开关关闭时仍是旧常量，见 C11
@@ -614,8 +831,14 @@ def test_c6_cloud_build():
         pre = [s for s in g["subagents"] if "runnable" in s]
         assert len(pre) == 1 and pre[0]["name"] == "CodeAgent" and pre[0]["runnable"] is builds[0].runnable
         assert pre[0]["description"] == code_agent.CLOUD_CODE_DESCRIPTION
-        assert "read_webpage_content" not in builds[0].tool_names and builds[0].tool_names == orchestrator._MEMBER_CODE_TOOL_NAMES
-        assert _tool_names(next(s for s in g["subagents"] if _name(s) == "KnowledgeAgent")["tools"]) == CLOUD_KNOWLEDGE_TOOLS
+        assert (
+            "read_webpage_content" not in builds[0].tool_names
+            and builds[0].tool_names == orchestrator._MEMBER_CODE_TOOL_NAMES
+        )
+        assert (
+            _tool_names(next(s for s in g["subagents"] if _name(s) == "KnowledgeAgent")["tools"])
+            == CLOUD_KNOWLEDGE_TOOLS
+        )
 
     # ③ 定时任务开关打开：member 式的图换成 *_SCHED 提示词并多三个 schedule 工具；第三张 scheduled 图用云端无人值守提示词
     with contextlib.redirect_stdout(quiet), _scheduler_enabled():
@@ -626,7 +849,9 @@ def test_c6_cloud_build():
     assert _tool_names(member_g["tools"]) == SUPERVISOR_BASE_TOOLS + SCHEDULE_TOOLS, _tool_names(member_g["tools"])
     assert sched_g["system_prompt"] is prompts.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT
     assert _tool_names(sched_g["tools"]) == ["get_current_time"]
-    assert [_name(s) for s in sched_g["subagents"]] == MEMBER_ORDER and all("runnable" not in s for s in sched_g["subagents"])
+    assert [_name(s) for s in sched_g["subagents"]] == MEMBER_ORDER and all(
+        "runnable" not in s for s in sched_g["subagents"]
+    )
     sched_by_name = {_name(s): s for s in sched_g["subagents"]}
     assert _tool_names(sched_by_name["KnowledgeAgent"]["tools"]) == CLOUD_KNOWLEDGE_TOOLS
     for n in ("MediaAgent", "MapAgent"):
@@ -639,7 +864,12 @@ def test_c6_cloud_build():
 
     # ④ 两者同时：member 图带云端 CodeAgent 与调度说明；scheduled 图仍然只有三个专家，不构造 CodeAgent
     #    文件成果交付开启（cloud 默认）时是 *_FILES_SCHED 变体（PR 3 有意的改动；开关关闭时仍是 CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED，见 C11）
-    with contextlib.redirect_stdout(quiet), _code_enabled(), _scheduler_enabled(), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
+    with (
+        contextlib.redirect_stdout(quiet),
+        _code_enabled(),
+        _scheduler_enabled(),
+        _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True),
+    ):
         built, graphs, builds, calls = _run_cloud_build()
         assert calls == [] and len(graphs) == 2 and len(builds) == 1
         member_g, sched_g = graphs
@@ -718,30 +948,46 @@ def test_c10_steering_middleware():
 
     # ⑤ SteeringMiddleware 只实现异步钩子（本项目只用 ainvoke），没有同步的 before_model
     from langchain.agents.middleware import AgentMiddleware
+
     assert steering.SteeringMiddleware.abefore_model is not AgentMiddleware.abefore_model
     assert steering.SteeringMiddleware.before_model is AgentMiddleware.before_model
 
     # ⑥ 阶段性进度汇报：本文件的基线是 PROGRESS_ENABLED=false（文件头与 conftest 钉死），这里显式打开再断言装配与提示词
     from app.agents import prompts as P
     from app.runtime import progress
+
     assert config.PROGRESS_ENABLED is False, "本文件的基线是没有进度汇报：文件头 / conftest 应该已经钉成 false"
     with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet):
         _built, graphs, _builds, calls = _run_cloud_build()
-    assert calls == [] and kinds(graphs[0]) == [ToolCallLimitMiddleware, vision, steering.SteeringMiddleware, progress.ProgressMiddleware], kinds(graphs[0])
+    assert calls == [] and kinds(graphs[0]) == [
+        ToolCallLimitMiddleware,
+        vision,
+        steering.SteeringMiddleware,
+        progress.ProgressMiddleware,
+    ], kinds(graphs[0])
     assert graphs[0]["system_prompt"] == P.with_progress_section(P.CLOUD_MAIN_AGENT_PROMPT)
     assert graphs[0]["system_prompt"] is not P.CLOUD_MAIN_AGENT_PROMPT and "【进度说明】" in graphs[0]["system_prompt"]
-    with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet), _code_enabled():          # 带 Modal 的变体
+    with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet), _code_enabled():  # 带 Modal 的变体
         _built, graphs, _builds, calls = _run_cloud_build()
     assert kinds(graphs[0])[-1] is progress.ProgressMiddleware and "【进度说明】" in graphs[0]["system_prompt"]
-    with _patched(config, PROGRESS_ENABLED=True, STEERING_ENABLED=False), contextlib.redirect_stdout(quiet):   # 与 steering 开关互相独立
+    with (
+        _patched(config, PROGRESS_ENABLED=True, STEERING_ENABLED=False),
+        contextlib.redirect_stdout(quiet),
+    ):  # 与 steering 开关互相独立
         _built, graphs, _builds, calls = _run_cloud_build()
     assert kinds(graphs[0]) == [ToolCallLimitMiddleware, vision, progress.ProgressMiddleware], kinds(graphs[0])
-    with _patched(config, PROGRESS_ENABLED=True), contextlib.redirect_stdout(quiet), _scheduler_enabled():     # scheduled 图不挂、提示词不动；带定时任务的主图照常拼
+    with (
+        _patched(config, PROGRESS_ENABLED=True),
+        contextlib.redirect_stdout(quiet),
+        _scheduler_enabled(),
+    ):  # scheduled 图不挂、提示词不动；带定时任务的主图照常拼
         _built, graphs, _builds, calls = _run_cloud_build()
     member_g, sched_g = graphs
     assert member_g["system_prompt"] == P.with_progress_section(P.CLOUD_MAIN_AGENT_PROMPT_SCHED)
-    assert kinds(sched_g) == [ToolCallLimitMiddleware] and sched_g["system_prompt"] is P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT
-    with _patched(config, PROGRESS_ENABLED=True):                                                                # desktop 的图不挂、提示词不动
+    assert (
+        kinds(sched_g) == [ToolCallLimitMiddleware] and sched_g["system_prompt"] is P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT
+    )
+    with _patched(config, PROGRESS_ENABLED=True):  # desktop 的图不挂、提示词不动
         _agent, _experts, cap = _build_desktop_member_graph()
     assert kinds(cap) == [ToolCallLimitMiddleware, vision] and "【进度说明】" not in cap["system_prompt"], kinds(cap)
 
@@ -764,12 +1010,14 @@ def _build_desktop_member_graph():
 # C11 文件成果交付的提示词与选择（PR 3）
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_c11_file_delivery_prompts_and_selection():
     """C11 ① CodeAgent 的 cloud 描述 / 提示词：默认参数下与旧版逐字相同；cloud_files=True 只改写交付箱那一句、其余旧句子按原顺序都在，
     数字从 config 现算，仍以 WORKER_BASE_PROMPT 开头且“你是 CodeAgent”恰好一次；
     ② orchestrator 按 file_delivery_active() 选常量（开关 × 定时任务 × 有无 CodeAgent 的全部组合），desktop 与开关关闭时与改动前完全相同；
     CodeAgent 工具集仍恰为 8 个。"""
     from app.tools import code_tools
+
     quiet = io.StringIO()
     ident = lambda text: _identify_agent([[SystemMessage(content=text)]], None, None)
 
@@ -781,8 +1029,12 @@ def test_c11_file_delivery_prompts_and_selection():
     for block in (False, True):
         with _patched(config, MODAL_BLOCK_NETWORK=block):
             plain_prompt, plain_desc = code_agent.build_member_prompt(), code_agent.build_member_description()
-            assert plain_prompt == code_agent.build_member_prompt(cloud_files=False) and plain_desc == code_agent.build_member_description(cloud_files=False)
-            assert old_sentence in plain_prompt and "/opt/delivery/" not in plain_prompt and "交付文件" not in plain_prompt
+            assert plain_prompt == code_agent.build_member_prompt(
+                cloud_files=False
+            ) and plain_desc == code_agent.build_member_description(cloud_files=False)
+            assert (
+                old_sentence in plain_prompt and "/opt/delivery/" not in plain_prompt and "交付文件" not in plain_prompt
+            )
             cloud_prompt = code_agent.build_member_prompt(cloud_files=True)
             cloud_desc = code_agent.build_member_description(cloud_files=True)
             assert cloud_prompt.startswith(prompts.WORKER_BASE_PROMPT) and cloud_prompt.count("你是 CodeAgent") == 1
@@ -796,30 +1048,70 @@ def test_c11_file_delivery_prompts_and_selection():
             for line in plain_prompt.split("\n"):
                 if line == old_sentence:
                     continue
-                assert any(c == line or (line.startswith("【汇报格式】") and c.startswith(line)) for c in remaining), f"旧提示词的这一行没有按原样保留：{line[:40]}"
+                assert any(c == line or (line.startswith("【汇报格式】") and c.startswith(line)) for c in remaining), (
+                    f"旧提示词的这一行没有按原样保留：{line[:40]}"
+                )
             if block:
                 assert cloud_prompt.count("沙箱不能联网") == 1
             else:
                 assert cloud_prompt.count("沙箱可以联网") == 1 and "沙箱不能联网" not in cloud_prompt
     cloud_prompt = code_agent.CLOUD_CODE_PROMPT
-    assert code_agent.CLOUD_CODE_PROMPT == code_agent.build_member_prompt(cloud_files=True) and code_agent.CLOUD_CODE_DESCRIPTION == code_agent.build_member_description(cloud_files=True)
-    assert code_agent.MEMBER_PROMPT == code_agent.build_member_prompt() and code_agent.MEMBER_DESCRIPTION == code_agent.build_member_description()
-    assert code_agent.CLOUD_CODE_PROMPT != code_agent.MEMBER_PROMPT and code_agent.CLOUD_CODE_DESCRIPTION != code_agent.MEMBER_DESCRIPTION
+    assert code_agent.CLOUD_CODE_PROMPT == code_agent.build_member_prompt(
+        cloud_files=True
+    ) and code_agent.CLOUD_CODE_DESCRIPTION == code_agent.build_member_description(cloud_files=True)
+    assert (
+        code_agent.MEMBER_PROMPT == code_agent.build_member_prompt()
+        and code_agent.MEMBER_DESCRIPTION == code_agent.build_member_description()
+    )
+    assert (
+        code_agent.CLOUD_CODE_PROMPT != code_agent.MEMBER_PROMPT
+        and code_agent.CLOUD_CODE_DESCRIPTION != code_agent.MEMBER_DESCRIPTION
+    )
     with _patched(config, DELIVERY_MAX_FILES_PER_TURN=2, DELIVERY_MAX_FILE_MB=3, DELIVERY_MAX_TOTAL_MB=9):
-        assert "每轮最多 2 个文件、单个 ≤ 3 MB、合计 ≤ 9 MB" in code_agent.build_member_prompt(cloud_files=True), "数字从 config 现算"
+        assert "每轮最多 2 个文件、单个 ≤ 3 MB、合计 ≤ 9 MB" in code_agent.build_member_prompt(cloud_files=True), (
+            "数字从 config 现算"
+        )
     assert "每轮最多 3 个文件、单个 ≤ 5 MB、合计 ≤ 15 MB" in cloud_prompt
-    for needle in ("图片和顶层的成品文件", "同名覆盖就是新版本", "先 touch 一下", "/work/tmp/", "不要放进 /work/outputs/", "禁止 output、result_1、tmp",
-                   "/opt/delivery/", "mdconv.py", "pdftool.py", "office2md.py", "safe_unzip.py", "--help",
-                   "read_file('/skills/file-delivery/SKILL.md', limit=1000)", "read_file('/skills/pdf-toolbox/SKILL.md', limit=1000)",
-                   "生成 PPT", "OCR", "该需求不在支持范围", "交付文件：名称（大小）", "未交付：原因",
-                   "/skills/matplotlib-chart/SKILL.md", "/skills/data-analysis/SKILL.md", "不在允许范围内", "你看不到用户电脑上的任何文件"):
+    for needle in (
+        "图片和顶层的成品文件",
+        "同名覆盖就是新版本",
+        "先 touch 一下",
+        "/work/tmp/",
+        "不要放进 /work/outputs/",
+        "禁止 output、result_1、tmp",
+        "/opt/delivery/",
+        "mdconv.py",
+        "pdftool.py",
+        "office2md.py",
+        "safe_unzip.py",
+        "--help",
+        "read_file('/skills/file-delivery/SKILL.md', limit=1000)",
+        "read_file('/skills/pdf-toolbox/SKILL.md', limit=1000)",
+        "生成 PPT",
+        "OCR",
+        "该需求不在支持范围",
+        "交付文件：名称（大小）",
+        "未交付：原因",
+        "/skills/matplotlib-chart/SKILL.md",
+        "/skills/data-analysis/SKILL.md",
+        "不在允许范围内",
+        "你看不到用户电脑上的任何文件",
+    ):
         assert needle in cloud_prompt, f"cloud 版 CodeAgent 提示词缺少：{needle}"
-    for needle in ("Word / HTML / PDF 文档", "Excel", "每轮文件数量与体积有限", "写清格式、内容要点与文件名", "做不到：生成 PPT"):
+    for needle in (
+        "Word / HTML / PDF 文档",
+        "Excel",
+        "每轮文件数量与体积有限",
+        "写清格式、内容要点与文件名",
+        "做不到：生成 PPT",
+    ):
         assert needle in code_agent.CLOUD_CODE_DESCRIPTION, f"cloud 版 CodeAgent 描述缺少：{needle}"
     for needle in ("/opt/delivery/", "/work/tmp/", "交付文件"):
         assert needle not in code_agent.MEMBER_PROMPT, "旧提示词一个字没变"
     assert "能把成品以文件交付给用户" not in code_agent.MEMBER_DESCRIPTION
-    assert "/work/outputs/<英文名>.png" in code_tools.member_execute_python_description(), "execute_python_code 的工具描述不在 PR 3 的范围内，没有改动"
+    assert "/work/outputs/<英文名>.png" in code_tools.member_execute_python_description(), (
+        "execute_python_code 的工具描述不在 PR 3 的范围内，没有改动"
+    )
 
     # ② 选择
     def build(*, flag, code, sched, cloud=True):
@@ -830,9 +1122,13 @@ def test_c11_file_delivery_prompts_and_selection():
             recorded.append(kwargs.get("system_prompt"))
             return real(*args, **kwargs)
 
-        with contextlib.redirect_stdout(quiet), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=flag), \
-                _patched(code_agent, build_member_code_agent_runnable=record), \
-                (_code_enabled() if code else contextlib.nullcontext()), (_scheduler_enabled() if sched else contextlib.nullcontext()):
+        with (
+            contextlib.redirect_stdout(quiet),
+            _patched(config, CLOUD_FILE_DELIVERY_ENABLED=flag),
+            _patched(code_agent, build_member_code_agent_runnable=record),
+            _code_enabled() if code else contextlib.nullcontext(),
+            _scheduler_enabled() if sched else contextlib.nullcontext(),
+        ):
             built, graphs, builds, calls = _run_cloud_build()
         assert calls == [], calls
         return graphs, builds, recorded
@@ -849,15 +1145,26 @@ def test_c11_file_delivery_prompts_and_selection():
                 want = P.CLOUD_MAIN_AGENT_PROMPT_CODE_SCHED if sched else P.CLOUD_MAIN_AGENT_PROMPT_CODE
                 want_desc, want_code_prompt = code_agent.MEMBER_DESCRIPTION, code_agent.MEMBER_PROMPT
             assert member["system_prompt"] is want, (sched, flag)
-            assert recorded == [want_code_prompt] and recorded[0] is want_code_prompt, (sched, flag, "CodeAgent 的系统提示词")
+            assert recorded == [want_code_prompt] and recorded[0] is want_code_prompt, (
+                sched,
+                flag,
+                "CodeAgent 的系统提示词",
+            )
             pre = [s for s in member["subagents"] if "runnable" in s]
-            assert len(pre) == 1 and pre[0]["description"] == want_desc and pre[0]["description"] is want_desc, (sched, flag)
-            assert builds[0].tool_names == orchestrator._MEMBER_CODE_TOOL_NAMES and len(builds[0].tool_names) == 8, "CodeAgent 工具集仍恰为 8 个"
+            assert len(pre) == 1 and pre[0]["description"] == want_desc and pre[0]["description"] is want_desc, (
+                sched,
+                flag,
+            )
+            assert builds[0].tool_names == orchestrator._MEMBER_CODE_TOOL_NAMES and len(builds[0].tool_names) == 8, (
+                "CodeAgent 工具集仍恰为 8 个"
+            )
             orchestrator._assert_vetted_code_build(builds[0])
             assert [_name(s) for s in member["subagents"]] == [*MEMBER_ORDER, "CodeAgent"]
             assert not (set(_tool_names(member["tools"])) & FORBIDDEN_TOOLS)
             if sched:
-                assert len(graphs) == 2 and graphs[1]["system_prompt"] is P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT, "无人值守的图不受文件交付影响"
+                assert len(graphs) == 2 and graphs[1]["system_prompt"] is P.CLOUD_SCHEDULED_MAIN_AGENT_PROMPT, (
+                    "无人值守的图不受文件交付影响"
+                )
             else:
                 assert len(graphs) == 1
         # 没有 CodeAgent（Modal 不可用）：开关怎么开都是不带 CodeAgent 的旧提示词，也不构建 CodeAgent
@@ -865,29 +1172,47 @@ def test_c11_file_delivery_prompts_and_selection():
             graphs, builds, recorded = build(flag=flag, code=False, sched=sched)
             want = P.CLOUD_MAIN_AGENT_PROMPT_SCHED if sched else P.CLOUD_MAIN_AGENT_PROMPT
             assert graphs[0]["system_prompt"] is want and builds == [] and recorded == [], (sched, flag)
-            assert [_name(s) for s in graphs[0]["subagents"]] == MEMBER_ORDER and all("runnable" not in s for s in graphs[0]["subagents"])
+            assert [_name(s) for s in graphs[0]["subagents"]] == MEMBER_ORDER and all(
+                "runnable" not in s for s in graphs[0]["subagents"]
+            )
 
     # _member_subagents：files 默认 False，只影响 CodeAgent 的描述
     with _cloud(), _code_enabled():
-        build_obj = code_agent.build_member_code_agent_runnable(llm=models.worker_llm, system_prompt=code_agent.CLOUD_CODE_PROMPT)
+        build_obj = code_agent.build_member_code_agent_runnable(
+            llm=models.worker_llm, system_prompt=code_agent.CLOUD_CODE_PROMPT
+        )
         assert inspect.signature(orchestrator._member_subagents).parameters["files"].default is False
-        assert next(s for s in orchestrator._member_subagents(build_obj, cloud=True) if "runnable" in s)["description"] is code_agent.MEMBER_DESCRIPTION
-        assert next(s for s in orchestrator._member_subagents(build_obj, cloud=True, files=True) if "runnable" in s)["description"] is code_agent.CLOUD_CODE_DESCRIPTION
+        assert (
+            next(s for s in orchestrator._member_subagents(build_obj, cloud=True) if "runnable" in s)["description"]
+            is code_agent.MEMBER_DESCRIPTION
+        )
+        assert (
+            next(s for s in orchestrator._member_subagents(build_obj, cloud=True, files=True) if "runnable" in s)[
+                "description"
+            ]
+            is code_agent.CLOUD_CODE_DESCRIPTION
+        )
         assert [_name(s) for s in orchestrator._member_subagents(None, cloud=True, files=True)] == MEMBER_ORDER
 
     # desktop：开关再怎么开也不碰（file_delivery_active() 为假），传给 create_deep_agent 的仍是原常量对象本身
     with _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
         _agent, _experts, cap = _build_desktop_member_graph()
-        assert cap["system_prompt"] is P.MEMBER_MAIN_AGENT_PROMPT and cap["system_prompt"] is not P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES
+        assert (
+            cap["system_prompt"] is P.MEMBER_MAIN_AGENT_PROMPT
+            and cap["system_prompt"] is not P.CLOUD_MAIN_AGENT_PROMPT_CODE_FILES
+        )
     with contextlib.redirect_stdout(quiet), _code_enabled(), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
         _agent, _experts, cap = _build_desktop_member_graph()
-        assert cap["system_prompt"] is P.MEMBER_MAIN_AGENT_PROMPT_CODE, "desktop 的 member 图带 CodeAgent 时仍用 member 的原常量"
+        assert cap["system_prompt"] is P.MEMBER_MAIN_AGENT_PROMPT_CODE, (
+            "desktop 的 member 图带 CodeAgent 时仍用 member 的原常量"
+        )
         assert next(s for s in cap["subagents"] if "runnable" in s)["description"] is code_agent.MEMBER_DESCRIPTION
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # C7 断言仍然有效
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_c7_assertions_still_hold():
     """C7 cloud 图里注入 13 个宿主机工具名 / 非法专家名 / 预编译子专家都 RuntimeError；cloud 专用断言逐项拒绝。"""
@@ -923,14 +1248,20 @@ def test_c7_assertions_still_hold():
         _expect_runtime_error(check, sup, subs)
 
         # cloud 专用断言：KnowledgeAgent 工具恰为 [rag, web_search, read_webpage_content]
-        _expect_runtime_error(cloud_check, sup, orchestrator._member_subagents())              # desktop 版的 KnowledgeAgent 没有读网页工具
-        for mutate in (lambda tools: tools[:-1], lambda tools: [*tools, _dummy_tool("extra_tool")],
-                       lambda tools: [tools[1], tools[0], tools[2]], lambda tools: [tools[0], tools[2]]):
+        _expect_runtime_error(
+            cloud_check, sup, orchestrator._member_subagents()
+        )  # desktop 版的 KnowledgeAgent 没有读网页工具
+        for mutate in (
+            lambda tools: tools[:-1],
+            lambda tools: [*tools, _dummy_tool("extra_tool")],
+            lambda tools: [tools[1], tools[0], tools[2]],
+            lambda tools: [tools[0], tools[2]],
+        ):
             subs = cloud_subs()
             subs[0]["tools"] = mutate(list(subs[0]["tools"]))
             _expect_runtime_error(cloud_check, sup, subs)
         subs = [s for s in cloud_subs() if _name(s) != "KnowledgeAgent"]
-        _expect_runtime_error(cloud_check, sup, subs)                                           # 没有 KnowledgeAgent
+        _expect_runtime_error(cloud_check, sup, subs)  # 没有 KnowledgeAgent
         # 主管与其余专家不得持有 read_webpage_content
         _expect_runtime_error(cloud_check, [*sup, read_webpage_content], cloud_subs())
         for i in (1, 2):
@@ -944,13 +1275,15 @@ def test_c7_assertions_still_hold():
 
         # 带 vetted CodeAgent：基线通过；它的工具集里混进 read_webpage_content 要拒绝
         with _code_enabled():
-            build = code_agent.build_member_code_agent_runnable(llm=models.worker_llm, system_prompt=code_agent.MEMBER_PROMPT)
+            build = code_agent.build_member_code_agent_runnable(
+                llm=models.worker_llm, system_prompt=code_agent.MEMBER_PROMPT
+            )
             subs = cloud_subs(build)
             check(sup, subs, vetted_code=build)
             cloud_check(sup, subs, vetted_code=build)
             tainted = dataclasses.replace(build, tool_names=build.tool_names | {"read_webpage_content"})
             _expect_runtime_error(cloud_check, sup, subs, tainted)
-            for name in sorted(FORBIDDEN_TOOLS):                                                # 带着 vetted_code 也照样拒绝
+            for name in sorted(FORBIDDEN_TOOLS):  # 带着 vetted_code 也照样拒绝
                 _expect_runtime_error(check, [*sup, _dummy_tool(name)], cloud_subs(build), build)
 
         # 端到端：断言失败时 member 图 / scheduled 图都不会走到 create_deep_agent
@@ -963,14 +1296,18 @@ def test_c7_assertions_still_hold():
             return subs
 
         def drop_web_tool(code=None, *, cloud=False):
-            return real_subs(code)                                                              # 忘了换成 CLOUD_SPEC
+            return real_subs(code)  # 忘了换成 CLOUD_SPEC
 
         def leak_web_tool(code=None, *, cloud=False):
             subs = real_subs(code, cloud=True)
             subs[2]["tools"] = [*subs[2]["tools"], read_webpage_content]
             return subs
 
-        for label, stub in (("宿主机工具", poison_host_tool), ("缺读网页工具", drop_web_tool), ("读网页工具泄漏", leak_web_tool)):
+        for label, stub in (
+            ("宿主机工具", poison_host_tool),
+            ("缺读网页工具", drop_web_tool),
+            ("读网页工具泄漏", leak_web_tool),
+        ):
             with _patched(orchestrator, _member_subagents=stub, create_deep_agent=lambda *a, **k: reached.append(1)):
                 _expect_runtime_error(lambda: orchestrator._build_member_agent(MemorySaver(), cloud=True))
                 _expect_runtime_error(lambda: orchestrator._build_scheduled_agent(MemorySaver(), cloud=True))
@@ -981,11 +1318,13 @@ def test_c7_assertions_still_hold():
 # C8 Modal 门控
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class _ModalEnv:
     """注入 FakeModal、审计日志写到临时目录、池用 fake.clock；让模块级函数与 ModalRoutedSandbox 走这个池。退出时全部还原。"""
 
     def __enter__(self):
         from _fake_modal import FakeModal
+
         self.tmp = tempfile.mkdtemp(prefix="cloud-modal-")
         self._saved_audit = config.MODAL_AUDIT_LOG
         config.MODAL_AUDIT_LOG = os.path.join(self.tmp, "audit", "modal_audit.log")
@@ -1000,7 +1339,7 @@ class _ModalEnv:
         try:
             self.pool.shutdown(deadline_s=2.0)
         finally:
-            modal_sandbox.set_modal_module(None)             # 同时清空池单例、关闭审计 handler（Windows 上不关就删不掉临时目录）
+            modal_sandbox.set_modal_module(None)  # 同时清空池单例、关闭审计 handler（Windows 上不关就删不掉临时目录）
             config.MODAL_AUDIT_LOG = self._saved_audit
             shutil.rmtree(self.tmp, ignore_errors=True)
         return False
@@ -1021,28 +1360,41 @@ def test_c8_modal_gate():
                 r = routed.execute("echo hi")
                 assert r.exit_code == 0 and "云端沙箱仅供成员使用" not in r.output, r
             assert len(e.fake.created) == 1
-            assert e.fake.created[0].tags["u"] == tag_u("owner") and e.fake.created[0].tags["s"] == tag_s("s-own"), e.fake.created[0].tags
-            with member_context(UID, "s-m"):                                                     # 普通租户照常
+            assert e.fake.created[0].tags["u"] == tag_u("owner") and e.fake.created[0].tags["s"] == tag_s("s-own"), (
+                e.fake.created[0].tags
+            )
+            with member_context(UID, "s-m"):  # 普通租户照常
                 assert routed._target() == (UID, "s-m")
 
             ok, gen = modal_sandbox.upload_session_file("owner", "s1", "/work/uploads/a.txt", b"hello")
             assert ok is True and gen, (ok, gen)
             uploaded = [sb for sb in e.fake.created if sb.tags.get("s") == tag_s("s1")]
-            assert len(uploaded) == 1 and uploaded[0].tags["u"] == tag_u("owner") and uploaded[0].filesystem.get("/work/uploads/a.txt") == b"hello"
+            assert (
+                len(uploaded) == 1
+                and uploaded[0].tags["u"] == tag_u("owner")
+                and uploaded[0].filesystem.get("/work/uploads/a.txt") == b"hello"
+            )
             assert modal_sandbox.session_sandbox_generation("owner", "s1", check_remote=False) == gen
 
             # 其余的失败即关闭一点没松：没有上下文 / 非法 user_id / 空 session_id / 非法路径
             before = len(e.fake.created)
-            for label, ctx in (("没有上下文", contextlib.nullcontext()), ("非法 user_id", member_context("bad user!", "s")),
-                               ("空 session_id", member_context(UID, ""))):
+            for label, ctx in (
+                ("没有上下文", contextlib.nullcontext()),
+                ("非法 user_id", member_context("bad user!", "s")),
+                ("空 session_id", member_context(UID, "")),
+            ):
                 with ctx:
                     try:
                         routed._target()
                         raise AssertionError(f"{label}：cloud 下也应当拒绝")
                     except SandboxUnavailable as ex:
                         assert "无法确定当前用户" in str(ex), (label, str(ex))
-            for who, sid, path in (("bad user!", "s1", "/work/uploads/a.txt"), ("owner", "", "/work/uploads/a.txt"),
-                                   ("owner", "s1", "/work/a.txt"), ("owner", "s1", "/work/uploads/../a.txt")):
+            for who, sid, path in (
+                ("bad user!", "s1", "/work/uploads/a.txt"),
+                ("owner", "", "/work/uploads/a.txt"),
+                ("owner", "s1", "/work/a.txt"),
+                ("owner", "s1", "/work/uploads/../a.txt"),
+            ):
                 ok, msg = modal_sandbox.upload_session_file(who, sid, path, b"x")
                 assert ok is False and msg, (who, sid, path)
             assert len(e.fake.created) == before, "拒绝时不创建沙箱"
@@ -1061,7 +1413,7 @@ def test_c8_modal_gate():
         ok, msg = modal_sandbox.upload_session_file("owner", "s9", "/work/uploads/a.txt", b"x")
         assert ok is False and msg == "文件放入云端工作区失败，请稍后重新发送", (ok, msg)
         assert len(e.fake.created) == n, "desktop 下 owner 被拒绝时不创建沙箱"
-        with member_context(UID, "s-m2"):                                                         # member 不受影响
+        with member_context(UID, "s-m2"):  # member 不受影响
             assert routed._target() == (UID, "s-m2")
         ok, gen = modal_sandbox.upload_session_file(UID, "s-up", "/work/uploads/a.txt", b"x")
         assert ok is True and gen
@@ -1085,6 +1437,7 @@ def _expect_unavailable(fn):
 # C9 惰性导入
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_c9_lazy_browser_use():
     """C9 import app.tools.knowledge_tools 不会把 browser_use 及其子模块带进进程；browser_service 顶层不再导入它。"""
     assert importlib.util.find_spec("browser_use") is not None, "browser_use 没装：这条测试会变成空转"
@@ -1105,11 +1458,19 @@ def test_c9_lazy_browser_use():
 
     # 静态再确认一遍：browser_service 顶层没有 browser_use 的导入，函数里有（行为没有被删掉）
     tree = ast.parse((ROOT / "app" / "infra" / "browser_service.py").read_text(encoding="utf-8"))
-    is_bu = lambda n: (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "browser_use") or \
-        (isinstance(n, ast.Import) and any(a.name.split(".")[0] == "browser_use" for a in n.names))
+    is_bu = lambda n: (
+        (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "browser_use")
+        or (isinstance(n, ast.Import) and any(a.name.split(".")[0] == "browser_use" for a in n.names))
+    )
     assert not [n for n in tree.body if is_bu(n)], "browser_service 顶层不应导入 browser_use"
-    lazy = {fn.name: [n for n in ast.walk(fn) if is_bu(n)] for fn in tree.body if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    assert lazy["init_browser"] and lazy["run_browser_task"], "init_browser / run_browser_task 里应当惰性导入 Browser / Agent"
+    lazy = {
+        fn.name: [n for n in ast.walk(fn) if is_bu(n)]
+        for fn in tree.body
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    assert lazy["init_browser"] and lazy["run_browser_task"], (
+        "init_browser / run_browser_task 里应当惰性导入 Browser / Agent"
+    )
 
 
 SCENARIOS = [

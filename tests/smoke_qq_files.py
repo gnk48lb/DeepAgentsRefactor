@@ -9,6 +9,7 @@ QQ 文件接收（owner + member）离线冒烟测试：不需要 API Key / Dock
   12~13 chat_service 集成、QQ 插件
   14~17 session_tools、清理、提示词与技能、架构
 """
+
 import asyncio
 import contextlib
 import hashlib
@@ -49,7 +50,7 @@ from app.utils.identity import Identity, owner_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 MB = 1024 * 1024
-UID = "member001"                      # 合法的 openid 形状
+UID = "member001"  # 合法的 openid 形状
 UID2 = "member002"
 
 
@@ -67,9 +68,17 @@ def _raises(exc, fn, *args, **kwargs):
 # 1 配置默认值与夹紧
 # ═════════════════════════════════════════════════════════════════════
 _CONFIG_KEYS = (
-    "QQ_FILE_ENABLED", "QQ_FILE_MEMBER_ENABLED", "QQ_FILE_MAX_MB_OWNER", "QQ_FILE_MAX_MB_MEMBER",
-    "QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS", "QQ_FILE_MAX_PER_MESSAGE", "QQ_FILE_MAX_PER_SESSION",
-    "QQ_FILE_MAX_CONCURRENT", "QQ_INBOX_TTL_DAYS", "QQ_FILE_INJECT_MAX_ITEMS", "QQ_FILE_SAFE_NAMES",
+    "QQ_FILE_ENABLED",
+    "QQ_FILE_MEMBER_ENABLED",
+    "QQ_FILE_MAX_MB_OWNER",
+    "QQ_FILE_MAX_MB_MEMBER",
+    "QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS",
+    "QQ_FILE_MAX_PER_MESSAGE",
+    "QQ_FILE_MAX_PER_SESSION",
+    "QQ_FILE_MAX_CONCURRENT",
+    "QQ_INBOX_TTL_DAYS",
+    "QQ_FILE_INJECT_MAX_ITEMS",
+    "QQ_FILE_SAFE_NAMES",
 )
 
 
@@ -81,7 +90,9 @@ def _config_with_env(**overrides):
         "import json\nfrom app import config\n"
         f"print(json.dumps({{k: getattr(config, k) for k in {list(_CONFIG_KEYS)!r}}}))"
     )
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8"
+    )
     assert out.returncode == 0, out.stderr[-500:]
     return json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -89,17 +100,29 @@ def _config_with_env(**overrides):
 def test_1_config_defaults_and_clamping():
     d = _config_with_env()
     assert d == {
-        "QQ_FILE_ENABLED": True, "QQ_FILE_MEMBER_ENABLED": True, "QQ_FILE_MAX_MB_OWNER": 20,
-        "QQ_FILE_MAX_MB_MEMBER": 10, "QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS": 30, "QQ_FILE_MAX_PER_MESSAGE": 5,
-        "QQ_FILE_MAX_PER_SESSION": 20, "QQ_FILE_MAX_CONCURRENT": 3, "QQ_INBOX_TTL_DAYS": 7,
-        "QQ_FILE_INJECT_MAX_ITEMS": 10, "QQ_FILE_SAFE_NAMES": True,
+        "QQ_FILE_ENABLED": True,
+        "QQ_FILE_MEMBER_ENABLED": True,
+        "QQ_FILE_MAX_MB_OWNER": 20,
+        "QQ_FILE_MAX_MB_MEMBER": 10,
+        "QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS": 30,
+        "QQ_FILE_MAX_PER_MESSAGE": 5,
+        "QQ_FILE_MAX_PER_SESSION": 20,
+        "QQ_FILE_MAX_CONCURRENT": 3,
+        "QQ_INBOX_TTL_DAYS": 7,
+        "QQ_FILE_INJECT_MAX_ITEMS": 10,
+        "QQ_FILE_SAFE_NAMES": True,
     }, d
 
     # 越界夹紧
     d = _config_with_env(
-        QQ_FILE_MAX_MB_OWNER=0, QQ_FILE_MAX_MB_MEMBER=999, QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS=1,
-        QQ_FILE_MAX_PER_MESSAGE=99, QQ_FILE_MAX_PER_SESSION=0, QQ_FILE_MAX_CONCURRENT=99,
-        QQ_INBOX_TTL_DAYS=-3, QQ_FILE_INJECT_MAX_ITEMS=999,
+        QQ_FILE_MAX_MB_OWNER=0,
+        QQ_FILE_MAX_MB_MEMBER=999,
+        QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS=1,
+        QQ_FILE_MAX_PER_MESSAGE=99,
+        QQ_FILE_MAX_PER_SESSION=0,
+        QQ_FILE_MAX_CONCURRENT=99,
+        QQ_INBOX_TTL_DAYS=-3,
+        QQ_FILE_INJECT_MAX_ITEMS=999,
     )
     assert (d["QQ_FILE_MAX_MB_OWNER"], d["QQ_FILE_MAX_MB_MEMBER"]) == (1, 50), d
     assert d["QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS"] == 5, d
@@ -110,11 +133,20 @@ def test_1_config_defaults_and_clamping():
 
     # 垃圾值回落默认
     d = _config_with_env(
-        QQ_FILE_MAX_MB_OWNER="abc", QQ_FILE_MAX_MB_MEMBER="1.5", QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS="",
-        QQ_FILE_MAX_PER_MESSAGE="x", QQ_FILE_MAX_PER_SESSION="!", QQ_FILE_MAX_CONCURRENT="nan",
-        QQ_INBOX_TTL_DAYS="seven", QQ_FILE_INJECT_MAX_ITEMS="  ",
+        QQ_FILE_MAX_MB_OWNER="abc",
+        QQ_FILE_MAX_MB_MEMBER="1.5",
+        QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS="",
+        QQ_FILE_MAX_PER_MESSAGE="x",
+        QQ_FILE_MAX_PER_SESSION="!",
+        QQ_FILE_MAX_CONCURRENT="nan",
+        QQ_INBOX_TTL_DAYS="seven",
+        QQ_FILE_INJECT_MAX_ITEMS="  ",
     )
-    assert (d["QQ_FILE_MAX_MB_OWNER"], d["QQ_FILE_MAX_MB_MEMBER"], d["QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS"]) == (20, 10, 30), d
+    assert (d["QQ_FILE_MAX_MB_OWNER"], d["QQ_FILE_MAX_MB_MEMBER"], d["QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS"]) == (
+        20,
+        10,
+        30,
+    ), d
     assert (d["QQ_FILE_MAX_PER_MESSAGE"], d["QQ_FILE_MAX_PER_SESSION"], d["QQ_FILE_MAX_CONCURRENT"]) == (5, 20, 3), d
     assert (d["QQ_INBOX_TTL_DAYS"], d["QQ_FILE_INJECT_MAX_ITEMS"]) == (7, 10), d
     assert _config_with_env(QQ_INBOX_TTL_DAYS="0")["QQ_INBOX_TTL_DAYS"] == 0
@@ -136,7 +168,10 @@ def _check_sanitized(out, max_stem=60):
     assert "/" not in out and "\\" not in out, out
     assert not any(ord(c) < 32 or ord(c) == 127 for c in out), repr(out)
     stem, _ = F.split_suffix(out)
-    assert len(stem) <= max_stem + 1, (out, len(stem))      # 保留名前面加的下划线可能多 1 位，但保留名本身很短，实际不会越界
+    assert len(stem) <= max_stem + 1, (
+        out,
+        len(stem),
+    )  # 保留名前面加的下划线可能多 1 位，但保留名本身很短，实际不会越界
 
 
 def test_2_sanitize_filename():
@@ -153,18 +188,18 @@ def test_2_sanitize_filename():
         "LPT1": "_LPT1",
         "nul.tar.gz": "_nul.tar.gz",
         "COM9.log": "_COM9.log",
-        "CONSOLE.txt": "CONSOLE.txt",              # 只有整段等于保留名才加前缀
+        "CONSOLE.txt": "CONSOLE.txt",  # 只有整段等于保留名才加前缀
         "name. . .": "name",
         "name.txt.": "name.txt",
-        "   spaced name .txt  ": "spaced name.txt",       # stem 末尾的空格也去掉
+        "   spaced name .txt  ": "spaced name.txt",  # stem 末尾的空格也去掉
         ".bashrc": "bashrc",
         "...hidden.md": "hidden.md",
         "a\x00b\x1fc.txt": "a_b_c.txt",
-        "evil\u202egnp.exe": "evil_gnp.exe",         # U+202E 方向控制符
-        "a<b>c:d\"e?f*g|h.txt": "a_b_c_d_e_f_g_h.txt",
+        "evil\u202egnp.exe": "evil_gnp.exe",  # U+202E 方向控制符
+        'a<b>c:d"e?f*g|h.txt': "a_b_c_d_e_f_g_h.txt",
         "a.tar.gz": "a.tar.gz",
         "noext": "noext",
-        "weird.suffix_too_long_x": "weird.suffix_too_long_x",    # 后缀含下划线，不算后缀
+        "weird.suffix_too_long_x": "weird.suffix_too_long_x",  # 后缀含下划线，不算后缀
         "报告 2024.XLSX": "报告 2024.xlsx",
         "表情😀.png": "表情😀.png",
         "": "file",
@@ -172,7 +207,7 @@ def test_2_sanitize_filename():
         "...": "file",
         "/": "file",
         ".pdf": "pdf",
-        "e\u0301.txt": "\u00e9.txt",                  # NFC 归一
+        "e\u0301.txt": "\u00e9.txt",  # NFC 归一
     }
     for raw, want in table.items():
         got = F.sanitize_filename(raw)
@@ -193,8 +228,9 @@ def test_2_sanitize_filename():
 
     # 随机 / 对抗性输入：永不抛、输出恒合法
     import random
+
     rng = random.Random(7)
-    alphabet = list("ab./\\:*?\"<>| \t\n\x00\u202e中😀CONauxLPT1") + ["..", "../", "..\\"]
+    alphabet = list('ab./\\:*?"<>| \t\n\x00\u202e中😀CONauxLPT1') + ["..", "../", "..\\"]
     for _ in range(2000):
         raw = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
         _check_sanitized(F.sanitize_filename(raw))
@@ -207,9 +243,9 @@ def test_3_other_pure_functions():
     # make_disk_name
     a = F.make_disk_name("report.pdf", "abcd1234")
     assert a == "report_abcd1234.pdf", a
-    assert F.make_disk_name("report.pdf", "abcd1234") == a                       # 同内容同名
-    assert F.make_disk_name("report.pdf", "ffff0000") != a                       # 不同内容不同名
-    assert F.make_disk_name("Data.CSV", "abcd1234") == "Data_abcd1234.csv"       # 后缀小写保留
+    assert F.make_disk_name("report.pdf", "abcd1234") == a  # 同内容同名
+    assert F.make_disk_name("report.pdf", "ffff0000") != a  # 不同内容不同名
+    assert F.make_disk_name("Data.CSV", "abcd1234") == "Data_abcd1234.csv"  # 后缀小写保留
     assert F.make_disk_name("my report (1)$.CSV", "abcd1234") == "my_report__1___abcd1234.csv"
     assert F.make_disk_name("a b&c;d!e#f'g\"h.txt", "abcd1234") == "a_b_c_d_e_f_g_h_abcd1234.txt"
     assert F.make_disk_name("销售 数据.xlsx", "abcd1234") == "销售_数据_abcd1234.xlsx"
@@ -226,13 +262,24 @@ def test_3_other_pure_functions():
     assert F.split_suffix("") == ("", "") and F.split_suffix(None) == ("", "")
 
     # format_file_size
-    for n, want in [(0, "0 B"), (512, "512 B"), (1023, "1023 B"), (1024, "1.0 KB"), (36045, "35.2 KB"),
-                    (int(1.2 * 1024 * 1024), "1.2 MB"), (int(1.5 * 1024 ** 3), "1.5 GB"),
-                    (-5, "0 B"), ("abc", "0 B"), (None, "0 B"), (float("nan"), "0 B"), (float("inf"), "0 B"),
-                    (1024 ** 4, "1024.0 GB")]:
+    for n, want in [
+        (0, "0 B"),
+        (512, "512 B"),
+        (1023, "1023 B"),
+        (1024, "1.0 KB"),
+        (36045, "35.2 KB"),
+        (int(1.2 * 1024 * 1024), "1.2 MB"),
+        (int(1.5 * 1024**3), "1.5 GB"),
+        (-5, "0 B"),
+        ("abc", "0 B"),
+        (None, "0 B"),
+        (float("nan"), "0 B"),
+        (float("inf"), "0 B"),
+        (1024**4, "1024.0 GB"),
+    ]:
         got = F.format_file_size(n)
         assert got == want, (n, got, want)
-    assert F.format_file_size(1024 * 1024 - 1) == "1.0 MB"          # 四舍五入后不出现 1024.0 KB
+    assert F.format_file_size(1024 * 1024 - 1) == "1.0 MB"  # 四舍五入后不出现 1024.0 KB
 
     # validate_session_subdir
     sid = uuid.uuid4().hex
@@ -243,7 +290,7 @@ def test_3_other_pure_functions():
     try:
         F.validate_session_subdir("../../secret-path")
     except ValueError as e:
-        assert "secret" not in str(e)                                  # 文案不含入参
+        assert "secret" not in str(e)  # 文案不含入参
 
     # receipt_name
     assert F.receipt_name("a.py", safe=True) == "a[.]py"
@@ -262,9 +309,21 @@ def test_3_other_pure_functions():
     assert F.guess_suffix_from_bytes(bytearray(b"%PDF-1")) == ".pdf"
 
     # classify_content_type
-    for ct, want in [("image/png", "image"), ("IMAGE/JPEG", "image"), ("image", "image"), ("audio/mpeg", "audio"),
-                     ("voice", "audio"), ("video/mp4", "video"), ("file", "file"), ("application/pdf", "file"),
-                     ("text/plain", "file"), ("application/octet-stream", "file"), ("", "file"), (None, "file"), (5, "file")]:
+    for ct, want in [
+        ("image/png", "image"),
+        ("IMAGE/JPEG", "image"),
+        ("image", "image"),
+        ("audio/mpeg", "audio"),
+        ("voice", "audio"),
+        ("video/mp4", "video"),
+        ("file", "file"),
+        ("application/pdf", "file"),
+        ("text/plain", "file"),
+        ("application/octet-stream", "file"),
+        ("", "file"),
+        (None, "file"),
+        (5, "file"),
+    ]:
         assert F.classify_content_type(ct) == want, (ct, F.classify_content_type(ct), want)
 
 
@@ -273,27 +332,56 @@ def test_3_other_pure_functions():
 # ═════════════════════════════════════════════════════════════════════
 def test_4_normalize_download_url():
     n = F.normalize_download_url
-    assert n("https://multimedia.nt.qq.com.cn/download?fileid=abc&rkey=SECRET") == \
-        "https://multimedia.nt.qq.com.cn/download?fileid=abc&rkey=SECRET"
+    assert (
+        n("https://multimedia.nt.qq.com.cn/download?fileid=abc&rkey=SECRET")
+        == "https://multimedia.nt.qq.com.cn/download?fileid=abc&rkey=SECRET"
+    )
     assert n("  https://a.example.com/x  ") == "https://a.example.com/x"
     assert n("//a.example.com/x") == "https://a.example.com/x"
     assert n("a.example.com/x?y=1") == "https://a.example.com/x?y=1"
-    assert n("http://a.example.com/x") == "https://a.example.com/x"                # 升级为 https，不降级
+    assert n("http://a.example.com/x") == "https://a.example.com/x"  # 升级为 https，不降级
     assert n("HTTP://A.example.com/x") == "https://A.example.com/x"
     assert n("https://a.example.com:443/x") == "https://a.example.com:443/x"
 
     bad = [
-        "", "   ", None, 5, b"https://a.example.com",
-        "http://127.0.0.1/x", "https://10.0.0.5/x", "https://192.168.1.1/x", "https://[::1]/x", "https://[2001:db8::1]/x",
-        "https://2130706433/x", "https://127.1/x", "https://0x7f.0.0.1/x",
-        "https://localhost/x", "https://intranet/x", "https://printer.local/x", "https://db.internal/x", "https://a.localhost/x",
-        "https://user:pw@a.example.com/x", "https://a.example.com@evil.com/x", "https://@a.example.com/x",
-        "https://a.example.com:8443/x", "http://a.example.com:80/x", "https://a.example.com:abc/x",
-        "https://a.example.com/x y", "https://a.example.com/x\ny", "https://a.example.com/\x00",
+        "",
+        "   ",
+        None,
+        5,
+        b"https://a.example.com",
+        "http://127.0.0.1/x",
+        "https://10.0.0.5/x",
+        "https://192.168.1.1/x",
+        "https://[::1]/x",
+        "https://[2001:db8::1]/x",
+        "https://2130706433/x",
+        "https://127.1/x",
+        "https://0x7f.0.0.1/x",
+        "https://localhost/x",
+        "https://intranet/x",
+        "https://printer.local/x",
+        "https://db.internal/x",
+        "https://a.localhost/x",
+        "https://user:pw@a.example.com/x",
+        "https://a.example.com@evil.com/x",
+        "https://@a.example.com/x",
+        "https://a.example.com:8443/x",
+        "http://a.example.com:80/x",
+        "https://a.example.com:abc/x",
+        "https://a.example.com/x y",
+        "https://a.example.com/x\ny",
+        "https://a.example.com/\x00",
         "https://a.example.com\\@evil.com/",
         "https://" + "a" * 2048 + ".com/",
-        "file:///etc/passwd", "ftp://a.example.com/x", "javascript:alert(1)", "gopher://a.example.com/",
-        "https://", "https:///x", "https://a..example.com/x", "https://.example.com/x", "https://-a.example.com/x",
+        "file:///etc/passwd",
+        "ftp://a.example.com/x",
+        "javascript:alert(1)",
+        "gopher://a.example.com/",
+        "https://",
+        "https:///x",
+        "https://a..example.com/x",
+        "https://.example.com/x",
+        "https://-a.example.com/x",
     ]
     for raw in bad:
         assert n(raw) is None, raw
@@ -332,23 +420,39 @@ def test_5_incoming_files_from_attachments():
     assert got == [
         IncomingFile(url="https://a.example.com/1", filename="报告.pdf", size=1234, content_type="file"),
         IncomingFile(url="https://a.example.com/6", filename="b.pdf", size=99, content_type="application/pdf"),
-    ], got                                                      # attachments 非空时只用它，按 url 去重保序
+    ], got  # attachments 非空时只用它，按 url 去重保序
 
     # dict 形式；缺字段 / 脏字段
-    got = fn([{"content_type": "file", "filename": None, "size": "abc", "url": "https://a.example.com/d"},
-              {"content_type": None, "filename": 5, "size": -3, "url": "https://a.example.com/e"}], None)
-    assert got == [IncomingFile(url="https://a.example.com/d", filename="", size=0, content_type="file"),
-                   IncomingFile(url="https://a.example.com/e", filename="", size=0, content_type="")], got
+    got = fn(
+        [
+            {"content_type": "file", "filename": None, "size": "abc", "url": "https://a.example.com/d"},
+            {"content_type": None, "filename": 5, "size": -3, "url": "https://a.example.com/e"},
+        ],
+        None,
+    )
+    assert got == [
+        IncomingFile(url="https://a.example.com/d", filename="", size=0, content_type="file"),
+        IncomingFile(url="https://a.example.com/e", filename="", size=0, content_type=""),
+    ], got
 
     # attachments 为空 / None -> 回落到 file 段
-    segs = [_Seg("text", text="hi"), _Seg("file", url="https://a.example.com/s1"), _Seg("image", url="https://a.example.com/i"),
-            _Seg("file", url="https://a.example.com/s1"), _Seg("file", url=""), _Seg("file")]
+    segs = [
+        _Seg("text", text="hi"),
+        _Seg("file", url="https://a.example.com/s1"),
+        _Seg("image", url="https://a.example.com/i"),
+        _Seg("file", url="https://a.example.com/s1"),
+        _Seg("file", url=""),
+        _Seg("file"),
+    ]
     for empty in (None, [], ()):
         assert fn(empty, segs) == [IncomingFile(url="https://a.example.com/s1")], empty
     assert fn(None, None) == [] and fn(None, []) == []
 
     # 只有图片附件：不回落、也没有文件
-    assert fn([_Att("image/png", "x.png", 1, "https://a.example.com/i")], [_Seg("file", url="https://a.example.com/s")]) == []
+    assert (
+        fn([_Att("image/png", "x.png", 1, "https://a.example.com/i")], [_Seg("file", url="https://a.example.com/s")])
+        == []
+    )
 
     # 非法 URL 也保留（下载阶段再报错）
     got = fn([_Att("file", "x.txt", 1, "ftp://bad/x"), _Att("file", "y.txt", 1, "http://127.0.0.1/y")], None)
@@ -360,7 +464,9 @@ def test_5_incoming_files_from_attachments():
             yield _Att("file", "ok.txt", 1, "https://a.example.com/ok")
             raise RuntimeError("boom")
 
-    assert fn(_Boom(), None) == [IncomingFile(url="https://a.example.com/ok", filename="ok.txt", size=1, content_type="file")]
+    assert fn(_Boom(), None) == [
+        IncomingFile(url="https://a.example.com/ok", filename="ok.txt", size=1, content_type="file")
+    ]
     for weird in (5, "str", object(), [object()], [None], [5]):
         assert isinstance(fn(weird, weird), list)
 
@@ -391,7 +497,7 @@ class _ModalEnv:
         try:
             self.pool.shutdown(deadline_s=2.0)
         finally:
-            modal_sandbox.set_modal_module(None)             # 同时清空池单例、关闭审计 handler（Windows 上不关就删不掉临时目录）
+            modal_sandbox.set_modal_module(None)  # 同时清空池单例、关闭审计 handler（Windows 上不关就删不掉临时目录）
             for key, value in self._saved.items():
                 setattr(config, key, value)
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -446,17 +552,30 @@ def test_9_modal_sandbox_helpers():
 
         # 拒绝：owner / 非法 id / 路径不在 /work/uploads/ / 含 .. 与重复斜杠 / 空会话；不创建沙箱，文案是短句且不含内部细节
         for who, sid, path in [
-            ("owner", "s1", "/work/uploads/a.txt"), ("x", "s1", "/work/uploads/a.txt"), ("", "s1", "/work/uploads/a.txt"),
-            (UID, "s1", "/work/a.txt"), (UID, "s1", "/tmp/uploads/a.txt"), (UID, "s1", "/workspace/uploads/a.txt"),
-            (UID, "s1", "/work/uploads/../a.txt"), (UID, "s1", "/work/uploads//a.txt"), (UID, "s1", "/work/uploads/./a.txt"),
-            (UID, "s1", "/work/uploads/"), (UID, "s1", "/work/uploads"), (UID, "s1", "work/uploads/a.txt"),
-            (UID, "s1", ""), (UID, "s1", None), (UID, "", "/work/uploads/a.txt"), (UID, None, "/work/uploads/a.txt"),
+            ("owner", "s1", "/work/uploads/a.txt"),
+            ("x", "s1", "/work/uploads/a.txt"),
+            ("", "s1", "/work/uploads/a.txt"),
+            (UID, "s1", "/work/a.txt"),
+            (UID, "s1", "/tmp/uploads/a.txt"),
+            (UID, "s1", "/workspace/uploads/a.txt"),
+            (UID, "s1", "/work/uploads/../a.txt"),
+            (UID, "s1", "/work/uploads//a.txt"),
+            (UID, "s1", "/work/uploads/./a.txt"),
+            (UID, "s1", "/work/uploads/"),
+            (UID, "s1", "/work/uploads"),
+            (UID, "s1", "work/uploads/a.txt"),
+            (UID, "s1", ""),
+            (UID, "s1", None),
+            (UID, "", "/work/uploads/a.txt"),
+            (UID, None, "/work/uploads/a.txt"),
         ]:
             ok, msg = up(who, sid, path, b"x")
             assert ok is False and isinstance(msg, str) and 0 < len(msg) < 60, (who, sid, path, ok, msg)
             assert "/work" not in msg and "invalid_path" not in msg, msg
         assert fake.created == [], "拒绝时不创建沙箱"
-        assert modal_sandbox.upload_session_file(UID, "s1", "/work/uploads/a.txt", "not-bytes")[0] is False   # 内容必须是字节
+        assert (
+            modal_sandbox.upload_session_file(UID, "s1", "/work/uploads/a.txt", "not-bytes")[0] is False
+        )  # 内容必须是字节
 
         # 成功：返回代标识 = 沙箱 object_id；字节出现在沙箱里
         path = "/work/uploads/a_1234abcd.txt"
@@ -479,10 +598,10 @@ def test_9_modal_sandbox_helpers():
         ok, msg = up(UID, "s1", "/work/uploads/five.bin", b"a" * (5 * MB + 1))
         assert (ok, msg) == (False, "文件超过云端工作区允许的大小上限"), "不带 max_bytes 时仍是 5 MiB"
         assert up(UID, "s1", "/work/uploads/five.bin", b"a" * (5 * MB))[0] is True
-        with e.pool.lease(UID, "s1") as sb:                                              # 沙箱对象本身：不带 max_bytes 仍是 5 MiB
+        with e.pool.lease(UID, "s1") as sb:  # 沙箱对象本身：不带 max_bytes 仍是 5 MiB
             assert sb.upload_files([("/work/x.bin", b"a" * (5 * MB + 1))])[0].error == "file_too_large"
             assert sb.upload_files([("/work/x.bin", b"a" * (5 * MB + 1))], max_bytes=6 * MB)[0].error is None
-        routed = modal_sandbox.get_routed_sandbox()                                       # agent 侧上传仍受 5 MiB 限制
+        routed = modal_sandbox.get_routed_sandbox()  # agent 侧上传仍受 5 MiB 限制
         with member_context(UID, "s1"):
             assert routed.upload_files([("/work/y.bin", b"a" * (5 * MB + 1))])[0].error == "file_too_large"
             assert routed.upload_files([("/work/y.bin", b"a" * (5 * MB))])[0].error is None
@@ -494,7 +613,7 @@ def test_9_modal_sandbox_helpers():
         assert "INTERNAL" not in msg
 
         # 沙箱代际：空闲回收后没有活着的沙箱 -> None；重新上传重建出来的是新的一代
-        e.fake.advance(10 ** 5)
+        e.fake.advance(10**5)
         assert gen_of(UID, "s1") is None, "沙箱被回收后不再算有代标识"
         assert gen_of(UID, "s1", check_remote=False) == gen, "不查远端时只看本地记录"
         assert len(fake.created) == n_created, "查询不重建"
@@ -507,7 +626,7 @@ def test_9_modal_sandbox_helpers():
     with _ModalEnv(MODAL_MAX_SANDBOXES_PER_USER=1, MODAL_MAX_SANDBOXES_TOTAL=1) as e:
         ok, _ = up(UID, "s1", "/work/uploads/a.txt", b"x")
         assert ok is True
-        with e.pool.lease(UID, "s1"):                       # 占着不放：同用户第二个会话没有可驱逐的条目
+        with e.pool.lease(UID, "s1"):  # 占着不放：同用户第二个会话没有可驱逐的条目
             ok, msg = up(UID, "s2", "/work/uploads/a.txt", b"x")
             assert ok is False and "上限" in msg, msg
             ok, msg = up(UID2, "s1", "/work/uploads/a.txt", b"x")
@@ -530,14 +649,27 @@ def test_14_session_tools_file_uploaded():
     with _StoreDir() as s:
         a = s.create_session("A的会话", user_id=UID)
         b = s.create_session("B的会话", user_id=UID2)
-        payload = {"name": "销售报表.xlsx", "path": "/work/uploads/销售报表_1a2b3c4d.xlsx", "size": 36045, "role": "member", "gen": "sb-1"}
+        payload = {
+            "name": "销售报表.xlsx",
+            "path": "/work/uploads/销售报表_1a2b3c4d.xlsx",
+            "size": 36045,
+            "role": "member",
+            "gen": "sb-1",
+        }
         seq = s.emit_event(a.id, session_store.EVENT_FILE_UPLOADED, payload)
         assert seq is not None
-        s.emit_event(b.id, session_store.EVENT_FILE_UPLOADED, {**payload, "name": "B的秘密.csv", "path": "/work/uploads/B的秘密_ffffffff.csv"})
+        s.emit_event(
+            b.id,
+            session_store.EVENT_FILE_UPLOADED,
+            {**payload, "name": "B的秘密.csv", "path": "/work/uploads/B的秘密_ffffffff.csv"},
+        )
 
         g, f = session_tools.get_session_events, session_tools.search_session_history
         out = g.invoke({"session_id": a.id}, config=_cfg(UID))
-        assert "file_uploaded" in out and "用户上传了文件：销售报表.xlsx（35.2 KB）→ /work/uploads/销售报表_1a2b3c4d.xlsx" in out, out
+        assert (
+            "file_uploaded" in out
+            and "用户上传了文件：销售报表.xlsx（35.2 KB）→ /work/uploads/销售报表_1a2b3c4d.xlsx" in out
+        ), out
         assert "{" not in out and "'name'" not in out, "不是原始 payload 字典"
         out = g.invoke({"session_id": a.id, "types": "file_uploaded"}, config=_cfg(UID))
         assert "销售报表.xlsx" in out
@@ -547,7 +679,7 @@ def test_14_session_tools_file_uploaded():
         # 能按文件名搜到；用户隔离不被破坏
         assert "销售报表" in f.invoke({"query": "销售报表"}, config=_cfg(UID))
         out = f.invoke({"query": "B的秘密"}, config=_cfg(UID))
-        assert "没有找到" in out and "ffffffff" not in out, out                      # 提示里会回显查询词，所以看路径有没有泄漏
+        assert "没有找到" in out and "ffffffff" not in out, out  # 提示里会回显查询词，所以看路径有没有泄漏
         out = f.invoke({"query": "销售报表"}, config=_cfg(UID2))
         assert "1a2b3c4d" not in out, out
         out = g.invoke({"session_id": a.id}, config=_cfg(UID2))
@@ -693,7 +825,7 @@ def _stage(files, *, identity=OWNER, sid):
 # ═════════════════════════════════════════════════════════════════════
 def test_6_download():
     out = io.StringIO()
-    errors = []                                           # 所有错误文案，最后统一检查不含 URL 片段
+    errors = []  # 所有错误文案，最后统一检查不含 URL 片段
 
     async def call(env, handler, *, limit=MB, url=URL):
         env.handler = handler
@@ -717,7 +849,9 @@ def test_6_download():
 
         # Content-Length 超限：body 没被读就中止
         body = _Chunks([b"x" * 1000] * 5)
-        _, _, err = await call(env, lambda r: httpx.Response(200, headers={"content-length": str(5 * MB)}, stream=body), limit=MB)
+        _, _, err = await call(
+            env, lambda r: httpx.Response(200, headers={"content-length": str(5 * MB)}, stream=body), limit=MB
+        )
         assert isinstance(err, file_staging._TooLarge) and not body.started
 
         # 没有 Content-Length 的分块流：边读边累计，超限立即中止
@@ -732,18 +866,22 @@ def test_6_download():
 
         # 总期限：连接 / 响应头阶段卡住
         config.QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS = 0.3
+
         async def slow_headers(r):
             await asyncio.sleep(5)
             return httpx.Response(200, content=b"x")
+
         started = time.monotonic()
         _, _, err = await call(env, slow_headers)
         assert err is not None and err.user_message == "下载超时，请重新发送" and time.monotonic() - started < 3
         # 总期限：读流阶段慢速滴灌（每块都没超时，但总时长超了）
         _, _, err = await call(env, lambda r: httpx.Response(200, stream=_Chunks([b"x"] * 50, delay=0.1)))
         assert err is not None and err.user_message == "下载超时，请重新发送"
+
         # httpx 自己的超时异常（异常文本带 URL）
         def raise_timeout(r):
             raise httpx.ReadTimeout("timed out talking to " + URL)
+
         _, _, err = await call(env, raise_timeout)
         assert err.user_message == "下载超时，请重新发送"
         config.QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS = 30
@@ -774,7 +912,9 @@ def test_6_download():
                 if n <= limit_hops:
                     return httpx.Response(302, headers={"location": f"/hop{n}"})
                 return httpx.Response(200, content=b"final")
+
             return handler
+
         env.requests.clear()
         total, data, err = await call(env, chain(3))
         assert err is None and data == b"final", "3 跳以内允许"
@@ -783,7 +923,14 @@ def test_6_download():
         _, _, err = await call(env, chain(4))
         assert err.user_message == "下载失败（重定向过多）"
         env.requests.clear()
-        total, data, err = await call(env, lambda r: httpx.Response(302, headers={"location": "http://cdn.example.com/f"}) if len(env.requests) == 1 else httpx.Response(200, content=b"ok"))
+        total, data, err = await call(
+            env,
+            lambda r: (
+                httpx.Response(302, headers={"location": "http://cdn.example.com/f"})
+                if len(env.requests) == 1
+                else httpx.Response(200, content=b"ok")
+            ),
+        )
         assert env.requests[1] == "https://cdn.example.com/f", "重定向目标的 http 也被升级为 https"
 
         # 0 字节
@@ -793,6 +940,7 @@ def test_6_download():
         # 网络错误：异常文本里带 URL，文案里不能有；中途断流
         def raise_connect(r):
             raise httpx.ConnectError("all connection attempts failed for " + URL)
+
         _, _, err = await call(env, raise_connect)
         assert err.user_message == "下载失败（网络错误）"
         _, _, err = await call(env, lambda r: httpx.Response(200, stream=_Chunks([b"abc"] * 4, fail_after=2)))
@@ -802,15 +950,23 @@ def test_6_download():
 
         # 非法链接：不发任何请求
         env.requests.clear()
-        for bad in ("ftp://x.example.com/a", "http://127.0.0.1/a", "", "https://user:pw@a.example.com/x", "https://a.example.com:8443/x"):
+        for bad in (
+            "ftp://x.example.com/a",
+            "http://127.0.0.1/a",
+            "",
+            "https://user:pw@a.example.com/x",
+            "https://a.example.com:8443/x",
+        ):
             _, _, err = await call(env, lambda r: httpx.Response(200, content=b"x"), url=bad)
             assert err.user_message == "文件链接无效，请重新发送", bad
         assert env.requests == []
 
         # on_chunk 写盘失败 -> 保存失败，不是"网络错误"
         env.handler = lambda r: httpx.Response(200, content=b"abc")
+
         def bad_sink(chunk):
             raise OSError("No space left on device")
+
         try:
             await file_staging._download(URL, limit=MB, on_chunk=bad_sink)
             raise AssertionError("应该抛 FileStageError")
@@ -822,10 +978,12 @@ def test_6_download():
         with _Staging() as env:
             _run(scenario(env))
     for text in errors:
-        assert not any(p in text for p in URL_PIECES if p != "http") and "://" not in text, text      # "HTTP 500" 里的 http 不算 URL
+        assert not any(p in text for p in URL_PIECES if p != "http") and "://" not in text, (
+            text
+        )  # "HTTP 500" 里的 http 不算 URL
     log = out.getvalue()
     assert "⚠️ [file] 下载失败" in log, "网络类失败应该留一行只含异常类型名的日志"
-    assert not any(p in log for p in URL_PIECES), log                 # 日志里没有 URL 的任何片段（主机名也不写）
+    assert not any(p in log for p in URL_PIECES), log  # 日志里没有 URL 的任何片段（主机名也不写）
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -853,7 +1011,11 @@ def test_7_owner_staging():
         assert _listing(env.inbox(sid)) == [item.disk_name], "没有 .tmp_ 残留"
         evs = env.events(sid)
         assert len(evs) == 1 and evs[0].payload == {
-            "name": "report.pdf", "path": item.path, "size": len(pdf), "role": "owner", "gen": "",
+            "name": "report.pdf",
+            "path": item.path,
+            "size": len(pdf),
+            "role": "owner",
+            "gen": "",
         }, evs
         assert "http" not in json.dumps(evs[0].payload) and "rkey" not in json.dumps(evs[0].payload)
         assert not any(e.type == "user_message" for e in env.events(sid, types=None)), "不产生入站事件"
@@ -868,7 +1030,9 @@ def test_7_owner_staging():
 
         # 清洗：路径穿越文件名只取 basename；无后缀按魔数补；特殊字符进不了磁盘名
         env.handler = lambda r: httpx.Response(200, content=pdf)
-        res = await _stage([_incoming("../../etc/passwd"), _incoming("noext"), _incoming("my report (1)$.CSV")], sid=sid)
+        res = await _stage(
+            [_incoming("../../etc/passwd"), _incoming("noext"), _incoming("my report (1)$.CSV")], sid=sid
+        )
         names = [x.disk_name for x in res.staged]
         assert names == [f"passwd_{sha8}.pdf", f"noext_{sha8}.pdf", f"my_report__1___{sha8}.csv"], names
         assert res.staged[2].display_name == "my report (1)$.csv"
@@ -886,7 +1050,9 @@ def test_7_owner_staging():
         limit_mb = config.QQ_FILE_MAX_MB_OWNER
         res = await _stage([_incoming("big.zip", size=limit_mb * MB + 1)], sid=sid)
         assert res.errors == (f"文件「big[.]zip」超过 {limit_mb} MB 的上限，没有接收。",) and env.requests == [], res
-        env.handler = lambda r: httpx.Response(200, stream=_Chunks([b"x" * 1000]), headers={"content-length": str((limit_mb + 1) * MB)})
+        env.handler = lambda r: httpx.Response(
+            200, stream=_Chunks([b"x" * 1000]), headers={"content-length": str((limit_mb + 1) * MB)}
+        )
         res = await _stage([_incoming("big2.zip")], sid=sid)
         assert res.errors == (f"文件「big2[.]zip」超过 {limit_mb} MB 的上限，没有接收。",)
         assert _listing(env.inbox(sid)) == before_files
@@ -899,7 +1065,10 @@ def test_7_owner_staging():
         assert len(res.staged) == 2 and res.errors == ("一次最多接收 2 个文件，多出的 2 个没有接收。",), res
         config.QQ_FILE_MAX_PER_MESSAGE = 5
         config.QQ_FILE_MAX_PER_SESSION = 3
-        res = await _stage([_incoming("a.txt", url="https://a.example.com/a"), _incoming("b.txt", url="https://a.example.com/b")], sid=sid2)
+        res = await _stage(
+            [_incoming("a.txt", url="https://a.example.com/a"), _incoming("b.txt", url="https://a.example.com/b")],
+            sid=sid2,
+        )
         assert len(res.staged) == 1 and len(res.errors) == 1, res
         cap_msg = "本会话已接收的文件数达到上限（3 个），请发送 /reset 清空或 /new 开始新对话后再发。"
         assert res.errors == (cap_msg,), res
@@ -920,11 +1089,12 @@ def test_7_owner_staging():
             await asyncio.sleep(0.05)
             active["now"] -= 1
             return httpx.Response(200, content=b"c" + bytes(request.url.path, "ascii"))
+
         env.handler = slow
         sid3 = env.session()
-        results = await asyncio.gather(*[
-            _stage([_incoming(f"p{i}.txt", url=f"https://a.example.com/p{i}")], sid=sid3) for i in range(3)
-        ])
+        results = await asyncio.gather(
+            *[_stage([_incoming(f"p{i}.txt", url=f"https://a.example.com/p{i}")], sid=sid3) for i in range(3)]
+        )
         assert all(len(r.staged) == 1 for r in results) and active["max"] == 1, active
         config.QQ_FILE_MAX_CONCURRENT = 3
 
@@ -999,7 +1169,13 @@ def test_8_member_staging():
         assert os.listdir(sandbox_tmp) == [], "宿主机临时目录里没有新文件"
         shutil.rmtree(sandbox_tmp, ignore_errors=True)
         ev = env.events(sid)[0].payload
-        assert ev == {"name": "数据 表.csv", "path": item.path, "size": len(csv), "role": "member", "gen": fsb.object_id}, ev
+        assert ev == {
+            "name": "数据 表.csv",
+            "path": item.path,
+            "size": len(csv),
+            "role": "member",
+            "gen": fsb.object_id,
+        }, ev
         assert not any(Path(env.tmp).rglob("*.csv")), "工作区下没有任何落盘文件"
 
         # QQ_FILE_MAX_MB_MEMBER 生效；上限之内即使超过 5 MiB 也能上传（经 max_bytes），agent 侧上传仍是 5 MiB
@@ -1031,13 +1207,15 @@ def test_8_member_staging():
     # 总容量满：另一个用户的沙箱占着唯一名额
     with contextlib.redirect_stdout(out):
         with _Staging() as env, _ModalEnv(MODAL_MAX_SANDBOXES_PER_USER=1, MODAL_MAX_SANDBOXES_TOTAL=1) as menv:
+
             async def busy():
                 sid = env.session(UID)
                 env.handler = lambda r: httpx.Response(200, content=b"zzz")
-                with menv.pool.lease(UID2, "other-session"):             # 占着唯一的名额，且不可驱逐
+                with menv.pool.lease(UID2, "other-session"):  # 占着唯一的名额，且不可驱逐
                     res = await _stage([_incoming("a.txt")], identity=MEMBER, sid=sid)
                 assert res.staged == () and res.errors == ("云端代码沙箱现在比较繁忙，请稍后再试",), res
                 assert env.events(sid) == []
+
             _run(busy())
 
     # 静态检查：_stage_member 里没有任何宿主机文件操作（I2）
@@ -1046,6 +1224,7 @@ def test_8_member_staging():
         assert banned not in src, f"_stage_member 不得出现 {banned!r}"
     # file_staging 不 import 宿主机相关模块（I2 / I11）
     import ast
+
     tree = ast.parse(Path(file_staging.__file__).read_text(encoding="utf-8"))
     imported = set()
     for node in ast.walk(tree):
@@ -1054,8 +1233,20 @@ def test_8_member_staging():
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
             imported.update(f"{node.module}.{a.name}" for a in node.names)
-    for banned in ("app.tools", "app.agents", "app.memory", "app.knowledge", "app.infra.models", "app.infra.milvus_client",
-                   "app.infra.sandbox", "app.infra.host_shell", "app.tools.markitdown_tool", "langchain", "modal", "tempfile"):
+    for banned in (
+        "app.tools",
+        "app.agents",
+        "app.memory",
+        "app.knowledge",
+        "app.infra.models",
+        "app.infra.milvus_client",
+        "app.infra.sandbox",
+        "app.infra.host_shell",
+        "app.tools.markitdown_tool",
+        "langchain",
+        "modal",
+        "tempfile",
+    ):
         assert not any(m == banned or m.startswith(banned + ".") for m in imported), (banned, sorted(imported))
 
     # 门控
@@ -1076,7 +1267,9 @@ def test_8_member_staging():
     assert gate(OWNER, QQ_FILE_MEMBER_ENABLED=False) == (True, ""), "owner 不受 member 开关影响"
     assert gate(MEMBER, enabled=False) == (False, "当前未启用云端代码环境，暂不支持处理文件附件（仅支持文本和图片）。")
     assert gate(OWNER, enabled=False) == (True, ""), "owner 不依赖云端 CodeAgent"
-    assert gate(MEMBER, QQ_FILE_ENABLED=False, QQ_FILE_MEMBER_ENABLED=False)[1] == "当前未开启文件接收功能。", "总开关优先"
+    assert gate(MEMBER, QQ_FILE_ENABLED=False, QQ_FILE_MEMBER_ENABLED=False)[1] == "当前未开启文件接收功能。", (
+        "总开关优先"
+    )
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -1090,11 +1283,12 @@ def test_10_inflight_gate():
         async def gated(request):
             await release.wait()
             return httpx.Response(200, content=b"late data")
+
         env.handler = gated
 
         # 慢下载期间 wait_for_pending 被挂起，落地之后才返回
         task = asyncio.create_task(_stage([_incoming("a.txt")], sid=sid))
-        await asyncio.sleep(0)                                   # 让 stage_incoming 跑到第一个挂起点（此时已登记）
+        await asyncio.sleep(0)  # 让 stage_incoming 跑到第一个挂起点（此时已登记）
         assert file_staging._inflight == {"owner": 1}
         waiter = asyncio.create_task(file_staging.wait_for_pending("owner"))
         await asyncio.sleep(0.05)
@@ -1157,8 +1351,9 @@ def test_10_inflight_gate():
             both["n"] += 1
             if both["n"] >= 2:
                 started_both.set()
-            await asyncio.wait_for(started_both.wait(), 3)         # 串行的话第二个永远来不了，这里会超时
+            await asyncio.wait_for(started_both.wait(), 3)  # 串行的话第二个永远来不了，这里会超时
             return httpx.Response(200, content=b"r" + bytes(request.url.path, "ascii"))
+
         env.handler = rendezvous
         res = await asyncio.gather(
             _stage([_incoming("x.txt", url="https://a.example.com/x")], sid=sid),
@@ -1178,7 +1373,9 @@ BANNED_FOR_MEMBER = ("workspace", "Docker", "宿主机", "FileAgent", "DesktopAg
 
 
 def _emit_file(store, sid, name, path, *, gen="", size=1234, role="owner"):
-    return store.emit_event(sid, session_store.EVENT_FILE_UPLOADED, {"name": name, "path": path, "size": size, "role": role, "gen": gen})
+    return store.emit_event(
+        sid, session_store.EVENT_FILE_UPLOADED, {"name": name, "path": path, "size": size, "role": role, "gen": gen}
+    )
 
 
 def _touch_owner_file(env, sid, disk_name):
@@ -1196,15 +1393,15 @@ def test_11_notices_block_and_inject():
 
         pa = _touch_owner_file(env, sid, "a_11111111.txt")
         pb = _touch_owner_file(env, sid, "b_22222222.txt")
-        _emit_file(s, sid, "a.txt", pa)                                   # seq 1
-        _emit_file(s, sid, "b.txt", pb)                                   # seq 2
-        n1 = s.emit_event(sid, "user_message", {"text": "q1"})            # seq 3
+        _emit_file(s, sid, "a.txt", pa)  # seq 1
+        _emit_file(s, sid, "b.txt", pb)  # seq 2
+        n1 = s.emit_event(sid, "user_message", {"text": "q1"})  # seq 3
         assert [n.name for n in collect(n1)] == ["a.txt", "b.txt"] and all(n.available for n in collect(n1))
         pc = _touch_owner_file(env, sid, "c_33333333.txt")
-        _emit_file(s, sid, "c.txt", pc)                                   # seq 4
-        n2 = s.emit_event(sid, "user_message", {"text": "q2"})            # seq 5
+        _emit_file(s, sid, "c.txt", pc)  # seq 4
+        n2 = s.emit_event(sid, "user_message", {"text": "q2"})  # seq 5
         assert [n.name for n in collect(n2)] == ["c.txt"], "上一条文字消息之前的文件不重复注入"
-        late = _emit_file(s, sid, "late.txt", _touch_owner_file(env, sid, "late_44444444.txt"))   # seq 6：晚于注入时刻
+        late = _emit_file(s, sid, "late.txt", _touch_owner_file(env, sid, "late_44444444.txt"))  # seq 6：晚于注入时刻
         assert [n.name for n in collect(n2)] == ["c.txt"], "seq >= upto_seq 的不注入"
         n3 = s.emit_event(sid, "user_message", {"text": "q3"})
         assert [n.name for n in collect(n3)] == ["late.txt"], "晚到的文件留给下一条消息"
@@ -1235,7 +1432,10 @@ def test_11_notices_block_and_inject():
         old = config.QQ_FILE_INJECT_MAX_ITEMS
         config.QQ_FILE_INJECT_MAX_ITEMS = 2
         try:
-            assert [x.name for x in _run(file_staging.collect_pending_notices(sid2, "owner", upto_seq=n))] == ["f2.txt", "f3.txt"]
+            assert [x.name for x in _run(file_staging.collect_pending_notices(sid2, "owner", upto_seq=n))] == [
+                "f2.txt",
+                "f3.txt",
+            ]
         finally:
             config.QQ_FILE_INJECT_MAX_ITEMS = old
         # 路径跑出 inbox 之外 / 不是 /workspace/inbox 开头 -> 不可用
@@ -1244,7 +1444,10 @@ def test_11_notices_block_and_inject():
         _emit_file(s, sid3, "evil.txt", f"/workspace/inbox/{sid3}/../../secret.txt")
         _emit_file(s, sid3, "evil2.txt", "/etc/passwd")
         n = s.emit_event(sid3, "user_message", {"text": "q"})
-        assert [x.available for x in _run(file_staging.collect_pending_notices(sid3, "owner", upto_seq=n))] == [False, False]
+        assert [x.available for x in _run(file_staging.collect_pending_notices(sid3, "owner", upto_seq=n))] == [
+            False,
+            False,
+        ]
 
     # member：代标识
     with contextlib.redirect_stdout(io.StringIO()), _Staging() as env, _ModalEnv() as menv:
@@ -1257,8 +1460,8 @@ def test_11_notices_block_and_inject():
         n1 = s.emit_event(sid, "user_message", {"text": "q1"})
         got = _run(file_staging.collect_pending_notices(sid, UID, upto_seq=n1))
         assert [(x.name, x.available) for x in got] == [("old.csv", True)]
-        menv.fake.advance(10 ** 5)                                         # 沙箱被回收
-        ok, gen2 = up(UID, sid, "/work/uploads/new_bbbbbbbb.csv", b"2")    # 重新上传 -> 新沙箱、新一代
+        menv.fake.advance(10**5)  # 沙箱被回收
+        ok, gen2 = up(UID, sid, "/work/uploads/new_bbbbbbbb.csv", b"2")  # 重新上传 -> 新沙箱、新一代
         assert ok and gen2 != gen1
         _emit_file(s, sid, "new.csv", "/work/uploads/new_bbbbbbbb.csv", gen=gen2, role="member")
         n2 = s.emit_event(sid, "user_message", {"text": "q2"})
@@ -1269,7 +1472,7 @@ def test_11_notices_block_and_inject():
         got = _run(file_staging.collect_pending_notices(sid, UID, upto_seq=n3))
         assert [(x.name, x.available) for x in got] == [("old2.csv", False), ("new2.csv", True)], got
         # 沙箱再被回收：全部不可用
-        menv.fake.advance(10 ** 5)
+        menv.fake.advance(10**5)
         got = _run(file_staging.collect_pending_notices(sid, UID, upto_seq=n3))
         assert [x.available for x in got] == [False, False]
         # 事件里没有代标识（异常数据）-> 不可用
@@ -1283,10 +1486,20 @@ def test_11_notices_block_and_inject():
     ok_n = file_staging.FileNotice("a.py", 35 * 1024, "/workspace/inbox/s1234567/a_deadbeef.py", ts, True)
     bad_n = file_staging.FileNotice("b.csv", 100, "/workspace/inbox/s1234567/b_deadbeef.csv", ts, False)
     block = file_staging.format_uploaded_files_block([ok_n, bad_n], is_owner=True)
-    assert block.startswith("<uploaded_files>\n用户在发这条消息之前，通过 QQ 上传了下面这些文件（仅本次会话临时使用，不会进入知识库；用户的原话在本块之后）：\n")
+    assert block.startswith(
+        "<uploaded_files>\n用户在发这条消息之前，通过 QQ 上传了下面这些文件（仅本次会话临时使用，不会进入知识库；用户的原话在本块之后）：\n"
+    )
     assert "- a[.]py（35.0 KB，09:05 上传）→ /workspace/inbox/s1234567/a_deadbeef.py\n" in block
-    assert "以下文件已失效（已被清理），不要委派，请告诉用户重新发送：\n- b[.]csv（100 B，09:05 上传）\n\n处理规则：\n1. " in block
-    assert "FileAgent" in block and "/workspace/inbox/" in block and "http" not in block and block.endswith("\n</uploaded_files>")
+    assert (
+        "以下文件已失效（已被清理），不要委派，请告诉用户重新发送：\n- b[.]csv（100 B，09:05 上传）\n\n处理规则：\n1. "
+        in block
+    )
+    assert (
+        "FileAgent" in block
+        and "/workspace/inbox/" in block
+        and "http" not in block
+        and block.endswith("\n</uploaded_files>")
+    )
     assert "7. 更早上传的文件不在这个清单里" in block and "b_deadbeef.csv" not in block, "失效文件不带路径"
     assert file_staging.format_uploaded_files_block([ok_n], is_owner=True).count("以下文件已失效") == 0
     m_ok = file_staging.FileNotice("a.py", 35 * 1024, "/work/uploads/a_deadbeef.py", ts, True)
@@ -1294,7 +1507,12 @@ def test_11_notices_block_and_inject():
     mblock = file_staging.format_uploaded_files_block([m_ok, m_bad], is_owner=False)
     for banned in BANNED_FOR_MEMBER + ("http",):
         assert banned not in mblock, banned
-    assert "→ /work/uploads/a_deadbeef.py" in mblock and "已放进用户的云端工作区" in mblock and "以下文件已失效（云端工作区已被回收），不要委派" in mblock and "CodeAgent" in mblock
+    assert (
+        "→ /work/uploads/a_deadbeef.py" in mblock
+        and "已放进用户的云端工作区" in mblock
+        and "以下文件已失效（云端工作区已被回收），不要委派" in mblock
+        and "CodeAgent" in mblock
+    )
     assert "6. 更早上传的文件不在这个清单里" in mblock and "7." not in mblock.split("处理规则：")[1]
     # 全部失效的变体
     allbad = file_staging.format_uploaded_files_block([bad_n], is_owner=True)
@@ -1354,13 +1572,13 @@ def test_15_cleanup():
                 f = d / f"f{i}.txt"
                 f.write_text("x")
                 _age(f, age)
-            _age(d, dir_age)                                              # 目录的 mtime 最后设，免得被写文件冲掉
+            _age(d, dir_age)  # 目录的 mtime 最后设，免得被写文件冲掉
             return d
 
         old = make("a" * 32, [9, 10], 9)
         new = make("b" * 32, [1], 1)
-        mixed = make("c" * 32, [20, 2], 20)                                # 目录本身很旧，但有一个新文件 -> 保留
-        empty_old = make("d" * 32, [], 30)                                 # 空目录用目录自己的 mtime -> 删除
+        mixed = make("c" * 32, [20, 2], 20)  # 目录本身很旧，但有一个新文件 -> 保留
+        empty_old = make("d" * 32, [], 30)  # 空目录用目录自己的 mtime -> 删除
         empty_new = make("e" * 32, [], 1)
         bad_name = inbox / "not a valid id!"
         bad_name.mkdir()
@@ -1387,7 +1605,7 @@ def test_15_cleanup():
             print("    [skip] 当前环境无法创建符号链接 / junction，跳过链接用例")
 
         # now 参数：把"现在"推到 30 天之后，合法目录全部过期
-        assert file_staging.cleanup_expired_inbox(now=time.time() + 30 * 86400) == 3          # new / mixed / empty_new
+        assert file_staging.cleanup_expired_inbox(now=time.time() + 30 * 86400) == 3  # new / mixed / empty_new
         assert bad_name.exists() and stray.exists() and sentinel_dir.exists()
 
         # TTL=0：什么都不删
@@ -1407,9 +1625,13 @@ def test_15_cleanup():
             (inbox / sid / "x.txt").write_text("x")
         file_staging.clear_session_inbox(sid_a)
         assert not (inbox / sid_a).exists() and (inbox / sid_b / "x.txt").exists()
-        file_staging.clear_session_inbox("../" + "x" * 10)                    # 非法 id：直接返回
-        file_staging.clear_session_inbox("n" * 32)                            # 不存在：什么都不发生
-        assert (Path(env.tmp) / "sentinel.txt").exists() and (sentinel_dir / "keep.txt").exists() and (inbox / sid_b).exists()
+        file_staging.clear_session_inbox("../" + "x" * 10)  # 非法 id：直接返回
+        file_staging.clear_session_inbox("n" * 32)  # 不存在：什么都不发生
+        assert (
+            (Path(env.tmp) / "sentinel.txt").exists()
+            and (sentinel_dir / "keep.txt").exists()
+            and (inbox / sid_b).exists()
+        )
         # rmtree 抛 PermissionError：被吞掉
         real = file_staging.shutil.rmtree
         file_staging.shutil.rmtree = lambda *a, **k: (_ for _ in ()).throw(PermissionError("in use"))
@@ -1424,7 +1646,10 @@ def test_15_cleanup():
             (sentinel_dir / sid_a).mkdir()
             file_staging.clear_session_inbox(sid_a)
             assert (sentinel_dir / sid_a).exists(), "inbox 是链接时 clear_session_inbox 不删除任何东西"
-            assert file_staging.cleanup_expired_inbox(now=time.time() + 999 * 86400) == 0 and (sentinel_dir / sid_a).exists()
+            assert (
+                file_staging.cleanup_expired_inbox(now=time.time() + 999 * 86400) == 0
+                and (sentinel_dir / sid_a).exists()
+            )
             _remove_link(inbox)
 
 
@@ -1437,9 +1662,14 @@ def test_17_architecture():
     assert "import app.utils.files" in src and "import app.services.file_staging" in src, "F 的导入列表里要有新模块"
     # L0 的 files.py 只依赖标准库
     import ast
+
     tree = ast.parse(Path(F.__file__).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
-        mods = [a.name for a in node.names] if isinstance(node, ast.Import) else ([node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+        mods = (
+            [a.name for a in node.names]
+            if isinstance(node, ast.Import)
+            else ([node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+        )
         for m in mods:
             top = m.split(".")[0]
             assert top in sys.stdlib_module_names, f"app/utils/files.py 不应依赖非标准库模块：{m}"
@@ -1490,7 +1720,7 @@ _stub(app.services, "startup", run_global_database_init=lambda: None)
 from app.infra import sandbox as docker_sandbox
 from app.services import chat_service as cs
 
-docker_sandbox.reset_sandbox = lambda: RESET_CALLS.append(1)          # 不碰真正的 Docker
+docker_sandbox.reset_sandbox = lambda: RESET_CALLS.append(1)  # 不碰真正的 Docker
 
 
 class _FakeState:
@@ -1567,11 +1797,15 @@ PDF = b"%PDF-1.7\n" + b"x" * 2000
 # ═════════════════════════════════════════════════════════════════════
 def test_12a_owner_pure_file_then_text():
     """a 纯文件回执（不调 agent、没有 user_message）；b 用户锁被占用时仍是回执；c 先文件后文字：块只在最后一条消息前面、原话不污染 RAG / 记忆 / 事件日志、只注入一次、/reset 之后不再带。"""
+
     async def scenario(env):
         sid = _sid()
         env.handler = lambda r: httpx.Response(200, content=PDF)
         reply = await _say("", files=[_incoming("报告.pdf", size=len(PDF))])
-        assert reply.text == f"已暂存：报告[.]pdf（{F.format_file_size(len(PDF))}）。直接告诉我怎么处理（仅当前会话临时使用，不会存入知识库）。", reply.text
+        assert (
+            reply.text
+            == f"已暂存：报告[.]pdf（{F.format_file_size(len(PDF))}）。直接告诉我怎么处理（仅当前会话临时使用，不会存入知识库）。"
+        ), reply.text
         assert reply.images == [] and not reply.awaiting_approval
         assert env.owner_agent.invocations == [] and env.member_agent.invocations == [] and INJECTOR_CALLS == []
         assert env.events(sid, types=("user_message", "approval", "assistant_message")) == []
@@ -1600,7 +1834,9 @@ def test_12a_owner_pure_file_then_text():
         user_events = env.events(sid, types=("user_message",))
         assert len(user_events) == 1 and user_events[0].payload["text"] == "总结一下这个文件"
         assert "<uploaded_files>" not in json.dumps(user_events[0].payload, ensure_ascii=False)
-        assert all("<uploaded_files>" not in json.dumps(e.payload, ensure_ascii=False) for e in env.events(sid, types=None))
+        assert all(
+            "<uploaded_files>" not in json.dumps(e.payload, ensure_ascii=False) for e in env.events(sid, types=None)
+        )
         await asyncio.sleep(0.05)
         assert MEM_CALLS == ["总结一下这个文件"], "记忆抽取拿到的是原话"
         # 第二条文字不再带块
@@ -1625,6 +1861,7 @@ def test_12d_race_text_waits_for_slow_download():
         async def gated(request):
             await release.wait()
             return httpx.Response(200, content=b"a,b\n1,2\n")
+
         env.handler = gated
         t1 = asyncio.create_task(_say("", files=[_incoming("data.csv")]))
         await asyncio.sleep(0)
@@ -1652,6 +1889,7 @@ def test_12e_member_flow():
         async def spy(*a, **k):
             calls.append(1)
             return await real(*a, **k)
+
         file_staging._download = spy
         try:
             r = await _say("", identity=MEMBER, files=[_incoming("d.csv")])
@@ -1669,16 +1907,24 @@ def test_12e_member_flow():
         sid = _sid(UID)
         r = await _say("", identity=MEMBER, files=[_incoming("销售.csv", size=len(csv))])
         idle = max(1, (config.MODAL_IDLE_TIMEOUT_SECONDS + 30) // 60)
-        want = (f"已收到：销售[.]csv（{F.format_file_size(len(csv))}），已放入你的云端工作区。"
-                f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {idle} 分钟或发送 /reset 后会清空，需要时请重新发送）。")
-        assert r.text == config.MEMBER_WELCOME_TEXT.strip() + "\n\n" + want, r.text           # 新 member 的第一条是文件：欢迎语 + 回执
+        want = (
+            f"已收到：销售[.]csv（{F.format_file_size(len(csv))}），已放入你的云端工作区。"
+            f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {idle} 分钟或发送 /reset 后会清空，需要时请重新发送）。"
+        )
+        assert r.text == config.MEMBER_WELCOME_TEXT.strip() + "\n\n" + want, (
+            r.text
+        )  # 新 member 的第一条是文件：欢迎语 + 回执
         fsb = menv.fake.created[0]
         path = env.events(sid)[0].payload["path"]
         assert path.startswith("/work/uploads/销售_") and path.endswith(".csv") and fsb.filesystem.get(path) == csv
         assert not env.inbox().exists() and env.member_agent.invocations == []
         r = await _say("分析一下", identity=MEMBER)
         block_msg = env.member_agent.invocations[-1][-1].content
-        assert block_msg.startswith("<uploaded_files>\n") and block_msg.endswith("\n\n分析一下") and f"→ {path}" in block_msg
+        assert (
+            block_msg.startswith("<uploaded_files>\n")
+            and block_msg.endswith("\n\n分析一下")
+            and f"→ {path}" in block_msg
+        )
         for banned in BANNED_FOR_MEMBER + ("http",):
             assert banned not in block_msg, banned
         assert INJECTOR_CALLS == ["分析一下"]
@@ -1690,14 +1936,19 @@ def test_12e_member_flow():
 def test_12f_commands_and_stop():
     async def scenario(env):
         r = await _say("/whoami", files=[_incoming("a.txt")])
-        assert "身份：管理员" in r.text and env.requests == [] and not env.inbox().exists(), "命令附带的文件被忽略、没有下载"
-        assert env.events(_sid(), types=None) == [] or all(e.type != "file_uploaded" for e in env.events(_sid(), types=None))
+        assert "身份：管理员" in r.text and env.requests == [] and not env.inbox().exists(), (
+            "命令附带的文件被忽略、没有下载"
+        )
+        assert env.events(_sid(), types=None) == [] or all(
+            e.type != "file_uploaded" for e in env.events(_sid(), types=None)
+        )
 
         release = asyncio.Event()
 
         async def gated(request):
             await release.wait()
             return httpx.Response(200, content=b"data")
+
         env.handler = gated
         t1 = asyncio.create_task(_say("", files=[_incoming("slow.bin")]))
         await asyncio.sleep(0.02)
@@ -1723,7 +1974,9 @@ def test_12g_text_with_file_and_failures():
         env.handler = lambda r: httpx.Response(200, content=b"ok data")
         r = await _say("再看看这个", files=[_incoming("y.txt", url="https://a.example.com/y")])
         assert r.text == "好的"
-        assert env.owner_agent.invocations[-1][-1].content.startswith("<uploaded_files>"), "带文字的文件消息：成功的文件进入本回合"
+        assert env.owner_agent.invocations[-1][-1].content.startswith("<uploaded_files>"), (
+            "带文字的文件消息：成功的文件进入本回合"
+        )
 
     with contextlib.redirect_stdout(io.StringIO()), _Svc() as env:
         _run(scenario(env))
@@ -1733,16 +1986,24 @@ def test_12h_hitl_pending_with_file():
     async def scenario(env):
         sid = _sid()
         env.handler = lambda r: httpx.Response(200, content=b"report data")
-        env.owner_agent.pending[sid] = (types.SimpleNamespace(
-            id="i1", value={"action_requests": [{"name": "write_file", "args": {"file_path": "a.txt", "content": "x"}}]}),)
+        env.owner_agent.pending[sid] = (
+            types.SimpleNamespace(
+                id="i1",
+                value={"action_requests": [{"name": "write_file", "args": {"file_path": "a.txt", "content": "x"}}]},
+            ),
+        )
         r = await _say("", files=[_incoming("r.txt")])
-        assert r.text.startswith("已暂存：r[.]txt（") and r.text.endswith("\n提醒：当前还有一项待授权的操作，请先回复 Y 或 N。"), r.text
+        assert r.text.startswith("已暂存：r[.]txt（") and r.text.endswith(
+            "\n提醒：当前还有一项待授权的操作，请先回复 Y 或 N。"
+        ), r.text
         assert env.owner_agent.invocations == []
         r = await _say("Y")
         assert len(env.owner_agent.resumed) == 1 and env.owner_agent.invocations == [], "Y 走审批流程，不注入块"
         assert "<uploaded_files>" not in r.text
         await _say("继续吧")
-        assert env.owner_agent.invocations[-1][-1].content.startswith("<uploaded_files>"), "审批期间到达的文件留给下一条真正的文字消息"
+        assert env.owner_agent.invocations[-1][-1].content.startswith("<uploaded_files>"), (
+            "审批期间到达的文件留给下一条真正的文字消息"
+        )
 
     with contextlib.redirect_stdout(io.StringIO()), _Svc() as env:
         _run(scenario(env))
@@ -1790,6 +2051,7 @@ def test_12i_blocked_cap_and_disabled():
 
 def test_12l_rag_isolation_static():
     import ast
+
     for path in (Path(file_staging.__file__), Path(F.__file__)):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -1803,8 +2065,16 @@ def test_12l_rag_isolation_static():
 # 16 提示词、描述与技能
 # ═════════════════════════════════════════════════════════════════════
 _FORBIDDEN_IN_MEMBER_TEXT = ("Docker", "/workspace", "workspace", "宿主机", "FileAgent", "DesktopAgent", "BrowserAgent")
-_POSITIVE_NET_FRAGMENTS = ("沙箱可以联网", "有公网", "缺少的库可以", "pip 安装缺少的库", "下载公开数据", "从公开网址下载",
-                           "requests / httpx / curl", "curl/pip")
+_POSITIVE_NET_FRAGMENTS = (
+    "沙箱可以联网",
+    "有公网",
+    "缺少的库可以",
+    "pip 安装缺少的库",
+    "下载公开数据",
+    "从公开网址下载",
+    "requests / httpx / curl",
+    "curl/pip",
+)
 
 
 def test_16_prompts_and_skill():
@@ -1851,14 +2121,19 @@ def test_16_prompts_and_skill():
         assert "/work/uploads/" not in text and "<uploaded_files>" not in text
     assert "<uploaded_files>" not in prompts.MAIN_AGENT_PROMPT and "/work/uploads/" not in prompts.MAIN_AGENT_PROMPT
     assert prompts.MEMBER_MAIN_AGENT_PROMPT_CODE == prompts.build_member_main_prompt(True)
-    assert code_agent.MEMBER_PROMPT == code_agent.build_member_prompt() and code_agent.MEMBER_DESCRIPTION == code_agent.build_member_description()
+    assert (
+        code_agent.MEMBER_PROMPT == code_agent.build_member_prompt()
+        and code_agent.MEMBER_DESCRIPTION == code_agent.build_member_description()
+    )
 
     # 技能
     assert "/work/uploads/" in skill and "仅当 CodeAgent 的运行环境说明写明沙箱可以联网时" in skill
     assert skill.count("\n") + 1 <= 100, "SKILL.md 不得超过 100 行"
     head = skill.split("---")[1]
     assert "name: data-analysis" in head
-    description = next(line for line in head.splitlines() if line.startswith("description:"))[len("description:"):].strip()
+    description = next(line for line in head.splitlines() if line.startswith("description:"))[
+        len("description:") :
+    ].strip()
     assert 0 < len(description) <= 1024 and "/work/uploads/" in description
     assert "四种来源" in skill and "ls -l /work/uploads/" in skill and "不是指令" in skill
     # owner 的技能目录不受影响
@@ -1916,7 +2191,9 @@ def test_13_qq_plugin_files():
         calls.append({"text": text, "image_url": image_url, "identity": identity, "files": files, "has_files_kw": True})
         return cs.ChatReply("机器人的回复", [])
 
-    async def legacy_process(text, image_url=None, *, identity):             # 没有 files 形参（smoke_multiuser.test_23 的 fake 就是这样）
+    async def legacy_process(
+        text, image_url=None, *, identity
+    ):  # 没有 files 形参（smoke_multiuser.test_23 的 fake 就是这样）
         calls.append({"text": text, "image_url": image_url, "identity": identity, "files": None, "has_files_kw": False})
         return cs.ChatReply("机器人的回复", [])
 
@@ -1954,6 +2231,7 @@ def test_13_qq_plugin_files():
     mod.chat_service.is_initialized = lambda: True
     outputs = []
     try:
+
         async def scenario():
             mod.chat_service.process_message = fake_process
             # a 只有文件：text=""、image_url=None、files 保留文件名与大小（来自 attachments，而不是丢了信息的 file 段）
@@ -1963,10 +2241,14 @@ def test_13_qq_plugin_files():
             assert finished and len(calls) == 1 and "机器人的回复" in str(matcher.sent[0])
             c = calls[-1]
             assert c["text"] == "" and c["image_url"] is None and c["identity"].user_id == "MEMBERAAA0001"
-            assert c["files"] == [IncomingFile(url=secret, filename="报告.pdf", size=1234, content_type="file")], c["files"]
+            assert c["files"] == [IncomingFile(url=secret, filename="报告.pdf", size=1234, content_type="file")], c[
+                "files"
+            ]
 
             # c 图片 + 文件同一事件：image_url 照旧，files 只含文件
-            img = AttachmentModel(content_type="image/png", filename="p.png", size=10, url="https://gchat.qpic.cn/img?x=1")
+            img = AttachmentModel(
+                content_type="image/png", filename="p.png", size=10, url="https://gchat.qpic.cn/img?x=1"
+            )
             await run(c2c(attachments=[img, att]))
             c = calls[-1]
             assert c["image_url"] == "https://gchat.qpic.cn/img?x=1"
@@ -1977,18 +2259,26 @@ def test_13_qq_plugin_files():
 
             # 原生识图：同一事件里的多张图都传给 process_message（按 URL 去重保序）。
             # 恰好 1 张仍是 str（上面的断言），2 张及以上是 tuple，没有图是 None；不给 process_message 加新的关键字
-            img2 = AttachmentModel(content_type="image/jpeg", filename="q.jpg", size=11, url="https://gchat.qpic.cn/img?x=2")
-            img3 = AttachmentModel(content_type="image/webp", filename="r.webp", size=12, url="https://gchat.qpic.cn/img?x=3")
+            img2 = AttachmentModel(
+                content_type="image/jpeg", filename="q.jpg", size=11, url="https://gchat.qpic.cn/img?x=2"
+            )
+            img3 = AttachmentModel(
+                content_type="image/webp", filename="r.webp", size=12, url="https://gchat.qpic.cn/img?x=3"
+            )
             await run(c2c(attachments=[img, img2]))
-            assert calls[-1]["image_url"] == ("https://gchat.qpic.cn/img?x=1", "https://gchat.qpic.cn/img?x=2"), calls[-1]["image_url"]
+            assert calls[-1]["image_url"] == ("https://gchat.qpic.cn/img?x=1", "https://gchat.qpic.cn/img?x=2"), calls[
+                -1
+            ]["image_url"]
             assert type(calls[-1]["image_url"]) is tuple and calls[-1]["files"] is None
-            await run(c2c(attachments=[img3, img, img3, img2]))                      # 去重保序：x=3 只留第一次出现的位置
+            await run(c2c(attachments=[img3, img, img3, img2]))  # 去重保序：x=3 只留第一次出现的位置
             assert calls[-1]["image_url"] == (
-                "https://gchat.qpic.cn/img?x=3", "https://gchat.qpic.cn/img?x=1", "https://gchat.qpic.cn/img?x=2"
+                "https://gchat.qpic.cn/img?x=3",
+                "https://gchat.qpic.cn/img?x=1",
+                "https://gchat.qpic.cn/img?x=2",
             ), calls[-1]["image_url"]
-            await run(c2c(attachments=[img, img]))                                    # 重复的同一张去重后只剩 1 张：仍是 str
+            await run(c2c(attachments=[img, img]))  # 重复的同一张去重后只剩 1 张：仍是 str
             assert calls[-1]["image_url"] == "https://gchat.qpic.cn/img?x=1" and type(calls[-1]["image_url"]) is str
-            await run(c2c(attachments=[img, img2, att]))                              # 多图 + 文件：files 只含文件
+            await run(c2c(attachments=[img, img2, att]))  # 多图 + 文件：files 只含文件
             assert type(calls[-1]["image_url"]) is tuple and [f.filename for f in calls[-1]["files"]] == ["报告.pdf"]
             await run(c2c(content="只有文字"))
             assert calls[-1]["image_url"] is None and calls[-1]["text"] == "只有文字"
@@ -2001,6 +2291,7 @@ def test_13_qq_plugin_files():
             seg = AttachmentSeg("file", data={"url": secret})
             await run(c2c(attachments=None, segments=[seg]))
             assert calls[-1]["files"] == [IncomingFile(url=secret)], calls[-1]["files"]
+
             # 事件对象干脆没有 attachments 属性
             class Bare(C2CMessageCreateEvent):
                 def __getattribute__(self, name):
@@ -2010,7 +2301,10 @@ def test_13_qq_plugin_files():
 
                 def get_message(self):
                     return Message([seg])
-            bare = Bare.model_construct(content="", author=FriendAuthor.model_construct(id="x", user_openid="MEMBERAAA0001"))
+
+            bare = Bare.model_construct(
+                content="", author=FriendAuthor.model_construct(id="x", user_openid="MEMBERAAA0001")
+            )
             await run(bare)
             assert calls[-1]["files"] == [IncomingFile(url=secret)]
 
@@ -2019,7 +2313,9 @@ def test_13_qq_plugin_files():
             n = len(calls)
             matcher, finished, out = await run(c2c(content="帮我查天气"))
             outputs.append(out)
-            assert finished and len(calls) == n + 1 and calls[-1]["text"] == "帮我查天气" and not calls[-1]["has_files_kw"]
+            assert (
+                finished and len(calls) == n + 1 and calls[-1]["text"] == "帮我查天气" and not calls[-1]["has_files_kw"]
+            )
             matcher, finished, out = await run(c2c(content="带图", attachments=[img]))
             assert finished and not calls[-1]["has_files_kw"] and calls[-1]["image_url"]
 

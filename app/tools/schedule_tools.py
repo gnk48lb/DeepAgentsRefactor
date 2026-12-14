@@ -151,9 +151,18 @@ def create_scheduled_task(
     try:
         store = schedule_store.get_schedule_store()
         job, created = store.create_job(
-            user_id=ctx.user_id, target_openid=target, title=title, mode=mode, prompt=prompt, kind=spec.kind,
-            cron=spec.cron, timezone=spec.timezone, next_run_at=spec.next_run_at, spec_key=spec.key,
-            max_jobs=max_jobs, now=now,
+            user_id=ctx.user_id,
+            target_openid=target,
+            title=title,
+            mode=mode,
+            prompt=prompt,
+            kind=spec.kind,
+            cron=spec.cron,
+            timezone=spec.timezone,
+            next_run_at=spec.next_run_at,
+            spec_key=spec.key,
+            max_jobs=max_jobs,
+            now=now,
         )
     except schedule_store.ScheduleStoreError as e:
         return f"创建失败：{e}"
@@ -163,8 +172,11 @@ def create_scheduled_task(
     when = schedule_time.describe(job.kind, job.cron, job.next_run_at, job.timezone)
     if job.kind == "cron":
         when += f"，下次 {schedule_time.fmt_local(job.next_run_at, job.timezone)}"
-    what = (f"到点会发送「{_preview(job.prompt)}」" if job.mode == "reminder"
-            else f"到点会按这条指令执行，并把结果发给你：「{_preview(job.prompt)}」")
+    what = (
+        f"到点会发送「{_preview(job.prompt)}」"
+        if job.mode == "reminder"
+        else f"到点会按这条指令执行，并把结果发给你：「{_preview(job.prompt)}」"
+    )
     if not created:
         return f"这个定时任务刚刚已经创建过了（编号 {job.short_id}），没有重复创建：{when}。{what}。"
     text = f"已创建定时任务「{job.title}」（编号 {job.short_id}）：{when}。{what}。到点我会通过 QQ 主动发给你。"
@@ -210,7 +222,7 @@ def cancel_scheduled_task(task_ref: str) -> str:
         return f"取消失败：{refused}"
     try:
         store = schedule_store.get_schedule_store()
-        job = store.resolve(str(task_ref), ctx.user_id, is_owner=False)       # 工具只管用户自己的任务，owner 也一样
+        job = store.resolve(str(task_ref), ctx.user_id, is_owner=False)  # 工具只管用户自己的任务，owner 也一样
         deleted = store.cancel_job(job.id, user_id=ctx.user_id)
     except schedule_store.ScheduleStoreError as e:
         return f"取消失败：{e}"

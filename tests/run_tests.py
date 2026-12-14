@@ -7,6 +7,7 @@
   uv run --group test python tests/run_tests.py --lane shared --shuffle-files
   uv run --group test python tests/run_tests.py --lane isolated --jobs 4
 """
+
 import argparse
 import concurrent.futures
 import json
@@ -135,7 +136,9 @@ def _terminate_all_active() -> None:
         _terminate_proc_tree(proc)
 
 
-def _run_pytest_subprocess(args: list[str], timeout_seconds: int, cov_name: str | None = None) -> tuple[int, str, float, bool]:
+def _run_pytest_subprocess(
+    args: list[str], timeout_seconds: int, cov_name: str | None = None
+) -> tuple[int, str, float, bool]:
     """执行一次 pytest 子进程并整块捕获合并输出；支持总超时与 Ctrl-C 进程树清理。"""
     if _CANCEL_EVENT.is_set():
         return 130, "已取消执行\n", 0.0, False
@@ -306,8 +309,10 @@ def run_check_collection(jobs: int) -> int:
             print(f"  {rel:<28} 期望>= 1  实际={got:>3}  [{status}]")
 
     expected_total = sum(expected.values())
-    print(f"\n对账汇总: smoke 文件 {len(expected)} 个, smoke 用例 实际={smoke_got} / 期望={expected_total}, "
-          f"test_*.py {len(plain_files)} 个, 合计={total_got}")
+    print(
+        f"\n对账汇总: smoke 文件 {len(expected)} 个, smoke 用例 实际={smoke_got} / 期望={expected_total}, "
+        f"test_*.py {len(plain_files)} 个, 合计={total_got}"
+    )
 
     if problems:
         print("\n对账失败项:")
@@ -385,7 +390,12 @@ def _print_coverage_report() -> None:
     def cov(*cov_args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, "-m", "coverage", *cov_args],
-            cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
 
     (ROOT / ".coverage").unlink(missing_ok=True)
@@ -436,7 +446,7 @@ def _print_coverage_report() -> None:
     for path, fd in data["files"].items():
         for fname, fv in fd.get("functions", {}).items():
             sm = fv["summary"]
-            if fname and sm["num_statements"] >= 8 and miss_of(sm) > 0:   # fname 为空串表示模块级代码
+            if fname and sm["num_statements"] >= 8 and miss_of(sm) > 0:  # fname 为空串表示模块级代码
                 funcs.append((miss_of(sm), sm["num_statements"], path.replace("\\", "/"), fname))
     funcs.sort(reverse=True)
     print("\n未覆盖语句最多的 15 个函数（至少 8 条语句）：")
@@ -511,12 +521,30 @@ def _parse_shuffle_seed(raw: str | object | None) -> int | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="统一 pytest 测试入口（共享道 + 隔离道）")
-    parser.add_argument("--lane", choices=("shared", "isolated", "all"), default="all", help="只跑指定道或全部（默认 all）")
-    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"共享道 xdist worker 数，0 表示关闭（默认 {DEFAULT_WORKERS}）")
-    parser.add_argument("--jobs", type=int, default=DEFAULT_WORKERS, help=f"隔离道与对账并发度（默认 {DEFAULT_WORKERS}）")
-    parser.add_argument("--shuffle-files", nargs="?", const=_AUTO_SEED, default=None, metavar="SEED", help="打乱共享道文件顺序（可选指定整数 SEED）")
+    parser.add_argument(
+        "--lane", choices=("shared", "isolated", "all"), default="all", help="只跑指定道或全部（默认 all）"
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"共享道 xdist worker 数，0 表示关闭（默认 {DEFAULT_WORKERS}）",
+    )
+    parser.add_argument(
+        "--jobs", type=int, default=DEFAULT_WORKERS, help=f"隔离道与对账并发度（默认 {DEFAULT_WORKERS}）"
+    )
+    parser.add_argument(
+        "--shuffle-files",
+        nargs="?",
+        const=_AUTO_SEED,
+        default=None,
+        metavar="SEED",
+        help="打乱共享道文件顺序（可选指定整数 SEED）",
+    )
     parser.add_argument("--check-collection", action="store_true", help="仅做逐文件收集对账，不执行测试")
-    parser.add_argument("--cov", action="store_true", help="统计覆盖率：各 pytest 调用分别记录再合并，打印汇总并生成 htmlcov/")
+    parser.add_argument(
+        "--cov", action="store_true", help="统计覆盖率：各 pytest 调用分别记录再合并，打印汇总并生成 htmlcov/"
+    )
 
     args = parser.parse_args(argv)
     if args.workers < 0:

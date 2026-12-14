@@ -2,6 +2,7 @@
 
 只做静态分析（ast + 正则），不 import app.config，所以不受环境变量、.env 的影响，也不需要放进隔离道。
 """
+
 import ast
 import re
 from pathlib import Path
@@ -15,8 +16,12 @@ ALLOWLIST: dict[str, str] = {}
 
 
 def _is_environ(node: ast.AST) -> bool:
-    return (isinstance(node, ast.Attribute) and node.attr == "environ"
-            and isinstance(node.value, ast.Name) and node.value.id == "os")
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "environ"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "os"
+    )
 
 
 def _env_arg(node: ast.AST, readers: set[str]) -> ast.expr | None:

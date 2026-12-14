@@ -17,7 +17,7 @@ except Exception as e:
     print(f"DPI 设置失败 (非Windows 8.1+系统): {e}", file=sys.stderr)
 
 pyautogui.FAILSAFE = True
-pyautogui.PAUSE = 0.3 # 给 UI 响应时间
+pyautogui.PAUSE = 0.3  # 给 UI 响应时间
 
 mcp = FastMCP("WindowsDesktopMCP")
 
@@ -25,6 +25,7 @@ mcp = FastMCP("WindowsDesktopMCP")
 # 2256 / 26 ≈ 86.7 像素，1504 / 16 = 94 像素 (每个格子足够大，且能精确命中图标)
 GRID_COLS = 26
 GRID_ROWS = 16
+
 
 @mcp.tool()
 def take_grid_screenshot() -> str:
@@ -47,7 +48,7 @@ def take_grid_screenshot() -> str:
 
     # 标坐标 (尝试加载常见中文字体，失败则用默认)
     try:
-        font = ImageFont.truetype("msyh.ttc", 20) # 微软雅黑
+        font = ImageFont.truetype("msyh.ttc", 20)  # 微软雅黑
     except Exception:
         font = ImageFont.load_default()
 
@@ -62,10 +63,11 @@ def take_grid_screenshot() -> str:
     screen.convert("RGB").save(buffered, format="JPEG", quality=75)
     return base64.b64encode(buffered.getvalue()).decode("utf-8")
 
+
 @mcp.tool()
 def click_grid_center(grid_id: str, click_type: str = "single", button: str = "left") -> str:
     """根据类似 'C4' 的网格坐标点击中心物理位置"""
-    width, height = pyautogui.size() # 由于 DPI 开启，这里返回 2256, 1504
+    width, height = pyautogui.size()  # 由于 DPI 开启，这里返回 2256, 1504
     col_width = width / GRID_COLS
     row_height = height / GRID_ROWS
 
@@ -85,19 +87,22 @@ def click_grid_center(grid_id: str, click_type: str = "single", button: str = "l
         pyautogui.click(x=center_x, y=center_y, button=button)
     return f"Clicked {grid_id} at ({center_x:.0f}, {center_y:.0f})"
 
+
 @mcp.tool()
 def safe_input_text(text: str) -> str:
     """安全的中文输入"""
     pyperclip.copy(text)
-    pyautogui.hotkey('ctrl', 'v')
+    pyautogui.hotkey("ctrl", "v")
     return f"Typed: {text}"
+
 
 @mcp.tool()
 def press_hotkey(keys: str) -> str:
     """按下快捷键"""
-    key_list = keys.lower().split('+')
+    key_list = keys.lower().split("+")
     pyautogui.hotkey(*key_list)
     return f"Pressed: {keys}"
+
 
 if __name__ == "__main__":
     mcp.run()

@@ -21,6 +21,7 @@ tests/smoke_units.py
   N browser_use provider 客户端选择（不启动浏览器）
   O defang_urls:授权提示里的 URL 转义
 """
+
 import base64
 import os
 import sys
@@ -54,7 +55,7 @@ def test_a_resolve_path():
 def test_b_bootstrap_rename_fallback():
     real_platform, real_rename, real_applied = sys.platform, os.rename, bootstrap._applied
 
-    def fake_rename(src, dst):        # 模拟 Windows:目标已存在时 os.rename 抛 FileExistsError
+    def fake_rename(src, dst):  # 模拟 Windows:目标已存在时 os.rename 抛 FileExistsError
         raise FileExistsError(17, "exists", dst)
 
     with tempfile.TemporaryDirectory() as td:
@@ -67,9 +68,9 @@ def test_b_bootstrap_rename_fallback():
             bootstrap._applied = False
             bootstrap.apply()
             assert getattr(os.rename, "_is_safe_rename", False), "apply() 应安装 os.rename 兜底补丁"
-            os.rename(a, b)           # 补丁应回退到 os.replace
+            os.rename(a, b)  # 补丁应回退到 os.replace
             assert open(b).read() == "new" and not os.path.exists(a)
-            bootstrap.apply()         # 幂等:不应再包一层
+            bootstrap.apply()  # 幂等:不应再包一层
         finally:
             sys.platform, os.rename, bootstrap._applied = real_platform, real_rename, real_applied
 
@@ -89,8 +90,12 @@ def _shot_call(i):
 
 def test_d_desktop_screenshot_history():
     b64 = base64.b64encode(b"x" * 300).decode()
-    msgs = [_shot_call(1), ToolMessage(content=b64, tool_call_id="c1", name="take_grid_screenshot"),
-            _shot_call(2), ToolMessage(content=b64, tool_call_id="c2", name="take_grid_screenshot")]
+    msgs = [
+        _shot_call(1),
+        ToolMessage(content=b64, tool_call_id="c1", name="take_grid_screenshot"),
+        _shot_call(2),
+        ToolMessage(content=b64, tool_call_id="c2", name="take_grid_screenshot"),
+    ]
     out = da._process_desktop_messages_for_llm(msgs)
     tool_msgs = [m for m in out if isinstance(m, ToolMessage)]
     assert tool_msgs[0].content == da.HISTORICAL_SCREENSHOT_PLACEHOLDER, "历史截图应替换为占位文案"
@@ -108,16 +113,28 @@ def test_e_unanswered_tool_calls():
     msgs = [ai, ToolMessage(content="ok", tool_call_id="1", name="a")]
     pending = da._unanswered_tool_calls(msgs)
     assert [tc["id"] for tc in pending] == ["2"], pending
-    assert da._unanswered_tool_calls([ai, ToolMessage(content="ok", tool_call_id="1", name="a"),
-                                      ToolMessage(content="ok", tool_call_id="2", name="b")]) == []
+    assert (
+        da._unanswered_tool_calls(
+            [
+                ai,
+                ToolMessage(content="ok", tool_call_id="1", name="a"),
+                ToolMessage(content="ok", tool_call_id="2", name="b"),
+            ]
+        )
+        == []
+    )
 
 
 def test_f_sql_hardening():
     prep = sql_tools._prepare_select_sql
     assert prep("SELECT * FROM works;") == "SELECT * FROM works\nLIMIT 50"
-    for bad in ["DELETE FROM works", "SELECT 1; DROP TABLE works",
-                "SELECT * FROM works INTO OUTFILE '/tmp/x'", "select load_file('/etc/passwd')",
-                "SELECT 1 INTO   dumpfile '/tmp/y'"]:
+    for bad in [
+        "DELETE FROM works",
+        "SELECT 1; DROP TABLE works",
+        "SELECT * FROM works INTO OUTFILE '/tmp/x'",
+        "select load_file('/etc/passwd')",
+        "SELECT 1 INTO   dumpfile '/tmp/y'",
+    ]:
         try:
             prep(bad)
         except ValueError:
@@ -126,14 +143,24 @@ def test_f_sql_hardening():
     captured = {}
 
     class _Cur:
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def execute(self, sql): captured["sql"] = sql
-        def fetchall(self): return [{"a": 1}]
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql):
+            captured["sql"] = sql
+
+        def fetchall(self):
+            return [{"a": 1}]
 
     class _Conn:
-        def cursor(self): return _Cur()
-        def close(self): captured["closed"] = True
+        def cursor(self):
+            return _Cur()
+
+        def close(self):
+            captured["closed"] = True
 
     real = sql_tools.pymysql.connect
     sql_tools.pymysql.connect = lambda **kw: (captured.update(kw), _Conn())[1]
@@ -170,16 +197,28 @@ def test_f2_sql_hardening_multiuser():
         "SELECT table_name FROM works w JOIN information_schema.columns c ON 1=1",
     ):
         denied(sql, "System schemas")
-    for sql in ("SELECT user, authentication_string FROM mysql.user", "SELECT * FROM `mysql`.`user`", "select * from MySQL.db"):
+    for sql in (
+        "SELECT user, authentication_string FROM mysql.user",
+        "SELECT * FROM `mysql`.`user`",
+        "select * from MySQL.db",
+    ):
         denied(sql, "System schemas")
-    for sql in ("SELECT * FROM performance_schema.threads", "SELECT * FROM `performance_schema` . `events_statements_current`"):
+    for sql in (
+        "SELECT * FROM performance_schema.threads",
+        "SELECT * FROM `performance_schema` . `events_statements_current`",
+    ):
         denied(sql, "System schemas")
     for sql in ("SELECT * FROM sys.session", "SELECT * FROM sys . host_summary", "SELECT * FROM `sys`.`version`"):
         denied(sql, "System schemas")
 
     # SLEEP( / BENCHMARK( / GET_LOCK(
-    for sql in ("SELECT SLEEP(5)", "select sleep (5)", "SELECT 1 FROM works WHERE SLEEP(1)", "SELECT /*!50000 SLEEP*/(5)",
-                "SELECT /*!50000SLEEP*/ (5)"):
+    for sql in (
+        "SELECT SLEEP(5)",
+        "select sleep (5)",
+        "SELECT 1 FROM works WHERE SLEEP(1)",
+        "SELECT /*!50000 SLEEP*/(5)",
+        "SELECT /*!50000SLEEP*/ (5)",
+    ):
         denied(sql, "SLEEP")
     for sql in ("SELECT BENCHMARK(1000000, MD5('a'))", "select benchmark ( 100, 1 )"):
         denied(sql, "BENCHMARK")
@@ -187,10 +226,19 @@ def test_f2_sql_hardening_multiuser():
         denied(sql, "GET_LOCK")
 
     # FOR UPDATE / LOCK IN SHARE MODE（以及 MySQL 8 的 FOR SHARE）
-    for sql in ("SELECT * FROM works FOR UPDATE", "select * from works for   update", "SELECT * FROM works\nFOR\nUPDATE",
-                "SELECT * FROM works FOR UPDATE NOWAIT", "SELECT * FROM works FOR UPDATE SKIP LOCKED"):
+    for sql in (
+        "SELECT * FROM works FOR UPDATE",
+        "select * from works for   update",
+        "SELECT * FROM works\nFOR\nUPDATE",
+        "SELECT * FROM works FOR UPDATE NOWAIT",
+        "SELECT * FROM works FOR UPDATE SKIP LOCKED",
+    ):
         denied(sql, "Locking reads")
-    for sql in ("SELECT * FROM works LOCK IN SHARE MODE", "select * from works lock  in  share  mode", "SELECT * FROM works FOR SHARE"):
+    for sql in (
+        "SELECT * FROM works LOCK IN SHARE MODE",
+        "select * from works lock  in  share  mode",
+        "SELECT * FROM works FOR SHARE",
+    ):
         denied(sql, "Locking reads")
 
     # 原有规则在注释隔开时同样不被绕过
@@ -222,11 +270,55 @@ def test_g_rag_image_description_dedup():
             summary_file.write_text(summary_content, encoding="utf-8")
 
             # 构造 3 条 source_path 与 image_path 相同、content_type="image_description" 的假命中
-            hit1 = (0.95, {"entity": {"text": "chunk1", "source_path": "summary.md", "chunk_id": "c1", "content_type": "image_description", "image_path": "img.png"}})
-            hit2 = (0.90, {"entity": {"text": "chunk2", "source_path": "summary.md", "chunk_id": "c2", "content_type": "image_description", "image_path": "img.png"}})
-            hit3 = (0.85, {"entity": {"text": "chunk3", "source_path": "summary.md", "chunk_id": "c3", "content_type": "image_description", "image_path": "img.png"}})
+            hit1 = (
+                0.95,
+                {
+                    "entity": {
+                        "text": "chunk1",
+                        "source_path": "summary.md",
+                        "chunk_id": "c1",
+                        "content_type": "image_description",
+                        "image_path": "img.png",
+                    }
+                },
+            )
+            hit2 = (
+                0.90,
+                {
+                    "entity": {
+                        "text": "chunk2",
+                        "source_path": "summary.md",
+                        "chunk_id": "c2",
+                        "content_type": "image_description",
+                        "image_path": "img.png",
+                    }
+                },
+            )
+            hit3 = (
+                0.85,
+                {
+                    "entity": {
+                        "text": "chunk3",
+                        "source_path": "summary.md",
+                        "chunk_id": "c3",
+                        "content_type": "image_description",
+                        "image_path": "img.png",
+                    }
+                },
+            )
             # 混入 1 条 content_type="text" 的命中
-            text_hit = (0.80, {"entity": {"text": "普通文本知识片段", "source_path": "doc.txt", "chunk_id": "c4", "content_type": "text", "image_path": ""}})
+            text_hit = (
+                0.80,
+                {
+                    "entity": {
+                        "text": "普通文本知识片段",
+                        "source_path": "doc.txt",
+                        "chunk_id": "c4",
+                        "content_type": "text",
+                        "image_path": "",
+                    }
+                },
+            )
 
             best_hits = [hit1, hit2, hit3, text_hit]
             context_docs, image_paths = _build_context(best_hits)
@@ -388,8 +480,6 @@ def test_k_neo4j_schema_constraints():
     b.close()
 
 
-
-
 def test_l1_webpage_extract_and_truncate():
     """L1 Tavily Extract 正常提取与截断验证"""
     import asyncio
@@ -413,10 +503,13 @@ def test_l1_webpage_extract_and_truncate():
         assert body["urls"] == ["https://example.com/test-article"]
         assert body["extract_depth"] == "basic"
         assert body["format"] == "markdown"
-        return httpx.Response(200, json={
-            "results": [{"url": "https://example.com/test-article", "raw_content": long_md}],
-            "failed_results": []
-        })
+        return httpx.Response(
+            200,
+            json={
+                "results": [{"url": "https://example.com/test-article", "raw_content": long_md}],
+                "failed_results": [],
+            },
+        )
 
     try:
         config.TAVILY_API_KEY = "mock_tavily_key"
@@ -448,16 +541,18 @@ def test_l2_webpage_failed_results():
     orig_client = browser_service._http_client
 
     def handler_failed(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "results": [],
-            "failed_results": [{"url": "https://example.com/failed", "error": "Failed to retrieve content"}]
-        })
+        return httpx.Response(
+            200,
+            json={
+                "results": [],
+                "failed_results": [{"url": "https://example.com/failed", "error": "Failed to retrieve content"}],
+            },
+        )
 
     def handler_empty(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "results": [{"url": "https://example.com/empty", "raw_content": "   "}],
-            "failed_results": []
-        })
+        return httpx.Response(
+            200, json={"results": [{"url": "https://example.com/empty", "raw_content": "   "}], "failed_results": []}
+        )
 
     try:
         config.TAVILY_API_KEY = "mock_tavily_key"
@@ -688,9 +783,14 @@ def test_n_browser_client_selection():
     from app.infra import browser_service
 
     names = (
-        "BROWSER_VLM_PROVIDER", "BROWSER_VLM_MODEL", "GEMINI_API_KEY",
-        "MAGPIE_API_KEY", "MAGPIE_BASE_URL", "MAGPIE_MAX_TOKENS",
-        "MAGPIE_TIMEOUT_SECONDS", "MAGPIE_MAX_RETRIES",
+        "BROWSER_VLM_PROVIDER",
+        "BROWSER_VLM_MODEL",
+        "GEMINI_API_KEY",
+        "MAGPIE_API_KEY",
+        "MAGPIE_BASE_URL",
+        "MAGPIE_MAX_TOKENS",
+        "MAGPIE_TIMEOUT_SECONDS",
+        "MAGPIE_MAX_RETRIES",
     )
     original = {name: getattr(config, name) for name in names}
     try:

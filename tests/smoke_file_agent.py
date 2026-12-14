@@ -4,6 +4,7 @@ tests/smoke_file_agent.py
 FileAgent 离线冒烟测试套件（无外部依赖、无需 API Key、无需 Docker/网络）。
 覆盖 Group A (A1-A6) 与 Group B (B1-B14)。
 """
+
 import os
 import sys
 import tempfile
@@ -59,6 +60,7 @@ register_harness_profile(
 
 class ScriptedModel(BaseChatModel):
     """按脚本依次返回 AIMessage；bind_tools 返回自身并记录工具名。"""
+
     script: list[AIMessage]
     idx: int = 0
     seen_tools: list = []
@@ -87,10 +89,12 @@ from typing_extensions import TypedDict
 class _S(TypedDict):
     messages: Annotated[list[BaseMessage], operator.add]
 
+
 def desktop_like():
     def node(state):
         d = interrupt("桌面高危操作，请回复 Y/N")
         return {"messages": [AIMessage(content=f"desktop 决定={d}")]}
+
     g = StateGraph(_S)
     g.add_node("n", node)
     g.add_edge(START, "n")
@@ -102,6 +106,7 @@ def desktop_like():
 # Group A: 直接 invoke FileAgent runnable (读工具，不触发 HITL)
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_a1_tool_whitelist():
     """A1 工具白名单：fam.seen_tools[0] 恰好等于白名单，不含 delete/execute。"""
     with tempfile.TemporaryDirectory() as td:
@@ -110,7 +115,17 @@ def test_a1_tool_whitelist():
         runnable.invoke({"messages": [HumanMessage(content="hi")]})
         assert len(fam.seen_tools) > 0, "bind_tools 未被调用"
         actual = set(fam.seen_tools[0])
-        expected = {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "move_file", "create_directory", "run_host_command"}
+        expected = {
+            "ls",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "glob",
+            "grep",
+            "move_file",
+            "create_directory",
+            "run_host_command",
+        }
         assert actual == expected, f"工具集不匹配: actual={actual}, expected={expected}"
         assert "delete" not in actual, "delete 不应存在"
         assert "execute" not in actual, "execute 不应存在"
@@ -126,15 +141,22 @@ def test_a2_read_operations():
         (root / "big.txt").write_text("\n".join(f"line {i}" for i in range(5000)), encoding="utf-8")
 
         script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "ls", "args": {"path": "workspace"}, "id": "c1"},
-                {"name": "ls", "args": {"path": "/workspace/中文目录"}, "id": "c2"},
-                {"name": "glob", "args": {"pattern": "**/*", "path": "workspace"}, "id": "c3"},
-                {"name": "read_file", "args": {"file_path": "workspace/中文目录/笔记.txt"}, "id": "c4"},
-                {"name": "read_file", "args": {"file_path": "/workspace/中文目录/笔记.txt"}, "id": "c5"},
-                {"name": "read_file", "args": {"file_path": "workspace\\中文目录\\笔记.txt"}, "id": "c6"},
-                {"name": "read_file", "args": {"file_path": "workspace/big.txt", "offset": 4990, "limit": 5}, "id": "c7"},
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "ls", "args": {"path": "workspace"}, "id": "c1"},
+                    {"name": "ls", "args": {"path": "/workspace/中文目录"}, "id": "c2"},
+                    {"name": "glob", "args": {"pattern": "**/*", "path": "workspace"}, "id": "c3"},
+                    {"name": "read_file", "args": {"file_path": "workspace/中文目录/笔记.txt"}, "id": "c4"},
+                    {"name": "read_file", "args": {"file_path": "/workspace/中文目录/笔记.txt"}, "id": "c5"},
+                    {"name": "read_file", "args": {"file_path": "workspace\\中文目录\\笔记.txt"}, "id": "c6"},
+                    {
+                        "name": "read_file",
+                        "args": {"file_path": "workspace/big.txt", "offset": 4990, "limit": 5},
+                        "id": "c7",
+                    },
+                ],
+            ),
             AIMessage(content="finished reading"),
         ]
         fam = ScriptedModel(script=script)
@@ -158,9 +180,10 @@ def test_a3_path_traversal():
     """A3 越界：read_file('workspace/../../etc/passwd') status == 'error'，含 'traversal'。"""
     with tempfile.TemporaryDirectory() as td:
         script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "read_file", "args": {"file_path": "workspace/../../etc/passwd"}, "id": "c1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "read_file", "args": {"file_path": "workspace/../../etc/passwd"}, "id": "c1"}],
+            ),
             AIMessage(content="done"),
         ]
         fam = ScriptedModel(script=script)
@@ -174,6 +197,7 @@ def test_a3_path_traversal():
 
 def test_a4_large_tool_results_isolation():
     """A4 不污染：工具结果巨大时落盘到虚拟 state，磁盘无 large_tool_results 文件。"""
+
     @tool
     def huge() -> str:
         """返回超大输出。"""
@@ -198,7 +222,9 @@ def test_a4_large_tool_results_isolation():
         assert len(disk_files) == 0, f"真实磁盘上发现了 large_tool_results 文件: {disk_files}"
         # 验证内存 state 中包含 large_tool_results
         files = out.get("files", {})
-        assert any("large_tool_results" in str(k) for k in files.keys()), f"state['files'] 中缺少 large_tool_results: {files.keys()}"
+        assert any("large_tool_results" in str(k) for k in files.keys()), (
+            f"state['files'] 中缺少 large_tool_results: {files.keys()}"
+        )
 
 
 def test_a5_auto_approved_command_runs_directly():
@@ -230,11 +256,10 @@ def test_a6_timeout_validation():
 # Group B: 挂在 create_deep_agent 主图里 (带 MemorySaver 与 HITL 中断恢复)
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _build_main_deep_agent(main_model, file_model, workspace_dir, checkpointer=None, extra_subagents=None):
     fa_runnable = file_agent.build_file_agent_runnable(file_model, "FileAgent prompt", workspace_dir)
-    subagents = [
-        CompiledSubAgent(name="FileAgent", description="本地文件专家", runnable=fa_runnable)
-    ]
+    subagents = [CompiledSubAgent(name="FileAgent", description="本地文件专家", runnable=fa_runnable)]
     if extra_subagents:
         subagents.extend(extra_subagents)
     return create_deep_agent(
@@ -249,15 +274,25 @@ def test_b1_approve():
     for mode in ("plain_dict", "id_mapped"):
         with tempfile.TemporaryDirectory() as td:
             main_script = [
-                AIMessage(content="", tool_calls=[
-                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"}
-                ]),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"}
+                    ],
+                ),
                 AIMessage(content="主任务已完成"),
             ]
             fa_script = [
-                AIMessage(content="", tool_calls=[
-                    {"name": "write_file", "args": {"file_path": "workspace/a/b/新建.txt", "content": "测试内容"}, "id": "w1"}
-                ]),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "write_file",
+                            "args": {"file_path": "workspace/a/b/新建.txt", "content": "测试内容"},
+                            "id": "w1",
+                        }
+                    ],
+                ),
                 AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n写入成功"),
             ]
             main_m = ScriptedModel(script=main_script)
@@ -289,22 +324,34 @@ def test_b1_approve():
             # 验证 task 结果包含第二条脚本文本
             msgs = res["messages"]
             tool_msgs = [m for m in msgs if isinstance(m, ToolMessage) and getattr(m, "name", "") == "task"]
-            assert any("【内部专家汇报 - 来源：FileAgent】" in str(m.content) for m in tool_msgs), "task 工具返回中缺失专家汇报"
+            assert any("【内部专家汇报 - 来源：FileAgent】" in str(m.content) for m in tool_msgs), (
+                "task 工具返回中缺失专家汇报"
+            )
 
 
 def test_b2_reject():
     """B2 reject：用 hitl.build_resume(state, 'N') → 没有文件产生，idx 仍为 2。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="主管处理拒绝"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "write_file", "args": {"file_path": "workspace/拒绝.txt", "content": "不要写入"}, "id": "w1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "write_file",
+                        "args": {"file_path": "workspace/拒绝.txt", "content": "不要写入"},
+                        "id": "w1",
+                    }
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n被拒绝退出"),
         ]
         main_m = ScriptedModel(script=main_script)
@@ -328,15 +375,21 @@ def test_b3_edit():
     """B3 edit：edited_action 把路径改成 'workspace/改过.txt' → 文件落在 <ws>/改过.txt。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="完成"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "write_file", "args": {"file_path": "workspace/原路径.txt", "content": "内容"}, "id": "w1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "write_file", "args": {"file_path": "workspace/原路径.txt", "content": "内容"}, "id": "w1"}
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n完成"),
         ]
         main_m = ScriptedModel(script=main_script)
@@ -374,16 +427,22 @@ def test_b4_multiple_write_files_in_one_message():
     """B4 一条 AIMessage 含两个 write_file：1 个 interrupt、2 个 action_requests；build_resume 产生 2 个 decisions；两个都写出。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "批量写"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "批量写"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="批量完成"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "write_file", "args": {"file_path": "workspace/f1.txt", "content": "aaa"}, "id": "w1"},
-                {"name": "write_file", "args": {"file_path": "workspace/f2.txt", "content": "bbb"}, "id": "w2"},
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "write_file", "args": {"file_path": "workspace/f1.txt", "content": "aaa"}, "id": "w1"},
+                    {"name": "write_file", "args": {"file_path": "workspace/f2.txt", "content": "bbb"}, "id": "w2"},
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n两文件均完成"),
         ]
         main_m = ScriptedModel(script=main_script)
@@ -414,15 +473,25 @@ def test_b5_unprefixed_path():
     """B5 不带前缀的路径：write_file('notes/无前缀.txt') 批准后落在 <ws>/notes/无前缀.txt。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写无前缀"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写无前缀"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="完成"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "write_file", "args": {"file_path": "notes/无前缀.txt", "content": "无前缀内容"}, "id": "w1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "write_file",
+                        "args": {"file_path": "notes/无前缀.txt", "content": "无前缀内容"},
+                        "id": "w1",
+                    }
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n完成"),
         ]
         main_m = ScriptedModel(script=main_script)
@@ -449,15 +518,28 @@ def test_b6_move_file_and_create_directory():
 
         # 1. 正常移动到 archive_trash
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "移动"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "移动"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="已移动"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "move_file", "args": {"source": "/workspace/source.txt", "destination": "/workspace/archive_trash/source.txt"}, "id": "m1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "move_file",
+                        "args": {
+                            "source": "/workspace/source.txt",
+                            "destination": "/workspace/archive_trash/source.txt",
+                        },
+                        "id": "m1",
+                    }
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n移动成功"),
         ]
         agent = _build_main_deep_agent(ScriptedModel(script=main_script), ScriptedModel(script=fa_script), td)
@@ -473,15 +555,19 @@ def test_b6_move_file_and_create_directory():
 
         # 2. create_directory 批准后目录存在
         main_s2 = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "建目录"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "建目录"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="已建"),
         ]
         fa_s2 = [
-            AIMessage(content="", tool_calls=[
-                {"name": "create_directory", "args": {"path": "/workspace/sub/dir"}, "id": "cd1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_directory", "args": {"path": "/workspace/sub/dir"}, "id": "cd1"}],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n目录已创建"),
         ]
         agent2 = _build_main_deep_agent(ScriptedModel(script=main_s2), ScriptedModel(script=fa_s2), td)
@@ -508,15 +594,25 @@ def test_b7_hitl_warning_formatting():
     """B7 hitl.format_hitl_warning(state) 输出包含工具名、目标路径与 '回复 Y 允许'；移动类显示 'source -> destination'。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "操作"}, "id": "t1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "操作"}, "id": "t1"}
+                ],
+            ),
             AIMessage(content="完成"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "move_file", "args": {"source": "/workspace/a.txt", "destination": "/workspace/b.txt"}, "id": "m1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "move_file",
+                        "args": {"source": "/workspace/a.txt", "destination": "/workspace/b.txt"},
+                        "id": "m1",
+                    }
+                ],
+            ),
             AIMessage(content="完成"),
         ]
         agent = _build_main_deep_agent(ScriptedModel(script=main_script), ScriptedModel(script=fa_script), td)
@@ -534,16 +630,26 @@ def test_b8_parallel_interrupts():
     """B8 并行中断：同时派 FileAgent 和 DesktopAgent，2 个中断；直接 resume='Y' 抛 RuntimeError；用 build_resume 正常恢复。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"},
-                {"name": "task", "args": {"subagent_type": "DesktopAgent", "description": "桌面操作"}, "id": "t2"},
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t1"},
+                    {"name": "task", "args": {"subagent_type": "DesktopAgent", "description": "桌面操作"}, "id": "t2"},
+                ],
+            ),
             AIMessage(content="双任务完成"),
         ]
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "write_file", "args": {"file_path": "workspace/parallel.txt", "content": "parallel_ok"}, "id": "w1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "write_file",
+                        "args": {"file_path": "workspace/parallel.txt", "content": "parallel_ok"},
+                        "id": "w1",
+                    }
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n并行写入成功"),
         ]
         desktop_sub = CompiledSubAgent(name="DesktopAgent", description="桌面专家", runnable=desktop_like())
@@ -585,19 +691,32 @@ def test_b9_global_profile_isolation():
     """B9 全局 profile 不受影响：声明式子 Agent seen_tools 无写工具，FileAgent 有写工具且触发 interrupt。"""
     with tempfile.TemporaryDirectory() as td:
         main_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "NormalAgent", "description": "查东西"}, "id": "t1"}
-            ]),
-            AIMessage(content="", tool_calls=[
-                {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t2"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "NormalAgent", "description": "查东西"}, "id": "t1"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "task", "args": {"subagent_type": "FileAgent", "description": "写文件"}, "id": "t2"}
+                ],
+            ),
             AIMessage(content="全流程完成"),
         ]
         normal_m = ScriptedModel(script=[AIMessage(content="normal subagent done")])
         fa_script = [
-            AIMessage(content="", tool_calls=[
-                {"name": "write_file", "args": {"file_path": "workspace/profile_test.txt", "content": "isolated"}, "id": "w1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "write_file",
+                        "args": {"file_path": "workspace/profile_test.txt", "content": "isolated"},
+                        "id": "w1",
+                    }
+                ],
+            ),
             AIMessage(content="【内部专家汇报 - 来源：FileAgent】\n完成"),
         ]
         fa_m = ScriptedModel(script=fa_script)
@@ -632,13 +751,17 @@ def test_b9_global_profile_isolation():
         # 断言主 Agent 与声明式子 Agent 不暴露写/删工具
         assert len(main_m.seen_tools) > 0
         main_tools = set(main_m.seen_tools[0])
-        assert not (main_tools & {"write_file", "edit_file", "delete", "execute", "ls", "glob", "grep"}), f"主 Agent 包含了被排除工具: {main_tools}"
+        assert not (main_tools & {"write_file", "edit_file", "delete", "execute", "ls", "glob", "grep"}), (
+            f"主 Agent 包含了被排除工具: {main_tools}"
+        )
         assert "run_host_command" not in main_tools, f"主 Agent 不应有 run_host_command: {main_tools}"
         assert "read_file" in main_tools, f"主 Agent 缺失 read_file: {main_tools}"
 
         assert len(normal_m.seen_tools) > 0
         normal_tools = set(normal_m.seen_tools[0])
-        assert not (normal_tools & {"write_file", "edit_file", "delete", "execute", "ls", "glob", "grep"}), f"声明式子 Agent 包含了被排除工具: {normal_tools}"
+        assert not (normal_tools & {"write_file", "edit_file", "delete", "execute", "ls", "glob", "grep"}), (
+            f"声明式子 Agent 包含了被排除工具: {normal_tools}"
+        )
         assert "run_host_command" not in normal_tools, f"声明式子 Agent 不应有 run_host_command: {normal_tools}"
         assert "read_file" in normal_tools, f"声明式子 Agent 缺失 read_file: {normal_tools}"
 
@@ -654,9 +777,10 @@ def test_b9_global_profile_isolation():
 def _host_flow(td, tool_name, args, thread_id):
     """派 FileAgent 调一次指定工具；返回 (agent, cfg, fa_model, state)。"""
     main_script = [
-        AIMessage(content="", tool_calls=[
-            {"name": "task", "args": {"subagent_type": "FileAgent", "description": "执行"}, "id": "t1"}
-        ]),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "task", "args": {"subagent_type": "FileAgent", "description": "执行"}, "id": "t1"}],
+        ),
         AIMessage(content="完成"),
     ]
     fa_script = [
@@ -690,7 +814,8 @@ def test_b11_host_command_reject():
     """B11 run_host_command 拒绝：命令不执行，模型仍只被调用 2 次。"""
     with tempfile.TemporaryDirectory() as td:
         agent, cfg, fa_m, state = _host_flow(
-            td, "run_host_command", {"command": "echo approved_ok > host_marker.txt"}, "b11")
+            td, "run_host_command", {"command": "echo approved_ok > host_marker.txt"}, "b11"
+        )
         assert hitl.has_pending_interrupts(state)
         agent.invoke(Command(resume=hitl.build_resume(state, "N")), config=cfg)
         assert not (Path(td) / "host_marker.txt").exists(), "拒绝后命令不应执行"
@@ -733,13 +858,15 @@ def test_b14_prompt_content():
 
         content = "echo PWNED_PREVIEW"
         _a, _c, _m, state = _host_flow(
-            td, "write_file", {"file_path": "workspace/run.bat", "content": content}, "b14_w")
+            td, "write_file", {"file_path": "workspace/run.bat", "content": content}, "b14_w"
+        )
         warning = hitl.format_hitl_warning(state)
         assert content in warning and "内容预览" in warning, warning
 
         long_content = "A" * 400
         _a, _c, _m, state = _host_flow(
-            td, "write_file", {"file_path": "workspace/long.txt", "content": long_content}, "b14_l")
+            td, "write_file", {"file_path": "workspace/long.txt", "content": long_content}, "b14_l"
+        )
         warning = hitl.format_hitl_warning(state)
         assert "A" * 300 + "…" in warning, warning
         assert "A" * 301 not in warning, "预览不应超过 300 个字符"
@@ -749,6 +876,7 @@ def test_b14_prompt_content():
 # ══════════════════════════════════════════════════════════════════════════════
 # Group C: MarkItDown 工具包装与路径/安全校验
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_c1_markitdown_normalize_uri():
     """C1: markitdown normalize_uri 合法映射与安全越界拦截。"""
@@ -807,6 +935,7 @@ def test_c2_markitdown_build_tools_and_mounting():
         test_file.write_bytes(b"%PDF-1.4 dummy")
 
         called_with = []
+
         async def mock_convert(uri: str) -> str:
             called_with.append(uri)
             return "# Mocked Markdown Content"
@@ -874,8 +1003,12 @@ def test_c3_markitdown_edge_and_ssrf():
                 return e
 
         allowed = [
-            "file://localhost/workspace/报告/a.pdf", "file:/workspace/报告/a.pdf", "FILE:///workspace/报告/a.pdf",
-            "/WORKSPACE/报告/a.pdf", "workspace\\报告\\a.pdf", "  /workspace/报告/a.pdf  ",
+            "file://localhost/workspace/报告/a.pdf",
+            "file:/workspace/报告/a.pdf",
+            "FILE:///workspace/报告/a.pdf",
+            "/WORKSPACE/报告/a.pdf",
+            "workspace\\报告\\a.pdf",
+            "  /workspace/报告/a.pdf  ",
             "file:///workspace/%E6%8A%A5%E5%91%8A/a.pdf",
         ]
         for raw in allowed:
@@ -883,17 +1016,26 @@ def test_c3_markitdown_edge_and_ssrf():
             assert res == expected_uri, f"应放行: {raw!r} -> {res!r}"
 
         denied = [
-            "file:///workspace/%2e%2e/%2e%2e/etc/passwd", "workspace\\..\\..\\etc\\passwd",
-            "C:win.ini", "javascript:alert(1)", "ftp://x/a.pdf",
-            "/workspace/dir_only", "workspace/不存在的文件.pdf",
+            "file:///workspace/%2e%2e/%2e%2e/etc/passwd",
+            "workspace\\..\\..\\etc\\passwd",
+            "C:win.ini",
+            "javascript:alert(1)",
+            "ftp://x/a.pdf",
+            "/workspace/dir_only",
+            "workspace/不存在的文件.pdf",
         ]
         for raw in denied:
             res = asyncio.run(run(raw))
             assert isinstance(res, ValueError), f"应拒绝: {raw!r} -> {res!r}"
 
         # UNC / 设备路径必须在 resolve() 之前就被拒绝（错误信息里要有 UNC 字样，证明走的是早期拦截）
-        for raw in ["//evil.com/share/a.pdf", "\\\\evil.com\\share\\a.pdf", "file:////evil.com/share/a.pdf",
-                    "\\\\?\\C:\\Windows\\win.ini", "//workspace/a.pdf"]:
+        for raw in [
+            "//evil.com/share/a.pdf",
+            "\\\\evil.com\\share\\a.pdf",
+            "file:////evil.com/share/a.pdf",
+            "\\\\?\\C:\\Windows\\win.ini",
+            "//workspace/a.pdf",
+        ]:
             res = asyncio.run(run(raw))
             assert isinstance(res, ValueError) and "UNC" in str(res), f"UNC/设备路径应被早期拦截: {raw!r} -> {res!r}"
 
@@ -910,10 +1052,19 @@ def test_c3_markitdown_edge_and_ssrf():
                 assert isinstance(res, ValueError), f"符号链接逃逸未被拦截: {res!r}"
 
         # allow_http=True：内网 / 本机 / 元数据 / 混淆写法 / 带账号密码 / 无法解析的域名，全部应以 ValueError 拒绝
-        for raw in ["http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://10.0.0.5/", "http://[::1]/",
-                    "http://localhost:8000/x", "http://user:pw@example.com/", "http://[::ffff:127.0.0.1]/",
-                    "http://0.0.0.0/", "http://2130706433/", "http://0x7f.0.0.1/",
-                    "http://nonexistent-host.invalid/a.pdf"]:
+        for raw in [
+            "http://127.0.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/",
+            "http://[::1]/",
+            "http://localhost:8000/x",
+            "http://user:pw@example.com/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://0.0.0.0/",
+            "http://2130706433/",
+            "http://0x7f.0.0.1/",
+            "http://nonexistent-host.invalid/a.pdf",
+        ]:
             res = asyncio.run(run(raw, allow_http=True))
             assert isinstance(res, ValueError), f"allow_http=True 时应以 ValueError 拒绝: {raw!r} -> {res!r}"
 

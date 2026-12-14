@@ -24,6 +24,7 @@ from app.utils.text import extract_text
 if sys.platform == "win32":
     try:
         import ctypes
+
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_ulong()
@@ -211,17 +212,14 @@ def _format_preview(obj: Any, max_chars: int | None = None) -> str:
 
         # 多模态列表检测
         if isinstance(obj, list):
-            has_image = any(
-                isinstance(x, dict) and (x.get("type") == "image_url" or "image_url" in x)
-                for x in obj
-            )
+            has_image = any(isinstance(x, dict) and (x.get("type") == "image_url" or "image_url" in x) for x in obj)
             if has_image:
                 img_count = sum(
-                    1 for x in obj
-                    if isinstance(x, dict) and (x.get("type") == "image_url" or "image_url" in x)
+                    1 for x in obj if isinstance(x, dict) and (x.get("type") == "image_url" or "image_url" in x)
                 )
                 text_parts = [
-                    str(x.get("text", "")) for x in obj
+                    str(x.get("text", ""))
+                    for x in obj
                     if isinstance(x, dict) and x.get("type") == "text" and x.get("text")
                 ]
                 text_summary = " ".join(text_parts).strip()
@@ -327,8 +325,13 @@ def _identify_agent(messages: Any, metadata: dict[str, Any] | None, serialized: 
         if agent_match:
             candidate = agent_match.group(1)
             if candidate in (
-                "KnowledgeAgent", "FileAgent", "MapAgent", "CodeAgent",
-                "MediaAgent", "BrowserAgent", "DesktopAgent"
+                "KnowledgeAgent",
+                "FileAgent",
+                "MapAgent",
+                "CodeAgent",
+                "MediaAgent",
+                "BrowserAgent",
+                "DesktopAgent",
             ):
                 return candidate
         if "KnowledgeAgent" in corpus and "知识百科专家" in corpus:
@@ -339,9 +342,13 @@ def _identify_agent(messages: Any, metadata: dict[str, Any] | None, serialized: 
             checkpoint_ns = str(metadata.get("checkpoint_ns", ""))
             node = str(metadata.get("langgraph_node", ""))
             for role in (
-                "FileAgent", "DesktopAgent", "BrowserAgent",
-                "KnowledgeAgent", "MapAgent", "CodeAgent",
-                "MediaAgent"
+                "FileAgent",
+                "DesktopAgent",
+                "BrowserAgent",
+                "KnowledgeAgent",
+                "MapAgent",
+                "CodeAgent",
+                "MediaAgent",
             ):
                 if role in checkpoint_ns or role in node:
                     return role
@@ -494,21 +501,23 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             # 1b. 落盘结构化指标（独立于 CLI_DEBUG，异常在 _append_metric 内吞掉）
             numbers = _usage_numbers(usage)
             tool_calls = getattr(message, "tool_calls", None) or []
-            _append_metric({
-                "type": "llm",
-                "ts": time.time(),
-                "dur": round(elapsed, 3),
-                "agent": agent_name,
-                "model": info.get("model", "unknown-model"),
-                "ns": info.get("ns", ""),
-                "thread": info.get("thread", ""),
-                "user": info.get("user", ""),
-                "run_id": str(run_id),
-                "parent_run_id": str(parent_run_id) if parent_run_id else "",
-                "has_tool_calls": bool(tool_calls),
-                "tool_names": [str(tc.get("name", "")) for tc in tool_calls if isinstance(tc, dict)],
-                **numbers,
-            })
+            _append_metric(
+                {
+                    "type": "llm",
+                    "ts": time.time(),
+                    "dur": round(elapsed, 3),
+                    "agent": agent_name,
+                    "model": info.get("model", "unknown-model"),
+                    "ns": info.get("ns", ""),
+                    "thread": info.get("thread", ""),
+                    "user": info.get("user", ""),
+                    "run_id": str(run_id),
+                    "parent_run_id": str(parent_run_id) if parent_run_id else "",
+                    "has_tool_calls": bool(tool_calls),
+                    "tool_names": [str(tc.get("name", "")) for tc in tool_calls if isinstance(tc, dict)],
+                    **numbers,
+                }
+            )
 
             if not is_debug_enabled():
                 return
@@ -602,7 +611,10 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                     resp_meta = getattr(message, "response_metadata", {}) or {}
                     finish_reason = gen_info.get("finish_reason") or resp_meta.get("finish_reason")
                     if finish_reason:
-                        print(f"{FG_YELLOW}⚠️  [{agent_name} 未产生文本回复 | finish_reason={finish_reason}]{RESET}", flush=True)
+                        print(
+                            f"{FG_YELLOW}⚠️  [{agent_name} 未产生文本回复 | finish_reason={finish_reason}]{RESET}",
+                            flush=True,
+                        )
         except Exception:
             pass
 
@@ -651,9 +663,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             if not is_debug_enabled():
                 return
             tool_name = (
-                (serialized.get("name") if isinstance(serialized, dict) else None)
-                or kwargs.get("name")
-                or "Tool"
+                (serialized.get("name") if isinstance(serialized, dict) else None) or kwargs.get("name") or "Tool"
             )
             params = inputs if inputs is not None else input_str
             subagent = None
@@ -802,14 +812,16 @@ def log_hitl_status(event_type: str, detail: str = "") -> None:
 def log_turn_end(reply_text: str, image_count: int, awaiting_approval: bool, elapsed: float) -> None:
     """打印本轮处理完毕的总耗时、发件箱图片数与最终回复预览横幅"""
     try:
-        _append_metric({
-            "type": "turn",
-            "ts": time.time(),
-            "dur": round(float(elapsed), 3),
-            "image_count": int(image_count or 0),
-            "awaiting_approval": bool(awaiting_approval),
-            "reply_chars": len(reply_text or ""),
-        })
+        _append_metric(
+            {
+                "type": "turn",
+                "ts": time.time(),
+                "dur": round(float(elapsed), 3),
+                "image_count": int(image_count or 0),
+                "awaiting_approval": bool(awaiting_approval),
+                "reply_chars": len(reply_text or ""),
+            }
+        )
         if not is_debug_enabled():
             return
         status_str = "等待人工授权" if awaiting_approval else "正常结束"

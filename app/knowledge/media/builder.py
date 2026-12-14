@@ -125,22 +125,16 @@ class MediaDataBuilder:
             schema.add_field(field_name="text", datatype=DataType.VARCHAR, max_length=65535)
 
             index_params = self.client.prepare_index_params()
-            index_params.add_index(
-                field_name="vector",
-                metric_type="IP",
-                index_type="FLAT"
-            )
+            index_params.add_index(field_name="vector", metric_type="IP", index_type="FLAT")
             index_params.add_index(
                 field_name="sparse_vector",
                 metric_type="IP",
                 index_type="SPARSE_INVERTED_INDEX",
-                params={"drop_ratio_build": 0.2}
+                params={"drop_ratio_build": 0.2},
             )
 
             self.client.create_collection(
-                collection_name=self.collection_name,
-                schema=schema,
-                index_params=index_params
+                collection_name=self.collection_name, schema=schema, index_params=index_params
             )
             logger.info(f"✅ 混合检索媒体集合与双路索引已在 Windows 本地一键初始化成功！")
         else:
@@ -152,7 +146,7 @@ class MediaDataBuilder:
         all_texts = []
 
         logger.info("First pass: collecting texts for BM25 fitting...")
-        with open(file_path, encoding='utf-8') as f:
+        with open(file_path, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     row = json.loads(line)
@@ -166,7 +160,7 @@ class MediaDataBuilder:
         logger.info("BM25 model saved.")
 
         logger.info("Second pass: batch insert...")
-        with open(file_path, encoding='utf-8') as f:
+        with open(file_path, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     records.append(json.loads(line))
@@ -182,9 +176,9 @@ class MediaDataBuilder:
         logger.info("Data building complete.")
 
     def _format_text(self, row: dict[str, Any]) -> str:
-        actresses_str = ", ".join(row.get('actresses', []))
-        actors_str = ", ".join(row.get('actors', []))
-        tags_str = ", ".join(row.get('tags', []))
+        actresses_str = ", ".join(row.get("actresses", []))
+        actors_str = ", ".join(row.get("actors", []))
+        tags_str = ", ".join(row.get("tags", []))
         return f"[作品] 编号: {row.get('code', '')} | 标题: {row.get('title', '')} | 女优: {actresses_str} | 男优: {actors_str} | 标签: {tags_str}"
 
     def _process_batch(self, batch: list[dict[str, Any]]):
@@ -238,13 +232,13 @@ class MediaDataBuilder:
         texts = []
 
         for row in batch:
-            actresses_str = ", ".join(row.get('actresses', []))
-            actors_str = ", ".join(row.get('actors', []))
-            tags_str = ", ".join(row.get('tags', []))
+            actresses_str = ", ".join(row.get("actresses", []))
+            actors_str = ", ".join(row.get("actors", []))
+            tags_str = ", ".join(row.get("tags", []))
             text = self._format_text(row)
 
-            codes.append(row.get('code', ''))
-            titles.append(row.get('title', ''))
+            codes.append(row.get("code", ""))
+            titles.append(row.get("title", ""))
             actresses_list.append(actresses_str)
             actors_list.append(actors_str)
             tags_list.append(tags_str)
@@ -262,7 +256,9 @@ class MediaDataBuilder:
         sparse_matrices = models.av_bm25_ef.encode_documents(texts)
 
         if not vectors or sparse_matrices is None:
-            raise ValueError(f"Embedding failed: vectors is {type(vectors)}, sparse_matrices is {type(sparse_matrices)}")
+            raise ValueError(
+                f"Embedding failed: vectors is {type(vectors)}, sparse_matrices is {type(sparse_matrices)}"
+            )
 
         data = []
         for i in range(len(texts)):
@@ -275,16 +271,18 @@ class MediaDataBuilder:
             else:
                 sp_dict = {int(k): float(v) for k, v in zip(indices, values, strict=True)}
 
-            data.append({
-                "code": codes[i],
-                "title": titles[i],
-                "actresses": actresses_list[i],
-                "actors": actors_list[i],
-                "tags": tags_list[i],
-                "text": texts[i],
-                "vector": vectors[i],
-                "sparse_vector": sp_dict
-            })
+            data.append(
+                {
+                    "code": codes[i],
+                    "title": titles[i],
+                    "actresses": actresses_list[i],
+                    "actors": actors_list[i],
+                    "tags": tags_list[i],
+                    "text": texts[i],
+                    "vector": vectors[i],
+                    "sparse_vector": sp_dict,
+                }
+            )
 
         self.client.insert(collection_name=self.collection_name, data=data)
 

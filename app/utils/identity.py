@@ -25,7 +25,7 @@ _CLI_PREFIX = "cli-"
 class Identity:
     user_id: str
     is_owner: bool
-    raw_id: str          # 平台原始 ID，仅用于显示
+    raw_id: str  # 平台原始 ID，仅用于显示
 
 
 def owner_identity(raw_id: str = "cli") -> Identity:
@@ -43,7 +43,7 @@ def resolve_platform_user(raw_id: str) -> Identity:
     """QQ 官方机器人的 user_openid -> Identity。格式不合法抛 ValueError。"""
     if not isinstance(raw_id, str) or not _PLATFORM_ID_RE.fullmatch(raw_id):
         raise ValueError("平台用户 ID 格式不合法")
-    if raw_id in config.OWNER_USER_IDS:        # 每次现读，不在 import 时拷贝
+    if raw_id in config.OWNER_USER_IDS:  # 每次现读，不在 import 时拷贝
         return Identity(user_id=OWNER_USER_ID, is_owner=True, raw_id=raw_id)
     return Identity(user_id=raw_id, is_owner=False, raw_id=raw_id)
 
@@ -56,7 +56,7 @@ def validate_user_id(user_id: str) -> str:
     if isinstance(user_id, str):
         if user_id == OWNER_USER_ID or _PLATFORM_ID_RE.fullmatch(user_id):
             return user_id
-        if user_id.startswith(_CLI_PREFIX) and _CLI_NAME_RE.fullmatch(user_id[len(_CLI_PREFIX):]):
+        if user_id.startswith(_CLI_PREFIX) and _CLI_NAME_RE.fullmatch(user_id[len(_CLI_PREFIX) :]):
             return user_id
     raise ValueError(f"非法的 user_id: {user_id!r:.80}")
 

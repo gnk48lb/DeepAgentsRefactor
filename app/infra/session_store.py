@@ -30,8 +30,12 @@ from app.utils.identity import OWNER_USER_ID, validate_user_id
 
 # 这两类事件是“入站”：它们会驱动一次 wake，处理完后由 mark_processed 推进游标
 INBOUND_EVENT_TYPES = ("user_message", "approval")
-EVENT_FILE_UPLOADED = "file_uploaded"   # 用户上传文件的记录：不是入站事件（不触发 wake、不进 pending），只给回溯与"未消费文件"判断用
-EVENT_SCHEDULED_PUSH = "scheduled_push"  # 系统按定时任务主动推给用户的内容：同样不是入站事件，给回溯与“接着聊刚才那条提醒”用
+EVENT_FILE_UPLOADED = (
+    "file_uploaded"  # 用户上传文件的记录：不是入站事件（不触发 wake、不进 pending），只给回溯与"未消费文件"判断用
+)
+EVENT_SCHEDULED_PUSH = (
+    "scheduled_push"  # 系统按定时任务主动推给用户的内容：同样不是入站事件，给回溯与“接着聊刚才那条提醒”用
+)
 
 _SCHEMA_VERSION = 3
 # v1 的单一指针键；v2 起每个用户一个键：f"{_ACTIVE_KEY}:{user_id}"
@@ -91,9 +95,9 @@ class SessionInfo:
     updated_at: float
     processed_seq: int
     user_id: str
-    turns: int = 0      # user_message 事件数（仅 list_sessions / get_session 填充）
-    events: int = 0     # 事件总数
-    archived_at: float | None = None    # 非空 = 已归档（软删除，聊天链路里不可见）
+    turns: int = 0  # user_message 事件数（仅 list_sessions / get_session 填充）
+    events: int = 0  # 事件总数
+    archived_at: float | None = None  # 非空 = 已归档（软删除，聊天链路里不可见）
 
     @property
     def short_id(self) -> str:
@@ -213,7 +217,9 @@ class SessionStore:
                 if self._get_meta_locked(new_key) is None:
                     self._set_meta_locked(c, new_key, old)
                 c.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_KEY,))
-            c.execute("PRAGMA user_version=2")      # 字面量 2：不能写成 _SCHEMA_VERSION，否则 v1 库会在这里被直接标成最新版而跳过后面的迁移
+            c.execute(
+                "PRAGMA user_version=2"
+            )  # 字面量 2：不能写成 _SCHEMA_VERSION，否则 v1 库会在这里被直接标成最新版而跳过后面的迁移
 
     def _migrate_v3(self) -> None:
         """v2 -> v3：sessions 增加 archived_at（可空、无默认；非空 = 已归档）与按 (用户, 归档态, 最近更新) 的索引。
@@ -396,9 +402,12 @@ class SessionStore:
         key = _active_key(user_id)
         with self._lock:
             value = self._get_meta_locked(key)
-            if value and self._conn.execute(
-                "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (value, user_id)
-            ).fetchone():
+            if (
+                value
+                and self._conn.execute(
+                    "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (value, user_id)
+                ).fetchone()
+            ):
                 return value
             row = self._conn.execute(
                 "SELECT id FROM sessions WHERE user_id = ? AND archived_at IS NULL"
@@ -416,13 +425,16 @@ class SessionStore:
         不回落、不新建、不写库——list / delete 这类只读或只删的命令不能因为查一下“谁是活动会话”就给用户凭空建出一个会话。"""
         try:
             key = _active_key(user_id)
-        except ValueError:                      # 库里的脏 user_id：它不可能有合法的指针键
+        except ValueError:  # 库里的脏 user_id：它不可能有合法的指针键
             return None
         with self._lock:
             value = self._get_meta_locked(key)
-            if value and self._conn.execute(
-                "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (value, user_id)
-            ).fetchone():
+            if (
+                value
+                and self._conn.execute(
+                    "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (value, user_id)
+                ).fetchone()
+            ):
                 return value
         return None
 
@@ -432,7 +444,7 @@ class SessionStore:
             if not c.execute(
                 "SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND archived_at IS NULL", (session_id, user_id)
             ).fetchone():
-                raise ValueError(f"会话不存在: {session_id}")     # 别人的会话、已归档的会话与不存在的会话，报错完全一样
+                raise ValueError(f"会话不存在: {session_id}")  # 别人的会话、已归档的会话与不存在的会话，报错完全一样
             self._set_meta_locked(c, key, session_id)
 
     def rename_session(self, session_id: str, title: str, *, user_id: str) -> None:
@@ -569,7 +581,10 @@ class SessionStore:
 
     @staticmethod
     def _set_meta_locked(c: sqlite3.Connection, key: str, value: str) -> None:
-        c.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+        c.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
 
     # ── 事件 ──────────────────────────────────────────────────
 
@@ -604,11 +619,14 @@ class SessionStore:
         sess = c.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if sess is None:
             raise ValueError(f"会话不存在: {session_id}")
-        if key is not None and c.execute(
-            "SELECT 1 FROM events WHERE session_id = ? AND event_key = ?", (session_id, key)
-        ).fetchone():
+        if (
+            key is not None
+            and c.execute("SELECT 1 FROM events WHERE session_id = ? AND event_key = ?", (session_id, key)).fetchone()
+        ):
             return None
-        seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?", (session_id,)).fetchone()[0]
+        seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?", (session_id,)).fetchone()[
+            0
+        ]
         search_text = " ".join(s for s in _string_leaves(payload) if s)
         c.execute(
             "INSERT INTO events(session_id, seq, ts, type, payload, search_text, event_key) VALUES (?,?,?,?,?,?,?)",
@@ -621,7 +639,9 @@ class SessionStore:
                 c.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, session_id))
         return seq
 
-    def emit_event(self, session_id: str, type: str, payload: dict | None = None, *, key: str | None = None) -> int | None:
+    def emit_event(
+        self, session_id: str, type: str, payload: dict | None = None, *, key: str | None = None
+    ) -> int | None:
         """追加一条事件，返回 seq；带 key 且同一会话已有该 key 时不插入、返回 None（幂等）。"""
         payload = payload or {}
         if key is not None:
@@ -640,7 +660,9 @@ class SessionStore:
             return "", []
         return f" AND {col} IN ({','.join('?' for _ in types)})", types
 
-    def get_events(self, session_id: str, *, start_seq: int = 1, limit: int = 50, types: Iterable[str] | None = None) -> list[SessionEvent]:
+    def get_events(
+        self, session_id: str, *, start_seq: int = 1, limit: int = 50, types: Iterable[str] | None = None
+    ) -> list[SessionEvent]:
         clause, args = self._type_clause(types)
         with self._lock:
             rows = self._conn.execute(
@@ -649,7 +671,9 @@ class SessionStore:
             ).fetchall()
         return [self._event_from_row(r) for r in rows]
 
-    def get_last_events(self, session_id: str, limit: int = 10, types: Iterable[str] | None = None) -> list[SessionEvent]:
+    def get_last_events(
+        self, session_id: str, limit: int = 10, types: Iterable[str] | None = None
+    ) -> list[SessionEvent]:
         """最新 N 条，升序返回。"""
         clause, args = self._type_clause(types)
         with self._lock:
@@ -718,7 +742,7 @@ class SessionStore:
         tokens = [t for t in (query or "").split() if t]
         if not tokens:
             return []
-        where = ["s.user_id = ?", "s.archived_at IS NULL"]       # 已归档会话的事件不进搜索（JOIN 条件）
+        where = ["s.user_id = ?", "s.archived_at IS NULL"]  # 已归档会话的事件不进搜索（JOIN 条件）
         args: list = [user_id]
         if session_id:
             where.append("e.session_id = ?")

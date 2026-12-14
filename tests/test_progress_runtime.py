@@ -3,6 +3,7 @@
 原生 pytest：不需要 API Key / Docker / MCP / 网络 / Modal。Channel 的时间相关用例用确定性假时钟（不靠真实 sleep 对时序）；
 真实主图的集成用例用很小的真实时间（亚秒级），余量取得很宽，Windows 上冷启动慢也不会抖。
 """
+
 import asyncio
 import os
 import subprocess
@@ -33,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # 夹具
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class FakeClock:
     """确定性时钟：sleep(d) 挂起，直到 advance() 越过截止时间。advance 要跳过已被取消的 future（任务被撤销后它还留在 waiters 里）。"""
 
@@ -55,7 +57,7 @@ class FakeClock:
                 self.waiters.remove(item)
                 if not item[1].done():
                     item[1].set_result(None)
-        for _ in range(8):                      # 让被唤醒的任务跑到下一个挂起点
+        for _ in range(8):  # 让被唤醒的任务跑到下一个挂起点
             await asyncio.sleep(0)
 
 
@@ -72,27 +74,46 @@ def make_channel(clock: FakeClock, sent: list, **kw) -> progress.ProgressChannel
 # sanitize / 模板
 # ══════════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.parametrize("raw, want", [
-    ("我先查一下资料，稍等。", "我先查一下资料，稍等。"),
-    ("**我先查一下资料**，稍等。", "我先查一下资料，稍等。"),
-    ("- 我先查一下资料，稍等。\n然后再整理成表格", "我先查一下资料，稍等。"),            # 只取首行
-    ("1. 我先查一下资料，稍等。", "我先查一下资料，稍等。"),
-    ("  我先   查一下   资料  ", "我先 查一下 资料"),                                  # 压缩空白
-    ("我先查一下 AI Agent 的最新评测，稍等。", "我先查一下 AI Agent 的最新评测，稍等。"),  # 普通单词 agent 不是内部名
-    ("我先查一下 3.14 的含义，稍等。", "我先查一下 3.14 的含义，稍等。"),               # 数字里的点号不算文件名
-])
+
+@pytest.mark.parametrize(
+    "raw, want",
+    [
+        ("我先查一下资料，稍等。", "我先查一下资料，稍等。"),
+        ("**我先查一下资料**，稍等。", "我先查一下资料，稍等。"),
+        ("- 我先查一下资料，稍等。\n然后再整理成表格", "我先查一下资料，稍等。"),  # 只取首行
+        ("1. 我先查一下资料，稍等。", "我先查一下资料，稍等。"),
+        ("  我先   查一下   资料  ", "我先 查一下 资料"),  # 压缩空白
+        (
+            "我先查一下 AI Agent 的最新评测，稍等。",
+            "我先查一下 AI Agent 的最新评测，稍等。",
+        ),  # 普通单词 agent 不是内部名
+        ("我先查一下 3.14 的含义，稍等。", "我先查一下 3.14 的含义，稍等。"),  # 数字里的点号不算文件名
+    ],
+)
 def test_sanitize_ok(raw, want):
     assert progress.sanitize(raw, 60) == want
 
 
-@pytest.mark.parametrize("raw", [
-    "", "   ", "好", "我先写\n```python\nprint(1)\n```",                              # 空 / 太短 / 代码围栏
-    "我先看一下 https://example.com 的内容，稍等。", "我先看一下 www.abc.cn 的内容",   # URL
-    "我先打开 report.docx 看看，稍等。", "我先看一下 Node.js 的资料，稍等。",            # 像文件名 / 域名
-    "我先去 /work/outputs 里找一下", "我先读一下 /skills/x 里的说明",                  # 沙箱路径
-    "我先让 KnowledgeAgent 查一下", "我先让 mapagent 查一下", "我先调用 task 工具", "我让 subagent 去查",  # 内部名
-    "我先查一下资料，" * 20,                                                         # 超过 max_chars×2：模型跑偏
-])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "   ",
+        "好",
+        "我先写\n```python\nprint(1)\n```",  # 空 / 太短 / 代码围栏
+        "我先看一下 https://example.com 的内容，稍等。",
+        "我先看一下 www.abc.cn 的内容",  # URL
+        "我先打开 report.docx 看看，稍等。",
+        "我先看一下 Node.js 的资料，稍等。",  # 像文件名 / 域名
+        "我先去 /work/outputs 里找一下",
+        "我先读一下 /skills/x 里的说明",  # 沙箱路径
+        "我先让 KnowledgeAgent 查一下",
+        "我先让 mapagent 查一下",
+        "我先调用 task 工具",
+        "我让 subagent 去查",  # 内部名
+        "我先查一下资料，" * 20,  # 超过 max_chars×2：模型跑偏
+    ],
+)
 def test_sanitize_rejects(raw):
     assert progress.sanitize(raw, 60) is None
 
@@ -100,11 +121,14 @@ def test_sanitize_rejects(raw):
 def test_sanitize_truncates_at_sentence_end_or_hard_cut():
     raw = "我先把你给的数据整理一遍，再按月份汇总出结果。接着画一张折线图，最后写成一份简短的说明"
     out = progress.sanitize(raw, 30)
-    assert out == "我先把你给的数据整理一遍，再按月份汇总出结果。"                          # 在 30 字内最后一个全角句号处截断
+    assert out == "我先把你给的数据整理一遍，再按月份汇总出结果。"  # 在 30 字内最后一个全角句号处截断
     hard = progress.sanitize("我先把你给的数据整理一遍再按月份汇总出结果接着画一张折线图最后写成说明", 30)
     assert hard is not None and hard.endswith("…") and len(hard) == 30
-    assert progress.sanitize("先查！" + "资料" * 14, 30) is not None                      # 句末标点位置 < 8：硬截而不是只剩两个字
-    assert progress.sanitize("我先把你给的数据整理一遍！再按月份汇总出结果接着画一张折线图最后写成说明", 18) == "我先把你给的数据整理一遍！"   # 全角叹号也算句末
+    assert progress.sanitize("先查！" + "资料" * 14, 30) is not None  # 句末标点位置 < 8：硬截而不是只剩两个字
+    assert (
+        progress.sanitize("我先把你给的数据整理一遍！再按月份汇总出结果接着画一张折线图最后写成说明", 18)
+        == "我先把你给的数据整理一遍！"
+    )  # 全角叹号也算句末
 
 
 def test_fallback_text():
@@ -117,7 +141,11 @@ def test_fallback_text():
     assert progress.fallback_text([call("KnowledgeAgent"), call("KnowledgeAgent")]) == "我先查一下资料，稍等。"
     assert progress.fallback_text([call("Whatever")]) == progress.FALLBACK_DEFAULT
     assert progress.fallback_text([{"name": "task", "args": None}]) == progress.FALLBACK_DEFAULT
-    for text in (*progress.FALLBACK_TEXTS.values(), progress.FALLBACK_MULTI, progress.FALLBACK_DEFAULT):   # 模板自己必须能通过 sanitize
+    for text in (
+        *progress.FALLBACK_TEXTS.values(),
+        progress.FALLBACK_MULTI,
+        progress.FALLBACK_DEFAULT,
+    ):  # 模板自己必须能通过 sanitize
         assert progress.sanitize(text, 60) == text
 
 
@@ -125,13 +153,14 @@ def test_fallback_text():
 # ProgressChannel
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 async def test_fast_task_is_silent():
     c, sent = FakeClock(), []
     ch = make_channel(c, sent)
     ch.set_delegating(True)
     assert ch.offer("我先查一下资料，稍等。")
-    await c.advance(5)                                        # 还没到期
-    await ch.aclose()                                         # 委派 5 秒就结束
+    await c.advance(5)  # 还没到期
+    await ch.aclose()  # 委派 5 秒就结束
     await c.advance(10)
     assert sent == []
 
@@ -152,8 +181,8 @@ async def test_override_replaces_text_without_extending_due():
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(5)
-    assert ch.offer("B说明")                                   # 覆盖待发槽
-    await c.advance(3)                                         # 距第一次 offer 满 8 秒
+    assert ch.offer("B说明")  # 覆盖待发槽
+    await c.advance(3)  # 距第一次 offer 满 8 秒
     assert sent == [(8.0, "B说明")], sent
     await ch.aclose()
 
@@ -164,13 +193,13 @@ async def test_cap_interval_and_dedupe():
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(8)
-    assert not ch.offer("A说明")                                # 与上一条已发相同
-    assert ch.offer("B说明")                                    # due = max(8+8, 8+20) = 28
+    assert not ch.offer("A说明")  # 与上一条已发相同
+    assert ch.offer("B说明")  # due = max(8+8, 8+20) = 28
     await c.advance(15)
     assert len(sent) == 1
     await c.advance(5)
     assert [t for _, t in sent] == ["A说明", "B说明"] and sent[1][0] == 28.0
-    assert not ch.offer("C说明")                                # 单轮上限
+    assert not ch.offer("C说明")  # 单轮上限
     await ch.aclose()
 
 
@@ -188,10 +217,10 @@ async def test_gate_holds_until_delegation_starts():
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(2)
-    ch.set_delegating(False)                                   # 委派结束，主管开始想下一步
-    await c.advance(8)                                         # t=10，已过期，但门关着
+    ch.set_delegating(False)  # 委派结束，主管开始想下一步
+    await c.advance(8)  # t=10，已过期，但门关着
     assert sent == []
-    ch.offer("B说明")                                           # 下一步又是委派：换文案
+    ch.offer("B说明")  # 下一步又是委派：换文案
     ch.set_delegating(True)
     await c.advance(0)
     assert sent == [(10.0, "B说明")], sent
@@ -205,10 +234,10 @@ async def test_stale_progress_is_cancelled_when_final_answer_follows():
     ch.set_delegating(True)
     ch.offer("我先查一下资料，稍等。")
     await c.advance(5)
-    ch.set_delegating(False)                                   # 工具返回，主管开始写最终回答
-    await c.advance(4)                                         # t=9，早过了到期时间
+    ch.set_delegating(False)  # 工具返回，主管开始写最终回答
+    await c.advance(4)  # t=9，早过了到期时间
     assert sent == []
-    ch.cancel_pending()                                        # 中间件在最终回答返回时撤销
+    ch.cancel_pending()  # 中间件在最终回答返回时撤销
     await c.advance(10)
     assert sent == []
     await ch.aclose()
@@ -239,14 +268,18 @@ async def test_sink_exception_is_swallowed_and_breaks_the_turn(capsys):
         calls.append(text)
         raise FakePushError("boom")
 
-    ch = progress.ProgressChannel(bad, delay=8, min_interval=20, max_per_turn=2, max_chars=60, session_id="abcdef123456", clock=c, sleep=c.sleep)
+    ch = progress.ProgressChannel(
+        bad, delay=8, min_interval=20, max_per_turn=2, max_chars=60, session_id="abcdef123456", clock=c, sleep=c.sleep
+    )
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(8)
     assert calls == ["A说明"]
-    assert not ch.offer("B说明")                                 # 熔断：本轮不再尝试
+    assert not ch.offer("B说明")  # 熔断：本轮不再尝试
     out = capsys.readouterr().out
-    assert "FakePushError/permanent" in out and "abcdef12" in out and "A说明" not in out, out    # 日志带 kind 与会话前 8 位，不带正文
+    assert "FakePushError/permanent" in out and "abcdef12" in out and "A说明" not in out, (
+        out
+    )  # 日志带 kind 与会话前 8 位，不带正文
     await ch.aclose()
 
 
@@ -281,7 +314,9 @@ async def test_close_drains_inflight_so_progress_lands_before_final_reply():
         await asyncio.sleep(0.1)
         sent.append(text)
 
-    ch = progress.ProgressChannel(slowish, delay=8, min_interval=20, max_per_turn=2, max_chars=60, clock=c, sleep=c.sleep)
+    ch = progress.ProgressChannel(
+        slowish, delay=8, min_interval=20, max_per_turn=2, max_chars=60, clock=c, sleep=c.sleep
+    )
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(8)
@@ -299,7 +334,9 @@ async def test_drain_timeout_cancels_hanging_push():
         await asyncio.sleep(10)
         sent.append(text)
 
-    ch = progress.ProgressChannel(hang, delay=8, min_interval=20, max_per_turn=2, max_chars=60, drain_timeout=0.2, clock=c, sleep=c.sleep)
+    ch = progress.ProgressChannel(
+        hang, delay=8, min_interval=20, max_per_turn=2, max_chars=60, drain_timeout=0.2, clock=c, sleep=c.sleep
+    )
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(8)
@@ -321,7 +358,9 @@ async def test_closer_cancelled_during_drain_does_not_orphan_inflight():
         await asyncio.sleep(0.5)
         sent.append(text)
 
-    ch = progress.ProgressChannel(slow, delay=8, min_interval=20, max_per_turn=2, max_chars=60, drain_timeout=3.0, clock=c, sleep=c.sleep)
+    ch = progress.ProgressChannel(
+        slow, delay=8, min_interval=20, max_per_turn=2, max_chars=60, drain_timeout=3.0, clock=c, sleep=c.sleep
+    )
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(8)
@@ -345,12 +384,14 @@ async def test_offer_while_inflight_is_tracked_and_cancelled_on_close():
         await asyncio.sleep(0.1)
         sent.append(text)
 
-    ch = progress.ProgressChannel(slowish, delay=8, min_interval=20, max_per_turn=3, max_chars=60, clock=c, sleep=c.sleep)
+    ch = progress.ProgressChannel(
+        slowish, delay=8, min_interval=20, max_per_turn=3, max_chars=60, clock=c, sleep=c.sleep
+    )
     ch.set_delegating(True)
     ch.offer("A说明")
     await c.advance(8)
     await started.wait()
-    assert ch.offer("B说明")                                      # 在途期间排上的第二条
+    assert ch.offer("B说明")  # 在途期间排上的第二条
     await ch.aclose(cancel=False)
     assert sent == ["A说明"]
     await c.advance(60)
@@ -390,10 +431,11 @@ async def test_closed_channel_rejects_offers():
 # contextvars
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 async def test_begin_without_sink_is_noop_and_end_is_tolerant():
     assert progress.current_sink() is None
     assert progress.begin("sid") == (None, None)
-    progress.end(None)                                          # 不抛
+    progress.end(None)  # 不抛
     assert progress.current() is None
 
 
@@ -407,7 +449,12 @@ async def test_begin_reads_config_at_call_time(monkeypatch):
         monkeypatch.setattr(config, "PROGRESS_MAX_PER_TURN", 1)
         ch, tok = progress.begin("abcdef123456")
         try:
-            assert ch is progress.current() and ch.delay == 3.0 and ch.max_per_turn == 1 and ch.session_id == "abcdef123456"
+            assert (
+                ch is progress.current()
+                and ch.delay == 3.0
+                and ch.max_per_turn == 1
+                and ch.session_id == "abcdef123456"
+            )
         finally:
             await ch.aclose()
             progress.end(tok)
@@ -423,6 +470,7 @@ async def test_sinks_do_not_leak_between_concurrent_tasks():
     async def run(name):
         async def sink(text):
             pass
+
         token = progress.bind_sink(sink)
         try:
             await asyncio.sleep(0.01)
@@ -438,8 +486,12 @@ async def test_sinks_do_not_leak_between_concurrent_tasks():
 # 中间件（单元：假 handler）
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _task_ai(text, kinds=("KnowledgeAgent",)):
-    calls = [{"name": "task", "args": {"description": "d", "subagent_type": k}, "id": f"c{i}", "type": "tool_call"} for i, k in enumerate(kinds)]
+    calls = [
+        {"name": "task", "args": {"description": "d", "subagent_type": k}, "id": f"c{i}", "type": "tool_call"}
+        for i, k in enumerate(kinds)
+    ]
     content = [{"type": "thinking", "thinking": "内部推理不该外泄", "signature": "x"}]
     if text:
         content.append({"type": "text", "text": text})
@@ -459,7 +511,7 @@ async def _drive(mw, ai_or_resp, channel):
         return resp
 
     out = await mw.awrap_model_call(object(), handler)
-    assert out is resp                                          # 永远原样返回
+    assert out is resp  # 永远原样返回
     return out
 
 
@@ -476,13 +528,13 @@ def bound_channel(monkeypatch):
 async def test_middleware_noop_without_channel():
     mw = progress.build_progress_middleware()
     assert progress.current() is None
-    await _drive(mw, _task_ai("我先查一下资料，稍等。"), None)   # 不抛、原样返回
+    await _drive(mw, _task_ai("我先查一下资料，稍等。"), None)  # 不抛、原样返回
 
 
 async def test_middleware_model_text_is_used(bound_channel):
     ch, sent, clock = bound_channel
     await _drive(progress.build_progress_middleware(), _task_ai("**我先查一下资料**，稍等。"), ch)
-    assert ch._pending == ("我先查一下资料，稍等。", "model")           # thinking 块被忽略，Markdown 被去掉
+    assert ch._pending == ("我先查一下资料，稍等。", "model")  # thinking 块被忽略，Markdown 被去掉
     assert ch._delegating.is_set()
     await ch.aclose()
 
@@ -493,18 +545,21 @@ async def test_middleware_falls_back_to_template(bound_channel, monkeypatch):
     await _drive(mw, _task_ai("", ("CodeAgent",)), ch)
     assert ch._pending == ("我在云端处理一下数据，可能要一会儿。", "fallback")
     ch.cancel_pending()
-    await _drive(mw, _task_ai("我先让 KnowledgeAgent 去查", ("MapAgent",)), ch)       # 不合格 → 模板
+    await _drive(mw, _task_ai("我先让 KnowledgeAgent 去查", ("MapAgent",)), ch)  # 不合格 → 模板
     assert ch._pending == ("我先查一下地图和天气相关的信息，稍等。", "fallback")
     ch.cancel_pending()
     monkeypatch.setattr(config, "PROGRESS_FALLBACK_ENABLED", False)
     await _drive(mw, _task_ai("", ("CodeAgent",)), ch)
-    assert ch._pending is None and ch._delegating.is_set()                            # 关了兜底：不发，但委派状态照常
+    assert ch._pending is None and ch._delegating.is_set()  # 关了兜底：不发，但委派状态照常
     await ch.aclose()
 
 
 async def test_middleware_ignores_non_task_tools(bound_channel):
     ch, sent, clock = bound_channel
-    ai = AIMessage(content="我看看现在几点。", tool_calls=[{"name": "get_current_time", "args": {}, "id": "t1", "type": "tool_call"}])
+    ai = AIMessage(
+        content="我看看现在几点。",
+        tool_calls=[{"name": "get_current_time", "args": {}, "id": "t1", "type": "tool_call"}],
+    )
     await _drive(progress.build_progress_middleware(), ai, ch)
     assert ch._pending is None and not ch._delegating.is_set()
     await ch.aclose()
@@ -517,13 +572,13 @@ async def test_middleware_closes_gate_before_each_model_call_and_cancels_on_fina
     assert ch._pending is not None and ch._delegating.is_set()
     seen_gate = []
 
-    async def handler(request):                                  # 模型调用期间：门必须是关的
+    async def handler(request):  # 模型调用期间：门必须是关的
         seen_gate.append(ch._delegating.is_set())
         return _Resp(AIMessage(content="这是最终回答。"))
 
     await mw.awrap_model_call(object(), handler)
     assert seen_gate == [False]
-    assert ch._pending is None                                   # 最终回答 → 撤销扣着的进度
+    assert ch._pending is None  # 最终回答 → 撤销扣着的进度
     await ch.aclose()
 
 
@@ -532,7 +587,7 @@ async def test_middleware_without_new_text_drops_stale_pending(bound_channel, mo
     mw = progress.build_progress_middleware()
     await _drive(mw, _task_ai("我先查一下资料，稍等。"), ch)
     monkeypatch.setattr(config, "PROGRESS_FALLBACK_ENABLED", False)
-    await _drive(mw, _task_ai("", ("CodeAgent",)), ch)           # 第二次委派没写文案、也没有兜底
+    await _drive(mw, _task_ai("", ("CodeAgent",)), ch)  # 第二次委派没写文案、也没有兜底
     assert ch._pending is None
     await ch.aclose()
 
@@ -545,21 +600,24 @@ async def test_middleware_handles_all_response_shapes(bound_channel):
         def __init__(self, inner):
             self.model_response = inner
 
-    await _drive(mw, _task_ai("我先查一下资料，稍等。"), ch)                                  # ModelResponse 形状
+    await _drive(mw, _task_ai("我先查一下资料，稍等。"), ch)  # ModelResponse 形状
     ch.cancel_pending()
     ai = _task_ai("我再查一下路线，稍等。")
-    await mw.awrap_model_call(object(), _const(ai))                                          # 直接返回 AIMessage
+    await mw.awrap_model_call(object(), _const(ai))  # 直接返回 AIMessage
     assert ch._pending == ("我再查一下路线，稍等。", "model")
     ch.cancel_pending()
-    await mw.awrap_model_call(object(), _const(Extended(_Resp(_task_ai("我换个办法查，稍等。")))))   # ExtendedModelResponse 形状
+    await mw.awrap_model_call(
+        object(), _const(Extended(_Resp(_task_ai("我换个办法查，稍等。"))))
+    )  # ExtendedModelResponse 形状
     assert ch._pending == ("我换个办法查，稍等。", "model")
-    await mw.awrap_model_call(object(), _const(object()))                                    # 认不出的形状：不抛
+    await mw.awrap_model_call(object(), _const(object()))  # 认不出的形状：不抛
     await ch.aclose()
 
 
 def _const(value):
     async def handler(request):
         return value
+
     return handler
 
 
@@ -595,6 +653,7 @@ register_harness_profile(
 
 class ProgressScriptedModel(BaseChatModel):
     """steps 依次返回（AIMessage 或 str）；pauses[i] 是第 i 次调用前先睡多久（秒）。只用 ainvoke，所以只实现 _agenerate。"""
+
     steps: list[Any] = []
     pauses: list[float] = []
     idx: int = 0
@@ -621,12 +680,25 @@ class ProgressScriptedModel(BaseChatModel):
 
 def _task_step(i, text="", kind="KnowledgeAgent"):
     content = ([{"type": "text", "text": text}] if text else []) + [
-        {"type": "tool_use", "id": f"c{i}", "name": "task", "input": {"description": f"d{i}", "subagent_type": kind}}]
-    return AIMessage(content=content, tool_calls=[{"name": "task", "args": {"description": f"d{i}", "subagent_type": kind}, "id": f"c{i}", "type": "tool_call"}])
+        {"type": "tool_use", "id": f"c{i}", "name": "task", "input": {"description": f"d{i}", "subagent_type": kind}}
+    ]
+    return AIMessage(
+        content=content,
+        tool_calls=[
+            {
+                "name": "task",
+                "args": {"description": f"d{i}", "subagent_type": kind},
+                "id": f"c{i}",
+                "type": "tool_call",
+            }
+        ],
+    )
 
 
 def _graph(main_steps, main_pauses, sub_pause, extra_middleware, n_sub_calls=None):
-    sub_model = ProgressScriptedModel(steps=["子专家汇报"] * (n_sub_calls or len(main_steps)), pauses=[sub_pause] * (n_sub_calls or len(main_steps)))
+    sub_model = ProgressScriptedModel(
+        steps=["子专家汇报"] * (n_sub_calls or len(main_steps)), pauses=[sub_pause] * (n_sub_calls or len(main_steps))
+    )
     sub = {"name": "KnowledgeAgent", "description": "查资料", "system_prompt": "x", "tools": [], "model": sub_model}
     main = ProgressScriptedModel(steps=main_steps, pauses=main_pauses)
     mws = [ToolCallLimitMiddleware(tool_name="task", run_limit=12, exit_behavior="continue"), *extra_middleware]
@@ -636,6 +708,7 @@ def _graph(main_steps, main_pauses, sub_pause, extra_middleware, n_sub_calls=Non
 async def _run_turn(main_steps, main_pauses, sub_pause, *, delay=0.3, min_interval=5, fallback=True, monkeypatch=None):
     """真实图 + 真实时间的一轮：返回 [(事件, 相对秒数, 文本)…]。"""
     import time
+
     log, t0 = [], time.monotonic()
 
     async def sink(text):
@@ -660,12 +733,24 @@ async def _run_turn(main_steps, main_pauses, sub_pause, *, delay=0.3, min_interv
 
 
 async def test_graph_fast_delegation_sends_nothing(monkeypatch):
-    log = await _run_turn([_task_step(0, "我先查一下资料，稍等。"), "最终回答。"], [0, 0], sub_pause=0.05, delay=1.5, monkeypatch=monkeypatch)
+    log = await _run_turn(
+        [_task_step(0, "我先查一下资料，稍等。"), "最终回答。"],
+        [0, 0],
+        sub_pause=0.05,
+        delay=1.5,
+        monkeypatch=monkeypatch,
+    )
     assert [e[0] for e in log] == ["final"], log
 
 
 async def test_graph_slow_delegation_sends_one_before_final(monkeypatch):
-    log = await _run_turn([_task_step(0, "我先查一下资料，稍等。"), "最终回答。"], [0, 0], sub_pause=1.0, delay=0.3, monkeypatch=monkeypatch)
+    log = await _run_turn(
+        [_task_step(0, "我先查一下资料，稍等。"), "最终回答。"],
+        [0, 0],
+        sub_pause=1.0,
+        delay=0.3,
+        monkeypatch=monkeypatch,
+    )
     assert [e[0] for e in log] == ["progress", "final"], log
     assert log[0][2] == "我先查一下资料，稍等。" and log[0][1] < log[1][1]
 
@@ -673,13 +758,21 @@ async def test_graph_slow_delegation_sends_one_before_final(monkeypatch):
 async def test_graph_template_fallback_when_model_wrote_nothing(monkeypatch):
     log = await _run_turn([_task_step(0, ""), "最终回答。"], [0, 0], sub_pause=1.0, delay=0.3, monkeypatch=monkeypatch)
     assert [e[0] for e in log] == ["progress", "final"] and log[0][2] == "我先查一下资料，稍等。", log
-    log = await _run_turn([_task_step(0, ""), "最终回答。"], [0, 0], sub_pause=1.0, delay=0.3, fallback=False, monkeypatch=monkeypatch)
+    log = await _run_turn(
+        [_task_step(0, ""), "最终回答。"], [0, 0], sub_pause=1.0, delay=0.3, fallback=False, monkeypatch=monkeypatch
+    )
     assert [e[0] for e in log] == ["final"], log
 
 
 async def test_graph_no_stale_progress_while_final_answer_is_being_written(monkeypatch):
     """委派很快结束、最终回答写了 1.2 秒、延迟 0.6 秒：没有门控的话进度会在写回答期间（0.6 秒）冒出来。"""
-    log = await _run_turn([_task_step(0, "我先查一下资料，稍等。"), "最终回答。"], [0, 1.2], sub_pause=0.05, delay=0.6, monkeypatch=monkeypatch)
+    log = await _run_turn(
+        [_task_step(0, "我先查一下资料，稍等。"), "最终回答。"],
+        [0, 1.2],
+        sub_pause=0.05,
+        delay=0.6,
+        monkeypatch=monkeypatch,
+    )
     assert [e[0] for e in log] == ["final"], log
 
 
@@ -718,30 +811,53 @@ async def test_graph_never_adds_nodes_or_recursion_steps():
 # 配置：默认值 / 夹紧 / 回落（子进程里把变量置成空串而不是 pop：子进程里的 load_dotenv 会把缺失的变量从 .env 补回来）
 # ══════════════════════════════════════════════════════════════════════════════
 
-_NAMES = ("PROGRESS_ENABLED", "PROGRESS_FALLBACK_ENABLED", "PROGRESS_DELAY_SECONDS", "PROGRESS_MIN_INTERVAL_SECONDS",
-          "PROGRESS_MAX_PER_TURN", "PROGRESS_MAX_CHARS")
+_NAMES = (
+    "PROGRESS_ENABLED",
+    "PROGRESS_FALLBACK_ENABLED",
+    "PROGRESS_DELAY_SECONDS",
+    "PROGRESS_MIN_INTERVAL_SECONDS",
+    "PROGRESS_MAX_PER_TURN",
+    "PROGRESS_MAX_CHARS",
+)
 
 
 def _config_in_subprocess(**overrides) -> dict:
     env = {**os.environ, "DEPLOY_MODE": "cloud", **{n: "" for n in _NAMES}, **overrides}
-    code = ("import json; from app import config; "
-            "print(json.dumps({n: getattr(config, n) for n in %r} | {'active': config.progress_active()}))" % (_NAMES,))
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=True)
+    code = (
+        "import json; from app import config; "
+        "print(json.dumps({n: getattr(config, n) for n in %r} | {'active': config.progress_active()}))" % (_NAMES,)
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=True
+    )
     import json
+
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
 def test_config_defaults():
     got = _config_in_subprocess()
-    assert got == {"PROGRESS_ENABLED": True, "PROGRESS_FALLBACK_ENABLED": True, "PROGRESS_DELAY_SECONDS": 8,
-                   "PROGRESS_MIN_INTERVAL_SECONDS": 20, "PROGRESS_MAX_PER_TURN": 2, "PROGRESS_MAX_CHARS": 60, "active": True}
+    assert got == {
+        "PROGRESS_ENABLED": True,
+        "PROGRESS_FALLBACK_ENABLED": True,
+        "PROGRESS_DELAY_SECONDS": 8,
+        "PROGRESS_MIN_INTERVAL_SECONDS": 20,
+        "PROGRESS_MAX_PER_TURN": 2,
+        "PROGRESS_MAX_CHARS": 60,
+        "active": True,
+    }
 
 
 def test_config_clamps_and_falls_back():
-    got = _config_in_subprocess(PROGRESS_DELAY_SECONDS="999", PROGRESS_MIN_INTERVAL_SECONDS="1", PROGRESS_MAX_PER_TURN="9",
-                                PROGRESS_MAX_CHARS="abc", PROGRESS_ENABLED="false")
+    got = _config_in_subprocess(
+        PROGRESS_DELAY_SECONDS="999",
+        PROGRESS_MIN_INTERVAL_SECONDS="1",
+        PROGRESS_MAX_PER_TURN="9",
+        PROGRESS_MAX_CHARS="abc",
+        PROGRESS_ENABLED="false",
+    )
     assert got["PROGRESS_DELAY_SECONDS"] == 60 and got["PROGRESS_MIN_INTERVAL_SECONDS"] == 5
-    assert got["PROGRESS_MAX_PER_TURN"] == 3 and got["PROGRESS_MAX_CHARS"] == 60            # 非法值回落默认
+    assert got["PROGRESS_MAX_PER_TURN"] == 3 and got["PROGRESS_MAX_CHARS"] == 60  # 非法值回落默认
     assert got["PROGRESS_ENABLED"] is False and got["active"] is False
     assert _config_in_subprocess(PROGRESS_DELAY_SECONDS="-3")["PROGRESS_DELAY_SECONDS"] == 0
     assert _config_in_subprocess(PROGRESS_MAX_PER_TURN="-1")["PROGRESS_MAX_PER_TURN"] == 0

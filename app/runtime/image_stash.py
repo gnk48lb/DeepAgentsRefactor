@@ -47,8 +47,8 @@ class _Item:
 
 
 _lock = threading.Lock()
-_items: "OrderedDict[str, _Item]" = OrderedDict()          # 引用 id -> 图片；顺序 = 最近使用（尾部最新）
-_events: dict[tuple[str, int], tuple[str, ...]] = {}        # (会话, 事件 seq) -> 引用 id 们
+_items: "OrderedDict[str, _Item]" = OrderedDict()  # 引用 id -> 图片；顺序 = 最近使用（尾部最新）
+_events: dict[tuple[str, int], tuple[str, ...]] = {}  # (会话, 事件 seq) -> 引用 id 们
 
 
 def _now() -> float:
@@ -67,6 +67,7 @@ def placeholder_text(count: int, user_text: str = "") -> str:
 # ══════════════════════════════════════════════════════════════════════════════
 # 暂存
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _purge_locked(now: float) -> None:
     for ref in [r for r, it in _items.items() if it.expires_at <= now]:
@@ -118,7 +119,9 @@ def resolve(ref: str, *, user_id: str | None = None, session_id: str | None = No
         if item.expires_at <= now:
             del _items[ref]
             return None
-        if (user_id is not None and item.user_id != user_id) or (session_id is not None and item.session_id != session_id):
+        if (user_id is not None and item.user_id != user_id) or (
+            session_id is not None and item.session_id != session_id
+        ):
             return None
         item.expires_at = now + config.VISION_STASH_TTL_SECONDS
         _items.move_to_end(ref)
@@ -157,6 +160,7 @@ def stats() -> dict[str, int]:
 # 模型拒图
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def is_image_rejection(exc: BaseException) -> bool:
     """异常自身或 __cause__ 的 status_code / code 属于 400 / 413 / 422。只看状态码，不依赖具体 SDK 的异常类。"""
     for e in (exc, getattr(exc, "__cause__", None)):
@@ -172,6 +176,7 @@ def is_image_rejection(exc: BaseException) -> bool:
 # ══════════════════════════════════════════════════════════════════════════════
 # 水合
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _refs_of(msg: Any) -> tuple[str, ...]:
     if not isinstance(msg, HumanMessage):
@@ -230,7 +235,7 @@ def hydrate_messages(
         refs = _refs_of(msg)
         if not refs:
             continue
-        got: list[tuple[int, str, str]] = []                     # (原序号, data URI, 引用 id)
+        got: list[tuple[int, str, str]] = []  # (原序号, data URI, 引用 id)
         if shown < recent and budget > 0:
             for n, ref in enumerate(refs, 1):
                 if len(got) >= budget:
@@ -254,8 +259,9 @@ def hydrate_messages(
 # 中间件
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _hydrate_request(request: ModelRequest) -> tuple[ModelRequest, set]:
-    ctx = get_request_context()          # 纵深防御：生产里 wake 一定会设置；有上下文时只还原属于当前用户 / 会话的图片
+    ctx = get_request_context()  # 纵深防御：生产里 wake 一定会设置；有上下文时只还原属于当前用户 / 会话的图片
     sent: set = set()
     messages = hydrate_messages(
         request.messages,
@@ -264,7 +270,7 @@ def _hydrate_request(request: ModelRequest) -> tuple[ModelRequest, set]:
         sent_refs=sent,
     )
     if len(messages) == len(request.messages) and all(a is b for a, b in zip(messages, request.messages, strict=True)):
-        return request, sent             # 没有带图的消息：原样放行
+        return request, sent  # 没有带图的消息：原样放行
     return request.override(messages=messages), sent
 
 
@@ -274,8 +280,8 @@ def _on_model_error(exc: BaseException, sent: set) -> None:
         return
     evict(sent)
     try:
-        exc.vision_rejected = True       # type: ignore[attr-defined]
-    except Exception:                    # 带 __slots__ 的异常对象：标记打不上就算了，图片已经踢掉
+        exc.vision_rejected = True  # type: ignore[attr-defined]
+    except Exception:  # 带 __slots__ 的异常对象：标记打不上就算了，图片已经踢掉
         pass
 
 
@@ -283,9 +289,7 @@ class VisionHydrationMiddleware(AgentMiddleware):
     """仅在发往 LLM 的瞬间，把窗口内带图的 HumanMessage 展开成多模态 content。图状态里的对象一个字节都不改。
     同时实现同步与异步钩子，共用 hydrate_messages。"""
 
-    def wrap_model_call(
-        self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
-    ) -> ModelResponse:
+    def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         request, sent = _hydrate_request(request)
         try:
             return handler(request)

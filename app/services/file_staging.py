@@ -96,8 +96,8 @@ class FileNotice:
 
 
 # ── 运行时状态（asyncio 原语绑定事件循环，测试里多次 asyncio.run 之间要靠 reset_runtime_state 清掉）──
-_inflight: dict[str, int] = {}                  # user_id -> 在途 stage_incoming 个数
-_idle_events: dict[str, asyncio.Event] = {}     # user_id -> 在途清零时 set
+_inflight: dict[str, int] = {}  # user_id -> 在途 stage_incoming 个数
+_idle_events: dict[str, asyncio.Event] = {}  # user_id -> 在途清零时 set
 _sem: asyncio.Semaphore | None = None
 _last_cleanup: float | None = None
 
@@ -130,6 +130,7 @@ def _uid8(user_id: str) -> str:
 # 开关与门控
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def uses_host_inbox(is_owner: bool) -> bool:
     """这个身份的文件是不是落到宿主机的 WORKSPACE_DIR/inbox（由 FileAgent / 本机 Docker CodeAgent 读取）。
 
@@ -158,6 +159,7 @@ def gate(identity: Identity, *, member_code_enabled: bool) -> tuple[bool, str]:
 # 在途登记与闸门
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _register(user_id: str) -> None:
     _inflight[user_id] = _inflight.get(user_id, 0) + 1
     if user_id not in _idle_events:
@@ -185,13 +187,14 @@ async def wait_for_pending(user_id: str) -> None:
         if event is None:
             return
         await asyncio.wait_for(event.wait(), timeout=config.QQ_FILE_DOWNLOAD_TIMEOUT_SECONDS + 20)
-    except Exception:                    # 超时与其他异常都放行；CancelledError 是 BaseException，照常往上传
+    except Exception:  # 超时与其他异常都放行；CancelledError 是 BaseException，照常往上传
         return
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 下载（owner 与 member 共用）
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 async def _download(
     raw_url: str,
@@ -231,7 +234,7 @@ async def _download(
                         raise FileStageError(f"下载失败（HTTP {status}）")
                     declared = resp.headers.get("content-length", "")
                     if declared.isdigit() and int(declared) > limit:
-                        raise _TooLarge()                 # 还没读 body 就中止
+                        raise _TooLarge()  # 还没读 body 就中止
                     async for chunk in resp.aiter_bytes():
                         total += len(chunk)
                         if total > limit:
@@ -246,7 +249,7 @@ async def _download(
         return total
     except FileStageError:
         raise
-    except (httpx.TimeoutException, TimeoutError) as e:     # 先于 OSError：TimeoutError 是 OSError 的子类
+    except (httpx.TimeoutException, TimeoutError) as e:  # 先于 OSError：TimeoutError 是 OSError 的子类
         _log_download_failure(e)
         raise FileStageError("下载超时，请重新发送") from None
     except httpx.InvalidURL:
@@ -267,6 +270,7 @@ def _log_download_failure(exc: BaseException) -> None:
 # owner 落地：WORKSPACE_DIR/inbox/<session_id>/
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def inbox_root() -> Path:
     """每次调用现算：测试会 patch config.WORKSPACE_DIR。"""
     return Path(config.WORKSPACE_DIR) / "inbox"
@@ -279,7 +283,7 @@ def _is_link(path: Path) -> bool:
         is_junction = getattr(path, "is_junction", None)
         return bool(is_junction()) if is_junction is not None else False
     except OSError:
-        return True                        # 查不清楚就当它是链接：失败即关闭
+        return True  # 查不清楚就当它是链接：失败即关闭
 
 
 def _within(child: str, parent: str) -> bool:
@@ -311,6 +315,7 @@ async def _stage_owner(url: str, *, display: str, limit: int, session_id: str) -
     head = bytearray()
     try:
         with open(tmp, "xb") as out:  # noqa: ASYNC230  流式落盘的同步写回调；改异步需动 _download 的 on_chunk 契约，留给后续波次
+
             def write(chunk: bytes) -> None:
                 if len(head) < 16:
                     head.extend(chunk[: 16 - len(head)])
@@ -325,14 +330,16 @@ async def _stage_owner(url: str, *, display: str, limit: int, session_id: str) -
         if os.path.islink(final) or not _within(str(final.parent), str(sid_dir)):  # noqa: ASYNC240  单次 lstat，无需 to_thread
             raise FileStageError("文件保存失败，请稍后重新发送")
         if not final.exists():
-            os.replace(tmp, final)             # 同卷原子；同内容重发时 final 已存在，不再替换（Windows 上目标被占用会失败）
+            os.replace(tmp, final)  # 同卷原子；同内容重发时 final 已存在，不再替换（Windows 上目标被占用会失败）
     finally:
         try:
             os.unlink(tmp)
         except OSError:
             pass
     await _maybe_cleanup()
-    return StagedFile(display_name=display, disk_name=disk_name, size=size, path=f"{_VIRTUAL_INBOX_PREFIX}{session_id}/{disk_name}")
+    return StagedFile(
+        display_name=display, disk_name=disk_name, size=size, path=f"{_VIRTUAL_INBOX_PREFIX}{session_id}/{disk_name}"
+    )
 
 
 async def _maybe_cleanup() -> None:
@@ -351,6 +358,7 @@ async def _maybe_cleanup() -> None:
 # ══════════════════════════════════════════════════════════════════════════════
 # member 落地：字节只在内存里，直接传到云端沙箱
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 async def _stage_member(url: str, *, display: str, limit: int, user_id: str, session_id: str) -> StagedFile:
     """没有任何宿主机文件操作：下载结果累积在内存里，经 modal_sandbox 直传到沙箱的上传目录。"""
@@ -377,6 +385,7 @@ async def _stage_member(url: str, *, display: str, limit: int, user_id: str, ses
 # ══════════════════════════════════════════════════════════════════════════════
 # 对外入口：落地一批文件
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _session_file_count(session_id: str) -> int:
     """自上次 /reset 起本会话已接收的文件数。"""
@@ -414,7 +423,9 @@ async def _stage_incoming(files: list[IncomingFile], *, identity: Identity, sess
     try:
         batch = files[: config.QQ_FILE_MAX_PER_MESSAGE]
         if len(files) > len(batch):
-            errors.append(f"一次最多接收 {config.QQ_FILE_MAX_PER_MESSAGE} 个文件，多出的 {len(files) - len(batch)} 个没有接收。")
+            errors.append(
+                f"一次最多接收 {config.QQ_FILE_MAX_PER_MESSAGE} 个文件，多出的 {len(files) - len(batch)} 个没有接收。"
+            )
         limit_mb = config.QQ_FILE_MAX_MB_OWNER if is_owner else config.QQ_FILE_MAX_MB_MEMBER
         limit = limit_mb * 1024 * 1024
         for f in batch:
@@ -429,25 +440,31 @@ async def _stage_incoming(files: list[IncomingFile], *, identity: Identity, sess
                     break
                 if f.size > limit:
                     raise _TooLarge()
-                async with _get_sem():              # 包住单个文件的整个落地过程（下载 + 写盘 / 上传），也就限住了驻留内存的字节数
-                    if uses_host_inbox(is_owner):       # 落地位置看 uses_host_inbox；上限与 role 仍按身份（is_owner）
+                async with _get_sem():  # 包住单个文件的整个落地过程（下载 + 写盘 / 上传），也就限住了驻留内存的字节数
+                    if uses_host_inbox(is_owner):  # 落地位置看 uses_host_inbox；上限与 role 仍按身份（is_owner）
                         item = await _stage_owner(f.url, display=display, limit=limit, session_id=session_id)
                     else:
-                        item = await _stage_member(f.url, display=display, limit=limit, user_id=uid, session_id=session_id)
-                session_store.get_store().emit_event(session_id, session_store.EVENT_FILE_UPLOADED, {
-                    "name": item.display_name,
-                    "path": item.path,
-                    "size": item.size,
-                    "role": "owner" if is_owner else "member",
-                    "gen": item.gen,
-                })
+                        item = await _stage_member(
+                            f.url, display=display, limit=limit, user_id=uid, session_id=session_id
+                        )
+                session_store.get_store().emit_event(
+                    session_id,
+                    session_store.EVENT_FILE_UPLOADED,
+                    {
+                        "name": item.display_name,
+                        "path": item.path,
+                        "size": item.size,
+                        "role": "owner" if is_owner else "member",
+                        "gen": item.gen,
+                    },
+                )
                 staged.append(item)
                 total_bytes += item.size
             except _TooLarge:
                 errors.append(f"文件「{shown}」超过 {limit_mb} MB 的上限，没有接收。")
             except FileStageError as e:
                 errors.append(e.user_message)
-            except Exception as e:                  # CancelledError 是 BaseException，不会被吞
+            except Exception as e:  # CancelledError 是 BaseException，不会被吞
                 print(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
                 errors.append(f"文件「{shown}」处理失败，请稍后重新发送。")
     except Exception as e:
@@ -464,8 +481,9 @@ async def _stage_incoming(files: list[IncomingFile], *, identity: Identity, sess
 # 回执
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _idle_minutes() -> int:
-    return max(1, (config.MODAL_IDLE_TIMEOUT_SECONDS + 30) // 60)         # 与 code_agent._idle_minutes 同一公式
+    return max(1, (config.MODAL_IDLE_TIMEOUT_SECONDS + 30) // 60)  # 与 code_agent._idle_minutes 同一公式
 
 
 def format_receipts(outcome: StageOutcome, *, is_owner: bool, approval_pending: bool = False) -> str:
@@ -478,9 +496,7 @@ def format_receipts(outcome: StageOutcome, *, is_owner: bool, approval_pending: 
         if host:
             tail = "直接告诉我怎么处理（仅当前会话临时使用，不会存入知识库）。"
         else:
-            tail = (
-                f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {_idle_minutes()} 分钟或发送 /reset 后会清空，需要时请重新发送）。"
-            )
+            tail = f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {_idle_minutes()} 分钟或发送 /reset 后会清空，需要时请重新发送）。"
         if len(staged) == 1:
             item = staged[0]
             name, size = receipt_name(item.display_name, safe=safe), format_file_size(item.size)
@@ -504,12 +520,13 @@ def format_receipts(outcome: StageOutcome, *, is_owner: bool, approval_pending: 
 # "未消费文件"清单
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _owner_file_available(path: str) -> bool:
     """虚拟路径 /workspace/inbox/... 映射回宿主机路径，限定在 inbox 内且是真实存在的文件。"""
     try:
         if not isinstance(path, str) or not path.startswith(_VIRTUAL_INBOX_PREFIX):
             return False
-        host = Path(config.WORKSPACE_DIR) / path[len("/workspace/"):]
+        host = Path(config.WORKSPACE_DIR) / path[len("/workspace/") :]
         return _within(str(host), str(inbox_root())) and os.path.isfile(host)
     except Exception:
         return False
@@ -533,14 +550,16 @@ async def collect_pending_notices(session_id: str, user_id: str, *, upto_seq: in
             path = ev.payload.get("path") if isinstance(ev.payload, dict) else None
             if not isinstance(path, str) or not path:
                 continue
-            latest.pop(path, None)                  # 同一路径重发：保留最后一条，并按最后一次的时间排序
+            latest.pop(path, None)  # 同一路径重发：保留最后一条，并按最后一次的时间排序
             latest[path] = ev
-        picked = list(latest.values())[-config.QQ_FILE_INJECT_MAX_ITEMS:]
+        picked = list(latest.values())[-config.QQ_FILE_INJECT_MAX_ITEMS :]
         if not picked:
             return []
-        host = uses_host_inbox(user_id == OWNER_USER_ID)     # desktop 下的 owner 看宿主机 inbox；其余（含 cloud 下的 owner）比对沙箱代标识
+        host = uses_host_inbox(
+            user_id == OWNER_USER_ID
+        )  # desktop 下的 owner 看宿主机 inbox；其余（含 cloud 下的 owner）比对沙箱代标识
         current_gen: str | None = None
-        if not host:                                # 沙箱的代标识只查一次，所有文件共用
+        if not host:  # 沙箱的代标识只查一次，所有文件共用
             try:
                 current_gen = await asyncio.wait_for(
                     asyncio.to_thread(modal_sandbox.session_sandbox_generation, user_id, session_id), 15
@@ -602,7 +621,7 @@ def format_uploaded_files_block(notices: Sequence[FileNotice], *, is_owner: bool
         return ""
     ok = [n for n in notices if n.available]
     stale = [n for n in notices if not n.available]
-    host = uses_host_inbox(is_owner)                # 开头句、失效说明与处理规则都看文件落在哪：cloud 下 owner 用 member 的那一套
+    host = uses_host_inbox(is_owner)  # 开头句、失效说明与处理规则都看文件落在哪：cloud 下 owner 用 member 的那一套
     gone = "已被清理" if host else "云端工作区已被回收"
     if not ok:
         lines = [
@@ -623,7 +642,7 @@ def format_uploaded_files_block(notices: Sequence[FileNotice], *, is_owner: bool
         lines.extend(_notice_line(n, with_path=False) for n in stale)
     lines.append("")
     lines.append(_OWNER_RULES if host else _MEMBER_RULES)
-    if not host and config.file_delivery_active():            # 调用时现读：desktop 与开关关闭时输出与以前逐字相同
+    if not host and config.file_delivery_active():  # 调用时现读：desktop 与开关关闭时输出与以前逐字相同
         lines.append(_CLOUD_FILE_RULES)
     lines.append("</uploaded_files>")
     return "\n".join(lines)
@@ -653,6 +672,7 @@ def inject_files_block(messages: list, block: str) -> list:
 # ══════════════════════════════════════════════════════════════════════════════
 # 清理
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def clear_session_inbox(session_id: str) -> None:
     """/reset 时删掉该会话的 inbox 目录（仅 owner 用）。同步；吞掉全部错误（Windows 上文件被占用时留给 TTL 清理）。"""

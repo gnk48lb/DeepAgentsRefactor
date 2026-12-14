@@ -3,6 +3,7 @@
 为 FileAgent 包装 markitdown-mcp 的 convert_to_markdown 工具：
 完成 /workspace 虚拟路径 -> 宿主机真实路径 file:/// URI 转换，并实施严格的工作区边界与协议校验。
 """
+
 import asyncio
 import ipaddress
 import os
@@ -35,8 +36,7 @@ async def normalize_uri(
 
     # 判断是否带有 URI scheme（注意排除 Windows 盘符路径如 C:\xxx 或 D:/xxx）
     has_scheme = "://" in s or (
-        bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", s))
-        and not bool(re.match(r"^[a-zA-Z]:[/\\]", s))
+        bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", s)) and not bool(re.match(r"^[a-zA-Z]:[/\\]", s))
     )
 
     if has_scheme:
@@ -95,10 +95,10 @@ async def normalize_uri(
 
     # 1. /workspace/xxx 或 workspace/xxx 虚拟路径 -> 映射到宿主机 root 下
     if low.startswith("/workspace/"):
-        rel_str = norm[len("/workspace/"):].lstrip("/")
+        rel_str = norm[len("/workspace/") :].lstrip("/")
         candidate = root / rel_str
     elif low.startswith("workspace/"):
-        rel_str = norm[len("workspace/"):].lstrip("/")
+        rel_str = norm[len("workspace/") :].lstrip("/")
         candidate = root / rel_str
     # 2. Windows 盘符路径（如 C:/Windows/win.ini 或 D:/.../workspace/a.pdf）
     elif re.match(r"^[A-Za-z]:", norm):

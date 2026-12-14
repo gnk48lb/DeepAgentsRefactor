@@ -5,7 +5,9 @@ from pymilvus import AnnSearchRequest, RRFRanker
 from app.infra import models
 
 
-def execute_hybrid_search(query: str, client, collection_name, bm25_model=None, output_fields=None, limit=10, embeddings_impl=None):
+def execute_hybrid_search(
+    query: str, client, collection_name, bm25_model=None, output_fields=None, limit=10, embeddings_impl=None
+):
     if bm25_model is None:
         bm25_model = models.bm25_ef
     if embeddings_impl is None:
@@ -28,7 +30,7 @@ def execute_hybrid_search(query: str, client, collection_name, bm25_model=None, 
         reqs=[sparse_req, dense_req],
         ranker=RRFRanker(k=60),
         limit=limit,
-        output_fields=output_fields
+        output_fields=output_fields,
     )
     return results[0] if results and len(results) > 0 else []
 

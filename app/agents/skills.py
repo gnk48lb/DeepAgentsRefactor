@@ -3,6 +3,7 @@
 deepagents Skills 的 backend 装配：把磁盘上的 skills/ 目录暴露成虚拟路径 /skills/。
 故意不 import app.infra.models / app.agents.orchestrator，方便离线烟测（不需要任何 API Key）。
 """
+
 import os
 
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
@@ -16,9 +17,9 @@ from deepagents.backends.protocol import (
 from app import config
 
 PROJECT_ROOT = config.PROJECT_ROOT
-SKILLS_DIR = os.path.join(PROJECT_ROOT, "skills")   # 磁盘上的真实目录（owner 用）
-SKILLS_MEMBER_DIR = os.path.join(PROJECT_ROOT, "skills_member")   # member 用的技能目录：与 owner 的物理分离，且只读
-SKILLS_ROUTE = "/skills/"                           # 给 SkillsMiddleware / read_file 看的虚拟路径
+SKILLS_DIR = os.path.join(PROJECT_ROOT, "skills")  # 磁盘上的真实目录（owner 用）
+SKILLS_MEMBER_DIR = os.path.join(PROJECT_ROOT, "skills_member")  # member 用的技能目录：与 owner 的物理分离，且只读
+SKILLS_ROUTE = "/skills/"  # 给 SkillsMiddleware / read_file 看的虚拟路径
 
 _READONLY_ERROR = "错误：/skills/ 是只读目录，不能写入、修改或删除。"
 

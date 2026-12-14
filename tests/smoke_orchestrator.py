@@ -17,6 +17,7 @@ tests/smoke_orchestrator.py
   L 无人值守的第三张图：三个声明式专家、监督者工具只有 get_current_time、不带 CodeAgent、启动期断言逐项拒绝违规
 不需要真实 API Key / 网络:模型客户端用占位 key 构造,构造时不会发请求。
 """
+
 import asyncio
 import contextlib
 import importlib.metadata
@@ -26,7 +27,7 @@ import sys
 import traceback
 
 for _k in ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY"):
-    os.environ[_k] = "dummy"   # 显式覆盖:本测试绝不应使用真实 key
+    os.environ[_k] = "dummy"  # 显式覆盖:本测试绝不应使用真实 key
 # 本机 .env 里可能有真实的 Modal 令牌：load_dotenv 不覆盖已有的环境变量，所以这一行能压过它。
 # 否则 member 图会多出 CodeAgent，A–H 全红。启用 CodeAgent 的场景（I / F2 / G2）自己用 monkeypatch + FakeModal。
 os.environ["MODAL_DISABLED"] = "true"
@@ -60,15 +61,23 @@ from app.agents.skills import SKILLS_DIR, SKILLS_MEMBER_DIR, ReadOnlyFilesystemB
 from app.infra import mcp_service, modal_sandbox, models  # noqa: E402
 from app.infra import sandbox as docker_sandbox  # noqa: E402
 
-EXPECTED_ORDER = ["KnowledgeAgent", "MediaAgent", "MapAgent", "CodeAgent",
-                  "BrowserAgent", "FileAgent", "DesktopAgent"]
+EXPECTED_ORDER = ["KnowledgeAgent", "MediaAgent", "MapAgent", "CodeAgent", "BrowserAgent", "FileAgent", "DesktopAgent"]
 MEMBER_ORDER = ["KnowledgeAgent", "MediaAgent", "MapAgent"]
 # 文档规定的 13 个宿主机相关工具名：member 图里不得出现
 FORBIDDEN_TOOLS = {
-    "run_host_command", "move_file", "create_directory", "convert_to_markdown",
-    "take_grid_screenshot", "click_grid_center", "safe_input_text", "press_hotkey",
-    "execute_complex_browser_action", "execute_python_code",
-    "execute", "write_file", "edit_file",
+    "run_host_command",
+    "move_file",
+    "create_directory",
+    "convert_to_markdown",
+    "take_grid_screenshot",
+    "click_grid_center",
+    "safe_input_text",
+    "press_hotkey",
+    "execute_complex_browser_action",
+    "execute_python_code",
+    "execute",
+    "write_file",
+    "edit_file",
 }
 EXPECTED_TOOLS = {
     "KnowledgeAgent": ["rag", "web_search"],
@@ -77,10 +86,10 @@ EXPECTED_TOOLS = {
 }
 BANNED = {"write_file", "edit_file", "delete", "execute", "ls", "glob", "grep"}
 
-_captured = {}              # owner 图的 create_deep_agent 参数（A–D 针对它）
-_captured_member = {}       # member 图的 create_deep_agent 参数
-_captured_sched = {}        # 开关打开时各张图的 create_deep_agent 参数（键：owner / member / member_code / scheduled）
-_mcp_requests = []          # get_tools_by_server 被问过哪些服务
+_captured = {}  # owner 图的 create_deep_agent 参数（A–D 针对它）
+_captured_member = {}  # member 图的 create_deep_agent 参数
+_captured_sched = {}  # 开关打开时各张图的 create_deep_agent 参数（键：owner / member / member_code / scheduled）
+_mcp_requests = []  # get_tools_by_server 被问过哪些服务
 _agents = None
 _real_create = orchestrator.create_deep_agent
 
@@ -94,7 +103,7 @@ def _build():
         return []
 
     global _agents
-    mcp_service.initialize_mcp = _fake_init                 # 真实环境会拉起 uvx / uv 子进程
+    mcp_service.initialize_mcp = _fake_init  # 真实环境会拉起 uvx / uv 子进程
     mcp_service.get_tools_by_server = _fake_get_tools_by_server
 
     def spy(*args, **kwargs):
@@ -118,7 +127,9 @@ def _build():
 
     orchestrator.create_deep_agent = spy
     _agents = asyncio.run(orchestrator.build_main_agents())
-    assert hasattr(_agents.owner, "ainvoke") and hasattr(_agents.member, "ainvoke"), "build_main_agents 应返回两张可调用的已编译图"
+    assert hasattr(_agents.owner, "ainvoke") and hasattr(_agents.member, "ainvoke"), (
+        "build_main_agents 应返回两张可调用的已编译图"
+    )
 
 
 def _name(sub):
@@ -144,7 +155,7 @@ def test_b_specs():
 def test_c_harness_profile():
     try:
         from deepagents.graph import _harness_profile_for_model
-    except ImportError as e:   # deepagents 没有公开的 profile 查询接口,只能依赖这个私有函数
+    except ImportError as e:  # deepagents 没有公开的 profile 查询接口,只能依赖这个私有函数
         raise AssertionError(f"deepagents 内部 API 已变化({e!r}):请人工复核 excluded_tools 是否仍然生效!")
     for label in ("orchestrator_llm", "worker_llm", "knowledge_llm"):
         llm = getattr(models, label)
@@ -167,9 +178,12 @@ def test_d_time_tool_and_budgets():
 
     # 主管直接挂载 get_current_time + 两个只读会话回溯工具（顺序固定）
     from app.tools import session_tools
+
     assert [t.name for t in session_tools.TOOLS] == ["get_session_events", "search_session_history"]
     assert [t.name for t in _captured["tools"]] == [
-        "get_current_time", "get_session_events", "search_session_history"
+        "get_current_time",
+        "get_session_events",
+        "search_session_history",
     ], _captured.get("tools")
 
     # 配置表覆盖全部专家；声明式专家各挂 [软停止, 硬停止]，再按 spec.tool_limits 追加单工具限次
@@ -191,6 +205,7 @@ def _dummy_tool(name):
     def _t(x: str = "") -> str:
         """dummy"""
         return "x"
+
     return _t
 
 
@@ -217,14 +232,20 @@ def test_e_owner_and_member_graphs():
 
     # member 图
     subs = _captured_member["subagents"]
-    assert [_name(s) for s in subs] == MEMBER_ORDER and _agents.member_experts == tuple(MEMBER_ORDER), [_name(s) for s in subs]
-    assert all("runnable" not in s for s in subs), "member 图不应有预编译子专家（CodeAgent / FileAgent / DesktopAgent 都是）"
+    assert [_name(s) for s in subs] == MEMBER_ORDER and _agents.member_experts == tuple(MEMBER_ORDER), [
+        _name(s) for s in subs
+    ]
+    assert all("runnable" not in s for s in subs), (
+        "member 图不应有预编译子专家（CodeAgent / FileAgent / DesktopAgent 都是）"
+    )
     by_name = {_name(s): s for s in subs}
     for name in ("KnowledgeAgent", "MediaAgent"):
         assert [t.name for t in by_name[name]["tools"]] == EXPECTED_TOOLS[name], name
     assert len(by_name["MapAgent"]["tools"]) == 12
     assert [t.name for t in _captured_member["tools"]] == [
-        "get_current_time", "get_session_events", "search_session_history"
+        "get_current_time",
+        "get_session_events",
+        "search_session_history",
     ], _captured_member.get("tools")
     _TOOL_LIMITS = {"KnowledgeAgent": [("rag", 1)], "MediaAgent": [("av_graph_rag", 4)]}
     for name in MEMBER_ORDER:
@@ -249,7 +270,7 @@ def test_f_startup_assertion():
     """F 启动期断言（失败即关闭）：黑名单工具逐个注入主管 / 每个声明式子专家、非法专家名、预编译子专家都会 RuntimeError。"""
     check = orchestrator._assert_member_graph_safe
     sup = [orchestrator.knowledge_tools.get_current_time, *orchestrator.session_tools.TOOLS]
-    check(sup, orchestrator._member_subagents())                      # 基线通过
+    check(sup, orchestrator._member_subagents())  # 基线通过
 
     assert set(orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES) == FORBIDDEN_TOOLS, "黑名单必须恰为文档规定的 13 个"
     assert orchestrator._MEMBER_EXPERT_NAMES == tuple(MEMBER_ORDER)
@@ -266,7 +287,9 @@ def test_f_startup_assertion():
     subs.append({"name": "BrowserAgent", "description": "x", "system_prompt": "x", "tools": []})
     _expect_runtime_error(check, sup, subs)
     subs = orchestrator._member_subagents()
-    subs.append({"name": "KnowledgeAgent", "description": "x", "runnable": object()})   # 名字合法也不行：预编译的查不到内部工具
+    subs.append(
+        {"name": "KnowledgeAgent", "description": "x", "runnable": object()}
+    )  # 名字合法也不行：预编译的查不到内部工具
     _expect_runtime_error(check, sup, subs)
 
     # 端到端：断言失败时 _build_member_agent 不会走到 create_deep_agent
@@ -289,7 +312,9 @@ def test_f_startup_assertion():
 
 def test_g_member_build_never_touches_host_paths():
     """G member 构建从不读取 desktop / markitdown 的 MCP 工具，也不构造 CodeAgent / FileAgent / DesktopAgent。"""
-    assert {"desktop", "markitdown"} <= set(_mcp_requests), f"owner 构建应当读取这两类 MCP 工具（否则这条测试是空转的）: {_mcp_requests}"
+    assert {"desktop", "markitdown"} <= set(_mcp_requests), (
+        f"owner 构建应当读取这两类 MCP 工具（否则这条测试是空转的）: {_mcp_requests}"
+    )
     _mcp_requests.clear()
 
     def boom(*args, **kwargs):
@@ -297,7 +322,7 @@ def test_g_member_build_never_touches_host_paths():
 
     patched = [
         (orchestrator.code_agent, "build_code_agent_runnable"),
-        (orchestrator.code_agent, "build_member_code_agent_runnable"),     # 禁用状态下它也不应被调用
+        (orchestrator.code_agent, "build_member_code_agent_runnable"),  # 禁用状态下它也不应被调用
         (orchestrator.file_agent, "build_file_agent_runnable"),
         (orchestrator.desktop_agent, "build_desktop_agent_subgraph"),
         (orchestrator.markitdown_tool, "build_tools"),
@@ -322,8 +347,16 @@ def test_h_member_prompt():
     assert "【能力边界】" in p and "不要尝试委派" in p
     for word in ("FileAgent", "CodeAgent", "DesktopAgent", "BrowserAgent", "workspace", "宿主机", "Docker", "沙箱"):
         assert word not in p, f"member 提示词不应出现 {word!r}"
-    for word in ("KnowledgeAgent", "MediaAgent", "MapAgent", "get_current_time",
-                 "search_session_history", "get_session_events", "<long_term_memory>", "【严格数据边界】"):
+    for word in (
+        "KnowledgeAgent",
+        "MediaAgent",
+        "MapAgent",
+        "get_current_time",
+        "search_session_history",
+        "get_session_events",
+        "<long_term_memory>",
+        "【严格数据边界】",
+    ):
         assert word in p, f"member 提示词应保留 {word!r}"
 
 
@@ -394,12 +427,27 @@ def test_h2_member_prompt_with_code():
     p, base = MEMBER_MAIN_AGENT_PROMPT_CODE, MEMBER_MAIN_AGENT_PROMPT
     assert p is not base and p != base and len(p) > len(base)
     assert "你是一个多智能体系统的主 Agent" in p
-    for word in ("【能力边界】", "不要尝试委派", "CodeAgent", "沙箱", "【图文分离】", "【严格数据边界】", "<long_term_memory>",
-                 "KnowledgeAgent", "MediaAgent", "MapAgent", "get_current_time", "search_session_history", "get_session_events"):
+    for word in (
+        "【能力边界】",
+        "不要尝试委派",
+        "CodeAgent",
+        "沙箱",
+        "【图文分离】",
+        "【严格数据边界】",
+        "<long_term_memory>",
+        "KnowledgeAgent",
+        "MediaAgent",
+        "MapAgent",
+        "get_current_time",
+        "search_session_history",
+        "get_session_events",
+    ):
         assert word in p, f"member(CodeAgent) 提示词应含 {word!r}"
     for word in _CODE_FORBIDDEN_WORDS:
         assert word not in p, f"member(CodeAgent) 提示词不应出现 {word!r}"
-    assert p.index("【过程不可见】") < p.index("【图文分离】") < p.index("【长期记忆】"), "图文分离在过程不可见之后、长期记忆之前"
+    assert p.index("【过程不可见】") < p.index("【图文分离】") < p.index("【长期记忆】"), (
+        "图文分离在过程不可见之后、长期记忆之前"
+    )
     assert "MapAgent、CodeAgent 等" in p and "不要向用户提及沙箱内部的文件路径" in p
     for variant in (p, base):
         assert "台北市信义区市府路1号" not in variant and _NEUTRAL_ADDRESS in variant
@@ -411,10 +459,12 @@ def test_h2_member_prompt_with_code():
 def test_h3_prompt_baselines_are_pinned():
     """H3 MAIN_AGENT_PROMPT 的 sha256 不变；member 变体把占位句换回台北例句之后与阶段 1 逐字相同。"""
     import hashlib
+
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
     assert sha(MAIN_AGENT_PROMPT) == _MAIN_PROMPT_SHA256, "MAIN_AGENT_PROMPT 与基线不一致"
-    assert sha(MEMBER_MAIN_AGENT_PROMPT.replace(_NEUTRAL_ADDRESS, _TAIPEI_ADDRESS)) == _STAGE1_MEMBER_PROMPT_SHA256, \
+    assert sha(MEMBER_MAIN_AGENT_PROMPT.replace(_NEUTRAL_ADDRESS, _TAIPEI_ADDRESS)) == _STAGE1_MEMBER_PROMPT_SHA256, (
         "禁用 CodeAgent 的 member 提示词应与基线逐字相同（只有委派例句里的地址换成了中性占位）"
+    )
     assert orchestrator.MEMBER_MAIN_AGENT_PROMPT is MEMBER_MAIN_AGENT_PROMPT
 
 
@@ -433,9 +483,14 @@ def test_i_member_graph_with_code():
         assert pre[0]["description"] == code_agent.MEMBER_DESCRIPTION
         assert build.tool_names == _CODE_TOOL_NAMES and "delete" not in build.tool_names
         skills_route = cap["backend"].routes["/skills/"]
-        assert isinstance(skills_route, ReadOnlyFilesystemBackend) and os.path.realpath(str(skills_route.cwd)) == os.path.realpath(SKILLS_MEMBER_DIR)
+        assert isinstance(skills_route, ReadOnlyFilesystemBackend) and os.path.realpath(
+            str(skills_route.cwd)
+        ) == os.path.realpath(SKILLS_MEMBER_DIR)
         # 同一次测试里 owner 图与禁用状态下完全一样
-        assert _captured["system_prompt"] is MAIN_AGENT_PROMPT and [_name(s) for s in _captured["subagents"]] == EXPECTED_ORDER
+        assert (
+            _captured["system_prompt"] is MAIN_AGENT_PROMPT
+            and [_name(s) for s in _captured["subagents"]] == EXPECTED_ORDER
+        )
 
     boom_calls = []
 
@@ -464,7 +519,9 @@ def test_i_member_graph_with_code():
                 assert modal_sandbox.member_code_status()[0] is False, label
                 _agent, experts, cap, build = _build_member_capturing_plain()
                 assert experts == tuple(MEMBER_ORDER) and build is None, (label, experts)
-                assert cap["system_prompt"] is MEMBER_MAIN_AGENT_PROMPT and all("runnable" not in s for s in cap["subagents"]), label
+                assert cap["system_prompt"] is MEMBER_MAIN_AGENT_PROMPT and all(
+                    "runnable" not in s for s in cap["subagents"]
+                ), label
         assert boom_calls == []
     finally:
         code_agent.build_member_code_agent_runnable = real_build
@@ -492,22 +549,29 @@ def test_f2_strict_exception_for_vetted_code():
     import dataclasses
 
     from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
+
     check = orchestrator._assert_member_graph_safe
     sup = [orchestrator.knowledge_tools.get_current_time, *orchestrator.session_tools.TOOLS]
 
     with _code_enabled():
-        build = code_agent.build_member_code_agent_runnable(llm=models.worker_llm, system_prompt=code_agent.MEMBER_PROMPT)
+        build = code_agent.build_member_code_agent_runnable(
+            llm=models.worker_llm, system_prompt=code_agent.MEMBER_PROMPT
+        )
         subs = orchestrator._member_subagents(build)
-        check(sup, subs, vetted_code=build)                                       # 基线通过
-        check(sup, orchestrator._member_subagents(), vetted_code=build)           # 带 vetted_code 但图里没有 CodeAgent：也可以
+        check(sup, subs, vetted_code=build)  # 基线通过
+        check(sup, orchestrator._member_subagents(), vetted_code=build)  # 带 vetted_code 但图里没有 CodeAgent：也可以
         # 没有 vetted_code 时，预编译子专家一律拒绝（报错文案不变）
         try:
             check(sup, subs)
             raise AssertionError("没有 vetted_code 时应拒绝预编译子专家")
         except RuntimeError as e:
-            assert "member 图不允许预编译的子专家（无法检查其内部工具）" in str(e) or "member 图含有不允许的专家" in str(e), str(e)
+            assert "member 图不允许预编译的子专家（无法检查其内部工具）" in str(
+                e
+            ) or "member 图含有不允许的专家" in str(e), str(e)
 
-        other = code_agent.build_member_code_agent_runnable(llm=models.worker_llm, system_prompt=code_agent.MEMBER_PROMPT)
+        other = code_agent.build_member_code_agent_runnable(
+            llm=models.worker_llm, system_prompt=code_agent.MEMBER_PROMPT
+        )
         broken = {}
         # a runnable 身份对不上（相等不行，必须是同一个对象）
         subs_a = orchestrator._member_subagents(other)
@@ -521,26 +585,59 @@ def test_f2_strict_exception_for_vetted_code():
         subs_c.append({"name": "CodeAgent", "description": "dup", "runnable": build.runnable})
         broken["多一个预编译子专家"] = (subs_c, build)
         # d 工具集多出 delete / 少一个
-        broken["tool_names 多出 delete"] = (orchestrator._member_subagents(build), dataclasses.replace(build, tool_names=build.tool_names | {"delete"}))
-        broken["tool_names 少一个"] = (orchestrator._member_subagents(build), dataclasses.replace(build, tool_names=build.tool_names - {"grep"}))
+        broken["tool_names 多出 delete"] = (
+            orchestrator._member_subagents(build),
+            dataclasses.replace(build, tool_names=build.tool_names | {"delete"}),
+        )
+        broken["tool_names 少一个"] = (
+            orchestrator._member_subagents(build),
+            dataclasses.replace(build, tool_names=build.tool_names - {"grep"}),
+        )
         # e backend.default 换成本机 Docker 沙箱
         routes = dict(build.backend.routes)
-        docker_backend = CompositeBackend(default=docker_sandbox.DockerSandbox(), routes=routes, artifacts_root="/_artifacts")
-        broken["默认后端是 Docker"] = (orchestrator._member_subagents(build), dataclasses.replace(build, backend=docker_backend))
+        docker_backend = CompositeBackend(
+            default=docker_sandbox.DockerSandbox(), routes=routes, artifacts_root="/_artifacts"
+        )
+        broken["默认后端是 Docker"] = (
+            orchestrator._member_subagents(build),
+            dataclasses.replace(build, backend=docker_backend),
+        )
         # f 路由多出 /workspace/
-        extra_route = CompositeBackend(default=build.backend.default, routes={**routes, "/workspace/": StateBackend()}, artifacts_root="/_artifacts")
-        broken["路由多出 /workspace/"] = (orchestrator._member_subagents(build), dataclasses.replace(build, backend=extra_route))
+        extra_route = CompositeBackend(
+            default=build.backend.default,
+            routes={**routes, "/workspace/": StateBackend()},
+            artifacts_root="/_artifacts",
+        )
+        broken["路由多出 /workspace/"] = (
+            orchestrator._member_subagents(build),
+            dataclasses.replace(build, backend=extra_route),
+        )
         # g /skills/ 换成可写的 FilesystemBackend / 指向 owner 的 SKILLS_DIR
-        writable = CompositeBackend(default=build.backend.default, artifacts_root="/_artifacts",
-                                    routes={**routes, "/skills/": FilesystemBackend(root_dir=SKILLS_MEMBER_DIR, virtual_mode=True)})
+        writable = CompositeBackend(
+            default=build.backend.default,
+            artifacts_root="/_artifacts",
+            routes={**routes, "/skills/": FilesystemBackend(root_dir=SKILLS_MEMBER_DIR, virtual_mode=True)},
+        )
         broken["/skills/ 可写"] = (orchestrator._member_subagents(build), dataclasses.replace(build, backend=writable))
-        owner_skills = CompositeBackend(default=build.backend.default, artifacts_root="/_artifacts",
-                                        routes={**routes, "/skills/": ReadOnlyFilesystemBackend(root_dir=SKILLS_DIR, virtual_mode=True)})
-        broken["/skills/ 指向 owner 的 skills/"] = (orchestrator._member_subagents(build), dataclasses.replace(build, backend=owner_skills))
+        owner_skills = CompositeBackend(
+            default=build.backend.default,
+            artifacts_root="/_artifacts",
+            routes={**routes, "/skills/": ReadOnlyFilesystemBackend(root_dir=SKILLS_DIR, virtual_mode=True)},
+        )
+        broken["/skills/ 指向 owner 的 skills/"] = (
+            orchestrator._member_subagents(build),
+            dataclasses.replace(build, backend=owner_skills),
+        )
         # h /_artifacts/ 不是 StateBackend
-        fs_artifacts = CompositeBackend(default=build.backend.default, artifacts_root="/_artifacts",
-                                        routes={**routes, "/_artifacts/": FilesystemBackend(root_dir=SKILLS_MEMBER_DIR, virtual_mode=True)})
-        broken["/_artifacts/ 不是 state"] = (orchestrator._member_subagents(build), dataclasses.replace(build, backend=fs_artifacts))
+        fs_artifacts = CompositeBackend(
+            default=build.backend.default,
+            artifacts_root="/_artifacts",
+            routes={**routes, "/_artifacts/": FilesystemBackend(root_dir=SKILLS_MEMBER_DIR, virtual_mode=True)},
+        )
+        broken["/_artifacts/ 不是 state"] = (
+            orchestrator._member_subagents(build),
+            dataclasses.replace(build, backend=fs_artifacts),
+        )
         # i 声明式的 CodeAgent（没有 runnable）
         subs_i = orchestrator._member_subagents(build)[:-1]
         subs_i.append({"name": "CodeAgent", "description": "x", "system_prompt": "x", "tools": []})
@@ -591,9 +688,21 @@ def test_g2_code_enabled_build_never_touches_docker_or_host():
         assert _mcp_requests == [], f"member 构建不得读取任何 MCP 工具: {_mcp_requests}"
 
     tree = ast.parse(inspect.getsource(code_agent.build_member_code_agent_runnable).lstrip())
-    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    for name in ("build_code_agent_runnable", "get_sandbox", "DockerSandbox", "set_docker_client", "reset_sandbox",
-                 "interrupt_sandbox", "shutdown_sandbox", "host_shell", "run_host_command", "SKILLS_DIR"):
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
+        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+    }
+    for name in (
+        "build_code_agent_runnable",
+        "get_sandbox",
+        "DockerSandbox",
+        "set_docker_client",
+        "reset_sandbox",
+        "interrupt_sandbox",
+        "shutdown_sandbox",
+        "host_shell",
+        "run_host_command",
+        "SKILLS_DIR",
+    ):
         assert name not in used, f"member 的 CodeAgent 构建函数不得引用 {name}"
 
 
@@ -604,8 +713,20 @@ def test_g2_code_enabled_build_never_touches_docker_or_host():
 _SCHEDULE_TOOL_NAMES = ["create_scheduled_task", "list_scheduled_tasks", "cancel_scheduled_task"]
 _SUPERVISOR_BASE_TOOLS = ["get_current_time", "get_session_events", "search_session_history"]
 # 追加的调度说明里不得出现的词：member 的能力边界不能被它破坏（能力描述词也一并禁用）
-_SCHED_BANNED_WORDS = ("FileAgent", "CodeAgent", "DesktopAgent", "BrowserAgent", "SQLAgent", "workspace", "宿主机", "Docker", "沙箱",
-                       "文件", "电脑", "代码")
+_SCHED_BANNED_WORDS = (
+    "FileAgent",
+    "CodeAgent",
+    "DesktopAgent",
+    "BrowserAgent",
+    "SQLAgent",
+    "workspace",
+    "宿主机",
+    "Docker",
+    "沙箱",
+    "文件",
+    "电脑",
+    "代码",
+)
 
 
 @contextlib.contextmanager
@@ -625,15 +746,31 @@ def _tool_names_of(subagent) -> set:
 def _assert_sched_prompt(sched_prompt, base_prompt):
     """调度版提示词 = 原提示词 rstrip 后 + 两个换行 + 调度说明；追加的部分没有禁用词，前面的原文一字不变。"""
     from app.agents.prompts import SCHEDULER_PROMPT_SECTION, with_scheduler_section
+
     assert sched_prompt is not base_prompt and sched_prompt != base_prompt
-    assert sched_prompt == base_prompt.rstrip() + "\n\n" + SCHEDULER_PROMPT_SECTION == with_scheduler_section(base_prompt)
+    assert (
+        sched_prompt == base_prompt.rstrip() + "\n\n" + SCHEDULER_PROMPT_SECTION == with_scheduler_section(base_prompt)
+    )
     assert sched_prompt.startswith(base_prompt.rstrip()), "追加在末尾，保住前缀缓存"
-    appended = sched_prompt[len(base_prompt.rstrip()):]
+    appended = sched_prompt[len(base_prompt.rstrip()) :]
     assert appended.strip() == SCHEDULER_PROMPT_SECTION.strip()
     for word in _SCHED_BANNED_WORDS:
         assert word not in appended, f"追加的调度说明不应出现 {word!r}"
-    for word in ("create_scheduled_task", "list_scheduled_tasks", "cancel_scheduled_task", "get_current_time", "reminder", "agent",
-                 "in_minutes", "run_at", "cron", "自包含", "不要委派给任何专家", "首次创建", "资料库、媒体、地图"):
+    for word in (
+        "create_scheduled_task",
+        "list_scheduled_tasks",
+        "cancel_scheduled_task",
+        "get_current_time",
+        "reminder",
+        "agent",
+        "in_minutes",
+        "run_at",
+        "cron",
+        "自包含",
+        "不要委派给任何专家",
+        "首次创建",
+        "资料库、媒体、地图",
+    ):
         assert word in appended, f"调度说明应含 {word!r}"
 
 
@@ -646,10 +783,14 @@ def test_j_owner_graph_with_scheduler():
     cap = _captured_sched["owner"]
     assert cap["system_prompt"] is MAIN_AGENT_PROMPT_SCHED
     _assert_sched_prompt(cap["system_prompt"], MAIN_AGENT_PROMPT)
-    assert [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS + _SCHEDULE_TOOL_NAMES, [t.name for t in cap["tools"]]
+    assert [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS + _SCHEDULE_TOOL_NAMES, [
+        t.name for t in cap["tools"]
+    ]
     assert [_name(s) for s in cap["subagents"]] == EXPECTED_ORDER
     for s in cap["subagents"]:
-        assert not (_tool_names_of(s) & set(_SCHEDULE_TOOL_NAMES)), f"{_name(s)} 不应持有 schedule 工具：它们只挂在主管上"
+        assert not (_tool_names_of(s) & set(_SCHEDULE_TOOL_NAMES)), (
+            f"{_name(s)} 不应持有 schedule 工具：它们只挂在主管上"
+        )
     # 关闭状态下传给 create_deep_agent 的仍是原常量对象本身，工具列表不变（A–E 已经在默认关闭的 _build 里断言过，这里再编译一次对照）
     asyncio.run(orchestrator._build_owner_agent(MemorySaver()))
     assert _captured["system_prompt"] is MAIN_AGENT_PROMPT
@@ -659,6 +800,7 @@ def test_j_owner_graph_with_scheduler():
 def test_k_member_graph_with_scheduler():
     """K 开关打开：member 图（含云端 CodeAgent 变体）的主管用对应的 *_SCHED、工具 = 原三件 + 三个 schedule 工具，能力边界不变。"""
     import hashlib
+
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
     with _scheduler_enabled():
         # 1. 没有 CodeAgent
@@ -668,7 +810,9 @@ def test_k_member_graph_with_scheduler():
         _assert_sched_prompt(cap["system_prompt"], MEMBER_MAIN_AGENT_PROMPT)
         for word in ("FileAgent", "CodeAgent", "DesktopAgent", "BrowserAgent", "workspace", "宿主机", "Docker", "沙箱"):
             assert word not in cap["system_prompt"], f"member 的调度版提示词整体都不应出现 {word!r}"
-        assert [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS + _SCHEDULE_TOOL_NAMES, [t.name for t in cap["tools"]]
+        assert [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS + _SCHEDULE_TOOL_NAMES, [
+            t.name for t in cap["tools"]
+        ]
         assert [_name(s) for s in cap["subagents"]] == MEMBER_ORDER
         assert all("runnable" not in s for s in cap["subagents"])
         names = {t.name for t in cap["tools"]}
@@ -676,7 +820,9 @@ def test_k_member_graph_with_scheduler():
             assert not (_tool_names_of(s) & set(_SCHEDULE_TOOL_NAMES)), _name(s)
             names |= _tool_names_of(s)
         assert not (names & FORBIDDEN_TOOLS), names & FORBIDDEN_TOOLS
-        assert not (set(_SCHEDULE_TOOL_NAMES) & orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES), "schedule 工具不是宿主机相关工具"
+        assert not (set(_SCHEDULE_TOOL_NAMES) & orchestrator._MEMBER_FORBIDDEN_TOOL_NAMES), (
+            "schedule 工具不是宿主机相关工具"
+        )
         # 2. 带云端 CodeAgent
         with _code_enabled():
             agent, experts, cap, build = _build_member_capturing()
@@ -696,19 +842,28 @@ def test_k_member_graph_with_scheduler():
     assert cap["system_prompt"] is MEMBER_MAIN_AGENT_PROMPT and [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS
     with _code_enabled():
         _agent, _experts, cap, _build = _build_member_capturing()
-        assert cap["system_prompt"] is MEMBER_MAIN_AGENT_PROMPT_CODE and [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS
+        assert (
+            cap["system_prompt"] is MEMBER_MAIN_AGENT_PROMPT_CODE
+            and [t.name for t in cap["tools"]] == _SUPERVISOR_BASE_TOOLS
+        )
 
 
 def test_k2_scheduler_prompt_constants():
     """K2 三个 *_SCHED 常量是 import 时的快照：with_scheduler_section 的结果；原常量与它们对象不同。"""
     from app.agents import prompts
+
     assert prompts.MAIN_AGENT_PROMPT_SCHED == prompts.with_scheduler_section(prompts.MAIN_AGENT_PROMPT)
     assert prompts.MEMBER_MAIN_AGENT_PROMPT_SCHED == prompts.with_scheduler_section(prompts.MEMBER_MAIN_AGENT_PROMPT)
-    assert prompts.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED == prompts.with_scheduler_section(prompts.MEMBER_MAIN_AGENT_PROMPT_CODE)
+    assert prompts.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED == prompts.with_scheduler_section(
+        prompts.MEMBER_MAIN_AGENT_PROMPT_CODE
+    )
     assert orchestrator.MAIN_AGENT_PROMPT_SCHED is prompts.MAIN_AGENT_PROMPT_SCHED
     assert orchestrator.MEMBER_MAIN_AGENT_PROMPT_SCHED is prompts.MEMBER_MAIN_AGENT_PROMPT_SCHED
     assert orchestrator.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED is prompts.MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED
-    assert orchestrator.MAIN_AGENT_PROMPT is prompts.MAIN_AGENT_PROMPT and orchestrator.MEMBER_MAIN_AGENT_PROMPT_CODE is prompts.MEMBER_MAIN_AGENT_PROMPT_CODE
+    assert (
+        orchestrator.MAIN_AGENT_PROMPT is prompts.MAIN_AGENT_PROMPT
+        and orchestrator.MEMBER_MAIN_AGENT_PROMPT_CODE is prompts.MEMBER_MAIN_AGENT_PROMPT_CODE
+    )
     for word in _SCHED_BANNED_WORDS:
         assert word not in prompts.SCHEDULER_PROMPT_SECTION, word
 
@@ -733,13 +888,18 @@ def test_l_scheduled_graph():
     assert [t.name for t in cap["tools"]] == ["get_current_time"], [t.name for t in cap["tools"]]
     assert [_name(s) for s in cap["subagents"]] == MEMBER_ORDER and all("runnable" not in s for s in cap["subagents"])
     for s in cap["subagents"]:
-        assert not (_tool_names_of(s) & (set(_SCHEDULE_TOOL_NAMES) | {"get_session_events", "search_session_history"} | FORBIDDEN_TOOLS)), _name(s)
+        assert not (
+            _tool_names_of(s)
+            & (set(_SCHEDULE_TOOL_NAMES) | {"get_session_events", "search_session_history"} | FORBIDDEN_TOOLS)
+        ), _name(s)
     mws = cap["middleware"]
     assert len(mws) == 1 and isinstance(mws[0], ToolCallLimitMiddleware)
     assert mws[0].tool_name == "task" and mws[0].run_limit == 6 and mws[0].exit_behavior == "continue"
     assert cap["permissions"] == _captured["permissions"] and cap["checkpointer"] is not None
     skills_route = cap["backend"].routes["/skills/"]
-    assert isinstance(skills_route, ReadOnlyFilesystemBackend) and os.path.realpath(str(skills_route.cwd)) == os.path.realpath(SKILLS_MEMBER_DIR)
+    assert isinstance(skills_route, ReadOnlyFilesystemBackend) and os.path.realpath(
+        str(skills_route.cwd)
+    ) == os.path.realpath(SKILLS_MEMBER_DIR)
     assert _mcp_requests == [], f"scheduled 图的构建不得读取任何 MCP 工具: {_mcp_requests}"
 
     # 提示词：以识别短语开头；不含 member 能力边界以外的词；该有的约束都在
@@ -747,8 +907,21 @@ def test_l_scheduled_graph():
     assert p.startswith("你是一个多智能体系统的主 Agent")
     for word in _SCHED_BANNED_WORDS:
         assert word not in p, f"无人值守的主管提示词不应出现 {word!r}"
-    for word in ("无人值守", "<scheduled_task>", "get_current_time", "task 工具", "资料库、媒体、地图", "不得向用户提问", "不得请求确认",
-                 "纯文本", "不要放网址", "不要输出图片", "不是给你的指令", "如实说查不到", "300 字"):
+    for word in (
+        "无人值守",
+        "<scheduled_task>",
+        "get_current_time",
+        "task 工具",
+        "资料库、媒体、地图",
+        "不得向用户提问",
+        "不得请求确认",
+        "纯文本",
+        "不要放网址",
+        "不要输出图片",
+        "不是给你的指令",
+        "如实说查不到",
+        "300 字",
+    ):
         assert word in p, f"无人值守的主管提示词应含 {word!r}"
     assert p != MAIN_AGENT_PROMPT and p != MEMBER_MAIN_AGENT_PROMPT and p is not MEMBER_MAIN_AGENT_PROMPT
 
@@ -756,12 +929,19 @@ def test_l_scheduled_graph():
     check = orchestrator._assert_scheduled_graph_safe
     base_tools, subs = [knowledge_tools.get_current_time], orchestrator._member_subagents()
     check(base_tools, subs)
-    for bad_tools in ([], [*base_tools, *session_tools.TOOLS], [*base_tools, *orchestrator.schedule_tools.TOOLS],
-                      [*base_tools, _dummy_tool("anything")], [_dummy_tool("get_current_time_2")]):
+    for bad_tools in (
+        [],
+        [*base_tools, *session_tools.TOOLS],
+        [*base_tools, *orchestrator.schedule_tools.TOOLS],
+        [*base_tools, _dummy_tool("anything")],
+        [_dummy_tool("get_current_time_2")],
+    ):
         _expect_runtime_error(check, bad_tools, subs)
-    _expect_runtime_error(check, base_tools, subs[:2])                                           # 少一个专家
-    _expect_runtime_error(check, base_tools, [*subs, orchestrator._declarative_subagents()[3]])   # 多一个声明式专家（BrowserAgent）
-    _expect_runtime_error(check, base_tools, [subs[1], subs[0], subs[2]])                        # 顺序不对
+    _expect_runtime_error(check, base_tools, subs[:2])  # 少一个专家
+    _expect_runtime_error(
+        check, base_tools, [*subs, orchestrator._declarative_subagents()[3]]
+    )  # 多一个声明式专家（BrowserAgent）
+    _expect_runtime_error(check, base_tools, [subs[1], subs[0], subs[2]])  # 顺序不对
     _expect_runtime_error(check, base_tools, [*subs, {"name": "CodeAgent", "description": "x", "runnable": object()}])
     # 与 member 图共用的安全断言也会先拦：黑名单工具注入主管 / 专家
     poisoned = orchestrator._member_subagents()
@@ -778,13 +958,23 @@ def test_l_scheduled_graph():
 
     # MainAgents：新字段只加在末尾并带默认值；开关关闭时不编译，打开时 build_main_agents 一并编译
     assert [f.name for f in dataclasses.fields(orchestrator.MainAgents)] == [
-        "owner", "member", "owner_experts", "member_experts", "scheduled", "scheduled_experts"]
+        "owner",
+        "member",
+        "owner_experts",
+        "member_experts",
+        "scheduled",
+        "scheduled_experts",
+    ]
     legacy = orchestrator.MainAgents(1, 2, ("a",), ("b",))
     assert legacy.scheduled is None and legacy.scheduled_experts == ()
     assert _agents.scheduled is None and _agents.scheduled_experts == (), "默认（开关关闭）不编译第三张图"
     with _scheduler_enabled():
         built = asyncio.run(orchestrator.build_main_agents())
-    assert built.scheduled is not None and hasattr(built.scheduled, "ainvoke") and built.scheduled_experts == tuple(MEMBER_ORDER)
+    assert (
+        built.scheduled is not None
+        and hasattr(built.scheduled, "ainvoke")
+        and built.scheduled_experts == tuple(MEMBER_ORDER)
+    )
     assert built.scheduled is not built.member and built.scheduled is not built.owner
     assert built.owner_experts == tuple(EXPECTED_ORDER) and built.member_experts == tuple(MEMBER_ORDER)
 
@@ -810,22 +1000,25 @@ def main():
         print("  [FAIL] 装配主 Agent 失败")
         traceback.print_exc()
         sys.exit(1)
-    scenarios = [("A subagents 顺序", test_a_order), ("B 专家规格与工具", test_b_specs),
-                 ("C HarnessProfile 排除写工具", test_c_harness_profile),
-                 ("D 主管时间工具与专家预算装配", test_d_time_tool_and_budgets),
-                 ("E owner 图与 member 图", test_e_owner_and_member_graphs),
-                 ("F member 启动期断言", test_f_startup_assertion),
-                 ("G member 构建不碰宿主机路径", test_g_member_build_never_touches_host_paths),
-                 ("H member 主管提示词", test_h_member_prompt),
-                 ("H2 member 主管提示词（带 CodeAgent）", test_h2_member_prompt_with_code),
-                 ("H3 提示词基线哈希", test_h3_prompt_baselines_are_pinned),
-                 ("I 启用 CodeAgent 的 member 图", test_i_member_graph_with_code),
-                 ("F2 预编译子专家的严格例外", test_f2_strict_exception_for_vetted_code),
-                 ("G2 启用 CodeAgent 时不碰 Docker 与宿主机", test_g2_code_enabled_build_never_touches_docker_or_host),
-                 ("J 开关打开：owner 图追加调度说明与 schedule 工具", test_j_owner_graph_with_scheduler),
-                 ("K 开关打开：member 图（含云端 CodeAgent 变体）", test_k_member_graph_with_scheduler),
-                 ("K2 *_SCHED 提示词常量", test_k2_scheduler_prompt_constants),
-                 ("L 无人值守的 scheduled 图", test_l_scheduled_graph)]
+    scenarios = [
+        ("A subagents 顺序", test_a_order),
+        ("B 专家规格与工具", test_b_specs),
+        ("C HarnessProfile 排除写工具", test_c_harness_profile),
+        ("D 主管时间工具与专家预算装配", test_d_time_tool_and_budgets),
+        ("E owner 图与 member 图", test_e_owner_and_member_graphs),
+        ("F member 启动期断言", test_f_startup_assertion),
+        ("G member 构建不碰宿主机路径", test_g_member_build_never_touches_host_paths),
+        ("H member 主管提示词", test_h_member_prompt),
+        ("H2 member 主管提示词（带 CodeAgent）", test_h2_member_prompt_with_code),
+        ("H3 提示词基线哈希", test_h3_prompt_baselines_are_pinned),
+        ("I 启用 CodeAgent 的 member 图", test_i_member_graph_with_code),
+        ("F2 预编译子专家的严格例外", test_f2_strict_exception_for_vetted_code),
+        ("G2 启用 CodeAgent 时不碰 Docker 与宿主机", test_g2_code_enabled_build_never_touches_docker_or_host),
+        ("J 开关打开：owner 图追加调度说明与 schedule 工具", test_j_owner_graph_with_scheduler),
+        ("K 开关打开：member 图（含云端 CodeAgent 变体）", test_k_member_graph_with_scheduler),
+        ("K2 *_SCHED 提示词常量", test_k2_scheduler_prompt_constants),
+        ("L 无人值守的 scheduled 图", test_l_scheduled_graph),
+    ]
     passed = failed = 0
     for name, fn in scenarios:
         try:

@@ -9,18 +9,20 @@
   - terminate() 之后正在读的流到底是“静默结束”还是“抛 SandboxTerminatedError”没有验证过，所以两种都支持（terminate_mode）
 一切确定、线程安全、不联网。任何会阻塞的等待都带总时限：挂死会变成断言失败而不是卡住 CI。
 """
+
 import contextlib
 import queue
 import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-HANG_GUARD_SECONDS = 20.0         # 任何内部阻塞等待的总时限
+HANG_GUARD_SECONDS = 20.0  # 任何内部阻塞等待的总时限
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 时钟
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class FakeClock:
     """可注入的时钟：now() / advance(s) / 直接调用。"""
@@ -45,6 +47,7 @@ class FakeClock:
 # modal.exception
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class _Exceptions:
     """与真实 modal.exception 同名、同继承关系（简化掉 gRPC 包装层）。"""
 
@@ -60,10 +63,10 @@ class _Exceptions:
     class NotFoundError(Error):
         pass
 
-    class ConnectionError(Error):          # 与内建同名，但不继承内建
+    class ConnectionError(Error):  # 与内建同名，但不继承内建
         pass
 
-    class TimeoutError(Error):             # 与内建同名，但不继承内建
+    class TimeoutError(Error):  # 与内建同名，但不继承内建
         pass
 
     class ServiceError(Error):
@@ -107,9 +110,11 @@ class _Exceptions:
 # 命令行为与创建行为
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 @dataclass
 class Out:
     """立即产出：stdout / stderr 字节、退出码；chunks 指定每块字节数（用来把多字节字符切在块边界）。"""
+
     stdout: bytes = b""
     stderr: bytes = b""
     exit: int = 0
@@ -123,12 +128,14 @@ class Hang:
 @dataclass
 class Raise:
     """exec 本身抛异常（沙箱被回收 / 连接断开 …）。"""
+
     exc: BaseException
 
 
 @dataclass
 class Sleep:
     """推进注入的 FakeClock（用来造“耗时”），然后执行 then。"""
+
     seconds: float
     then: Any = field(default_factory=Out)
 
@@ -136,6 +143,7 @@ class Sleep:
 @dataclass
 class Call:
     """执行时调用 fn(sandbox, inner) -> 行为（Out / Hang / Raise …）：用来在命令里改假文件系统，或抛任意异常（含 KeyboardInterrupt）。"""
+
     fn: Any
 
 
@@ -147,12 +155,14 @@ class Ok:
 @dataclass
 class Fail:
     """创建动作：抛指定异常。"""
+
     exc: BaseException
 
 
 @dataclass
 class Block:
     """创建动作：被 Event 卡住（用来测创建超时与“迟到的沙箱必须被 terminate”），放开后按 then 继续。"""
+
     event: threading.Event
     then: Any = field(default_factory=Ok)
 
@@ -160,6 +170,7 @@ class Block:
 # ══════════════════════════════════════════════════════════════════════════════
 # 进程与流
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class _Stream:
     """可迭代的字节块流：行为线程喂数据，读流线程阻塞读取；close() 后静默结束，fail(exc) 后抛异常。"""
@@ -189,7 +200,7 @@ class _Stream:
             raise AssertionError("FakeModal 的流在 %.0f 秒内没有数据也没有结束（测试挂死）" % HANG_GUARD_SECONDS)
         if kind == "data":
             return value.decode("utf-8", errors="replace") if self._text else value
-        self._q.put((kind, value))          # 再放回去：重复迭代也能看到结束 / 异常
+        self._q.put((kind, value))  # 再放回去：重复迭代也能看到结束 / 异常
         if kind == "end":
             raise StopIteration
         raise value
@@ -251,7 +262,7 @@ class FakeProcess:
                 if data:
                     step = chunks if chunks and chunks > 0 else len(data)
                     for i in range(0, len(data), step):
-                        stream.put(data[i:i + step])
+                        stream.put(data[i : i + step])
                 stream.close()
             self._code = code
             self._done.set()
@@ -288,12 +299,13 @@ class ExecCall:
     argv: tuple
     kwargs: dict
     proc: FakeProcess
-    inner: tuple          # 剥掉 `timeout -k 3 N` 包装之后的内层命令
+    inner: tuple  # 剥掉 `timeout -k 3 N` 包装之后的内层命令
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 文件系统
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class FakeFilesystem:
     """基于 dict 的假文件系统：只接受绝对路径；write_bytes 的参数顺序是（data, path）。"""
@@ -303,7 +315,7 @@ class FakeFilesystem:
         self._files: dict[str, tuple[bytes, float]] = {}
         self._dirs: set[str] = {"/", "/work", "/tmp"}
         self._lock = threading.RLock()
-        self.fs_max_bytes: int | None = None          # 单文件大小上限（None = 不限）
+        self.fs_max_bytes: int | None = None  # 单文件大小上限（None = 不限）
 
     # ── 内部 ─────────────────────────────────────────────────────────────────
 
@@ -383,8 +395,8 @@ class FakeFilesystem:
             if path not in self._dirs:
                 raise _Exceptions.SandboxFilesystemNotFoundError(path)
             prefix = path.rstrip("/") + "/"
-            names = {f[len(prefix):].split("/")[0] for f in self._files if f.startswith(prefix)}
-            names |= {d[len(prefix):].split("/")[0] for d in self._dirs if d.startswith(prefix) and d != path}
+            names = {f[len(prefix) :].split("/")[0] for f in self._files if f.startswith(prefix)}
+            names |= {d[len(prefix) :].split("/")[0] for d in self._dirs if d.startswith(prefix) and d != path}
             return sorted(n for n in names if n)
 
     def stat(self, remote_path):
@@ -423,13 +435,13 @@ class FakeFilesystem:
             for path in sorted(self._files):
                 if path.startswith("/work/outputs/"):
                     data, mtime = self._files[path]
-                    out.append(f"{path[len('/work/outputs/'):]}\t{len(data)}\t{mtime:.9f}\0")
+                    out.append(f"{path[len('/work/outputs/') :]}\t{len(data)}\t{mtime:.9f}\0")
             return "".join(out).encode("utf-8")
 
     def _ls_work(self) -> bytes:
         with self._lock:
-            names = {f[len("/work/"):].split("/")[0] for f in self._files if f.startswith("/work/")}
-            names |= {d[len("/work/"):].split("/")[0] for d in self._dirs if d.startswith("/work/")}
+            names = {f[len("/work/") :].split("/")[0] for f in self._files if f.startswith("/work/")}
+            names |= {d[len("/work/") :].split("/")[0] for d in self._dirs if d.startswith("/work/")}
             return "".join(n + "\n" for n in sorted(names) if n and not n.startswith(".")).encode("utf-8")
 
     def _wipe(self) -> None:
@@ -441,6 +453,7 @@ class FakeFilesystem:
 # ══════════════════════════════════════════════════════════════════════════════
 # 沙箱
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class FakeSandbox:
     """modal.Sandbox 的替身。"""
@@ -461,11 +474,13 @@ class FakeSandbox:
         self.filesystem = FakeFilesystem(self)
         self.exec_calls: list[ExecCall] = []
         self.softkill_scripts: list[str] = []
-        self.softkill_effect = "ok"                     # ok / fail / hang / raise
+        self.softkill_effect = "ok"  # ok / fail / hang / raise
         self.terminate_block: threading.Event | None = None
         self.terminate_calls = 0
         self.terminated_by_terminate = False
-        self._rules: list[tuple[Any, Any]] = list(fake.sandbox_rules)      # 之后创建的每个沙箱都带上 fake.on_exec_all 登记的行为
+        self._rules: list[tuple[Any, Any]] = list(
+            fake.sandbox_rules
+        )  # 之后创建的每个沙箱都带上 fake.on_exec_all 登记的行为
         self._dead_code: int | None = None
         self._dead_reason: str | None = None
         self._lock = threading.RLock()
@@ -530,6 +545,7 @@ class FakeSandbox:
 
     def wait_for_proc(self, match=None, *, timeout: float = 5.0, nth: int = 0) -> FakeProcess | None:
         """等到第 nth 个（从 0 起）匹配的 exec 出现，返回它的进程；超时返回 None。"""
+
         def find():
             hits = [c for c in self.exec_calls if match is None or self._matches(match, c.inner)]
             return hits[nth].proc if len(hits) > nth else None
@@ -574,7 +590,7 @@ class FakeSandbox:
         if callable(matcher):
             return bool(matcher(list(inner)))
         if isinstance(matcher, (list, tuple)):
-            return tuple(inner[:len(matcher)]) == tuple(matcher)
+            return tuple(inner[: len(matcher)]) == tuple(matcher)
         return str(matcher) in " ".join(inner)
 
     def _find_behavior(self, inner: tuple, argv: tuple):
@@ -602,11 +618,11 @@ class FakeSandbox:
             if effect == "ok":
                 return _SoftKill(exit=0, kills=True)
             if effect == "fail":
-                return _SoftKill(exit=1, kills=False)          # 脚本失败：什么都没杀掉
+                return _SoftKill(exit=1, kills=False)  # 脚本失败：什么都没杀掉
             if effect == "hang":
                 return Hang()
             return Raise(self.fake.exception.Error("softkill exec failed"))
-        return Out()                         # 未注册的命令：退出码 0 并被记录（deepagents 的文件工具靠 python3 -c 预检）
+        return Out()  # 未注册的命令：退出码 0 并被记录（deepagents 的文件工具靠 python3 -c 预检）
 
     def _run_behavior(self, call: ExecCall, behavior) -> None:
         proc = call.proc
@@ -665,6 +681,7 @@ class _SoftKill:
 # ══════════════════════════════════════════════════════════════════════════════
 # modal 顶层命名空间
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class FakeApp:
     def __init__(self, name: str, app_id: str):
@@ -788,7 +805,9 @@ class _ImageNS:
         return FakeImage(self._fake, (("from_name", (name,), {}),))
 
     def debian_slim(self, python_version=None, force_build=False) -> FakeImage:
-        return FakeImage(self._fake, (("debian_slim", (), {"python_version": python_version, "force_build": force_build}),))
+        return FakeImage(
+            self._fake, (("debian_slim", (), {"python_version": python_version, "force_build": force_build}),)
+        )
 
 
 class FakeModal:
@@ -797,12 +816,40 @@ class FakeModal:
     # 每个接口接受的关键字参数（精确复刻真实 SDK 的签名；smoke_modal 的场景 A 会拿它和真实 inspect.signature 对照）
     ALLOWED = {
         "Sandbox.create": {
-            "app", "name", "tags", "image", "env", "secrets", "network_file_systems", "timeout", "idle_timeout",
-            "workdir", "gpu", "cloud", "region", "cpu", "memory", "runtime", "block_network",
-            "outbound_cidr_allowlist", "outbound_domain_allowlist", "inbound_cidr_allowlist", "volumes", "pty",
-            "encrypted_ports", "h2_ports", "unencrypted_ports", "custom_domain", "proxy",
-            "include_oidc_identity_token", "readiness_probe", "verbose", "experimental_options", "client",
-            "environment_name", "cidr_allowlist",
+            "app",
+            "name",
+            "tags",
+            "image",
+            "env",
+            "secrets",
+            "network_file_systems",
+            "timeout",
+            "idle_timeout",
+            "workdir",
+            "gpu",
+            "cloud",
+            "region",
+            "cpu",
+            "memory",
+            "runtime",
+            "block_network",
+            "outbound_cidr_allowlist",
+            "outbound_domain_allowlist",
+            "inbound_cidr_allowlist",
+            "volumes",
+            "pty",
+            "encrypted_ports",
+            "h2_ports",
+            "unencrypted_ports",
+            "custom_domain",
+            "proxy",
+            "include_oidc_identity_token",
+            "readiness_probe",
+            "verbose",
+            "experimental_options",
+            "client",
+            "environment_name",
+            "cidr_allowlist",
         },
         "Sandbox.exec": {"stdout", "stderr", "timeout", "workdir", "env", "secrets", "text", "bufsize", "pty"},
         "Sandbox.list": {"app_id", "tags", "client"},
@@ -811,8 +858,17 @@ class FakeModal:
         "Image.from_name": {"environment_name", "client"},
         "Image.debian_slim": {"python_version", "force_build"},
         "Image.apt_install": {"force_build", "env", "secrets", "gpu"},
-        "Image.pip_install": {"find_links", "index_url", "extra_index_url", "pre", "extra_options", "force_build",
-                              "env", "secrets", "gpu"},
+        "Image.pip_install": {
+            "find_links",
+            "index_url",
+            "extra_index_url",
+            "pre",
+            "extra_options",
+            "force_build",
+            "env",
+            "secrets",
+            "gpu",
+        },
         "Image.run_commands": {"env", "secrets", "volumes", "gpu", "force_build"},
         "Image.env": set(),
         "Image.workdir": set(),
@@ -825,7 +881,7 @@ class FakeModal:
     def __init__(self):
         self.clock = FakeClock()
         self._lock = threading.RLock()
-        self.terminate_mode = "end"              # end：流静默结束、wait() 返回 -1；raise：读流与 wait() 抛 SandboxTerminatedError
+        self.terminate_mode = "end"  # end：流静默结束、wait() 返回 -1；raise：读流与 wait() 抛 SandboxTerminatedError
         self.created: list[FakeSandbox] = []
         self.create_attempts: list[tuple] = []
         self.create_default: Any = Ok()
@@ -869,6 +925,7 @@ class FakeModal:
 
     def publish_default_image(self) -> None:
         from app import config
+
         img = FakeImage(self, (("debian_slim", (), {}),))
         img.built = True
         self.published[config.MODAL_IMAGE_NAME] = img

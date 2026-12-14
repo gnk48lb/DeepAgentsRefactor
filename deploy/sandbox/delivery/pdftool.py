@@ -74,17 +74,29 @@ def publish(src, dest):
 # ── 常量 ──
 EXIT_ENCRYPTED = 3
 EXIT_SCANNED = 4
-MAX_IMAGES_INLINE = 4                 # to-images：不超过这个页数直接发图，超过就打 zip
-MAX_SPLIT_INLINE = 3                  # split：不超过这个份数直接发 PDF，超过就打 zip
+MAX_IMAGES_INLINE = 4  # to-images：不超过这个页数直接发图，超过就打 zip
+MAX_SPLIT_INLINE = 3  # split：不超过这个份数直接发 PDF，超过就打 zip
 MAX_SPLIT_PARTS = 200
-MAX_IMAGE_PIXELS = 40_000_000         # 与图片管线的总像素上限一致，超了自动降 dpi
-WATERMARK_SCALE = 3                   # 水印 PNG 按 3 像素 / pt 渲染，缩小到页面上才清晰
-SCANNED_CHARS_PER_PAGE = 15           # 平均每页抽出的字数低于它，按“没有文本层”处理
+MAX_IMAGE_PIXELS = 40_000_000  # 与图片管线的总像素上限一致，超了自动降 dpi
+WATERMARK_SCALE = 3  # 水印 PNG 按 3 像素 / pt 渲染，缩小到页面上才清晰
+SCANNED_CHARS_PER_PAGE = 15  # 平均每页抽出的字数低于它，按“没有文本层”处理
 _CJK_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 
-_RANGE_TRANSLATE = str.maketrans({
-    "，": ",", "、": ",", "；": ",", ";": ",", "－": "-", "–": "-", "—": "-", "~": "-", "～": "-", "至": "-", "到": "-",
-})
+_RANGE_TRANSLATE = str.maketrans(
+    {
+        "，": ",",
+        "、": ",",
+        "；": ",",
+        ";": ",",
+        "－": "-",
+        "–": "-",
+        "—": "-",
+        "~": "-",
+        "～": "-",
+        "至": "-",
+        "到": "-",
+    }
+)
 _FONT_CANDIDATES = (
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
@@ -187,7 +199,9 @@ def open_pdf(path, for_write=False):
         raise ToolError(f"{os.path.basename(path)} 不是 PDF 文件。")
     if for_write and doc.is_encrypted:
         doc.close()
-        raise ToolError("PDF 带有权限加密（限制编辑），本工具不修改这类文件；可以改用“转逐页图片”或“转 Markdown”。", EXIT_ENCRYPTED)
+        raise ToolError(
+            "PDF 带有权限加密（限制编辑），本工具不修改这类文件；可以改用“转逐页图片”或“转 Markdown”。", EXIT_ENCRYPTED
+        )
     if doc.page_count < 1:
         doc.close()
         raise ToolError("这个 PDF 没有页面。")
@@ -251,8 +265,11 @@ def cmd_info(args):
         first = doc[0].rect
         listed, note = cap_list([i + 1 for i in without_text])
         extra = {
-            "pages": doc.page_count, "encrypted": bool(doc.is_encrypted), "bytes": os.path.getsize(args.file),
-            "pages_without_text": listed, "page_size_pt": [round(first.width), round(first.height)],
+            "pages": doc.page_count,
+            "encrypted": bool(doc.is_encrypted),
+            "bytes": os.path.getsize(args.file),
+            "pages_without_text": listed,
+            "page_size_pt": [round(first.width), round(first.height)],
             "scanned_like": len(without_text) == doc.page_count,
         }
         if note:
@@ -362,7 +379,7 @@ def cmd_split(args):
             if token:
                 groups.append(parse_pages(token, total))
         if not groups:
-            raise ToolError("--ranges 是空的；写法如 \"1-3,4-6\"")
+            raise ToolError('--ranges 是空的；写法如 "1-3,4-6"')
     if len(groups) > MAX_SPLIT_PARTS:
         doc.close()
         raise ToolError(f"拆出的份数太多（{len(groups)} 份，上限 {MAX_SPLIT_PARTS}）。")
@@ -396,7 +413,9 @@ def cmd_split(args):
     zip_path = os.path.join(args.out_dir, f"{name}_split.zip")
     make_zip([(path, os.path.basename(path)) for path, _ in made], zip_path)
     warnings.append(f"拆出 {len(made)} 份，已打成一个 zip 交付；单个文件留在 {parts_dir}")
-    return finish([{"path": zip_path, "bytes": os.path.getsize(zip_path)}], warnings, parts=len(made), parts_dir=parts_dir)
+    return finish(
+        [{"path": zip_path, "bytes": os.path.getsize(zip_path)}], warnings, parts=len(made), parts_dir=parts_dir
+    )
 
 
 # —— 水印 ——
@@ -418,12 +437,13 @@ def find_cjk_font():
 
 def _load_font(path, px):
     from PIL import ImageFont
+
     if path is None:
         try:
             return ImageFont.load_default(size=px)
         except TypeError:
             return ImageFont.load_default()
-    for index in (2, 0):               # Noto Sans CJK 的 .ttc 里第 3 个字形集是简体中文；单字体文件只有 0
+    for index in (2, 0):  # Noto Sans CJK 的 .ttc 里第 3 个字形集是简体中文；单字体文件只有 0
         try:
             return ImageFont.truetype(path, px, index=index)
         except OSError:
@@ -434,6 +454,7 @@ def _load_font(path, px):
 def render_watermark(text, size_pt, angle, opacity):
     """用 Pillow 把水印文字渲染成透明 PNG（不把 CJK 字体嵌进 PDF，避免体积暴涨）。返回 (PNG 字节, (宽, 高) 像素)。"""
     from PIL import Image, ImageDraw
+
     font_path = find_cjk_font()
     if font_path is None and _CJK_RE.search(text):
         raise ToolError("沙箱里找不到中文字体，画不出中文水印；可以改用英文 / 数字水印。")
@@ -471,13 +492,13 @@ def apply_watermark(page, png, size_px, tile, xref=0):
     """在一页上叠水印，返回图片的 xref（后面的页复用它，体积不会随页数线性增长）。"""
     fitz = _fitz()
     width_pt, height_pt = size_px[0] / WATERMARK_SCALE, size_px[1] / WATERMARK_SCALE
-    visible = page.rect                                    # 已经包含页面自带的旋转
+    visible = page.rect  # 已经包含页面自带的旋转
     fit = min(1.0, visible.width * 0.9 / width_pt, visible.height * 0.9 / height_pt)
     width_pt, height_pt = width_pt * fit, height_pt * fit
     swap = page.rotation in (90, 270)
     for cx, cy in _watermark_centers(visible.width, visible.height, width_pt, height_pt, tile):
         point = fitz.Point(cx, cy) * page.derotation_matrix
-        half_w, half_h = ((height_pt, width_pt) if swap else (width_pt, height_pt))
+        half_w, half_h = (height_pt, width_pt) if swap else (width_pt, height_pt)
         rect = fitz.Rect(point.x - half_w / 2, point.y - half_h / 2, point.x + half_w / 2, point.y + half_h / 2)
         kwargs = {"xref": xref} if xref else {"stream": png}
         xref = page.insert_image(rect, overlay=True, rotate=(-page.rotation) % 360, **kwargs) or xref
@@ -513,7 +534,7 @@ def cmd_watermark(args):
 
 
 # —— 压缩 ——
-_COMPRESS_LEVELS = {                 # level -> (dpi_threshold, dpi_target, JPEG 质量)；1 只做结构优化，不动图片
+_COMPRESS_LEVELS = {  # level -> (dpi_threshold, dpi_target, JPEG 质量)；1 只做结构优化，不动图片
     2: (150, 120, 75),
     3: (110, 96, 60),
 }
@@ -537,19 +558,24 @@ def cmd_compress(args):
         verify_pdf(tmp, total)
         after = os.path.getsize(tmp)
         if after >= before:
-            warnings.append(f"压缩后没有变小（{before} → {after} 字节），没有生成新文件；这份 PDF 可能已经压缩过，或主要是矢量 / 文字内容。")
+            warnings.append(
+                f"压缩后没有变小（{before} → {after} 字节），没有生成新文件；这份 PDF 可能已经压缩过，或主要是矢量 / 文字内容。"
+            )
             return finish([], warnings, pages=total, before=before, after=after, smaller=False, level=args.level)
         name = clean_name(args.name) if args.name else stem_of(args.file) + "_压缩"
         out = deliver(tmp, args.out_dir, name + ".pdf")
     finally:
         doc.close()
         shutil.rmtree(work, ignore_errors=True)
-    return finish([{**out, "pages": total}], warnings, pages=total, before=before, after=after, smaller=True, level=args.level)
+    return finish(
+        [{**out, "pages": total}], warnings, pages=total, before=before, after=after, smaller=True, level=args.level
+    )
 
 
 # —— 转图片与 Markdown ——
 def cmd_to_images(args):
     from PIL import Image
+
     fitz = _fitz()
     doc = open_pdf(args.file)
     name = clean_name(args.name) if args.name else stem_of(args.file)
@@ -582,11 +608,19 @@ def cmd_to_images(args):
     finally:
         doc.close()
     if inline:
-        return finish([{"path": p, "bytes": os.path.getsize(p)} for p in files], warnings, pages=len(files), mode="images")
+        return finish(
+            [{"path": p, "bytes": os.path.getsize(p)} for p in files], warnings, pages=len(files), mode="images"
+        )
     zip_path = os.path.join(args.out_dir, f"{name}_pages.zip")
     make_zip([(p, os.path.basename(p)) for p in files], zip_path)
     warnings.append(f"共 {len(files)} 页，超过 {MAX_IMAGES_INLINE} 页，已打成一个 zip 交付；单张图片留在 {directory}")
-    return finish([{"path": zip_path, "bytes": os.path.getsize(zip_path)}], warnings, pages=len(files), mode="zip", images_dir=directory)
+    return finish(
+        [{"path": zip_path, "bytes": os.path.getsize(zip_path)}],
+        warnings,
+        pages=len(files),
+        mode="zip",
+        images_dir=directory,
+    )
 
 
 def cmd_to_md(args):
@@ -602,7 +636,7 @@ def cmd_to_md(args):
             raise ToolError("缺少 pymupdf4llm，转 Markdown 不可用。")
         try:
             markdown = pymupdf4llm.to_markdown(doc, pages=indices, write_images=False, show_progress=False)
-        except TypeError:                                  # 个别版本没有 show_progress 参数
+        except TypeError:  # 个别版本没有 show_progress 参数
             markdown = pymupdf4llm.to_markdown(doc, pages=indices, write_images=False)
     finally:
         doc.close()
@@ -622,7 +656,8 @@ def cmd_to_md(args):
 # ── 入口 ──
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="pdftool.py", description="PDF 工具箱。页码从 1 起：1-3,5,8-（8 到最后）、-4（前 4 页）、N。",
+        prog="pdftool.py",
+        description="PDF 工具箱。页码从 1 起：1-3,5,8-（8 到最后）、-4（前 4 页）、N。",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -641,7 +676,7 @@ def build_parser():
     p.add_argument("files", nargs="+")
     p.set_defaults(func=cmd_merge)
 
-    p = add("split", "拆分：--every N 每 N 页一份，或 --ranges \"1-3,4-6\" 按范围；产物超过 3 个自动打 zip")
+    p = add("split", '拆分：--every N 每 N 页一份，或 --ranges "1-3,4-6" 按范围；产物超过 3 个自动打 zip')
     p.add_argument("file")
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--every", type=int)
@@ -696,7 +731,7 @@ def run(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if getattr(args, "out_dir", "unset") is None:
-        args.out_dir = getattr(args, "default_out", None) or OUT_DIR       # to-md 默认不进交付箱
+        args.out_dir = getattr(args, "default_out", None) or OUT_DIR  # to-md 默认不进交付箱
     return args.func(args)
 
 

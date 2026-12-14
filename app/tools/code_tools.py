@@ -45,19 +45,23 @@ def publish_images(
         )
 
         if user_b64:
-            outbox.push({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{user_b64}"},
-            })
+            outbox.push(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{user_b64}"},
+                }
+            )
             sent_image_names.append(img.name)
         else:
             fail_notes.append(f"图片 {img.name} 编码压缩失败，未发送给用户")
 
         if model_b64:
-            model_blocks.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{model_b64}"},
-            })
+            model_blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{model_b64}"},
+                }
+            )
 
     return sent_image_names, model_blocks, fail_notes
 
@@ -76,7 +80,9 @@ def publish_files(files: list) -> tuple[list[str], list[str]]:
         name = sanitize_filename(item.name)
         size = len(item.data)
         if name not in existing and len(existing) >= max_files:
-            failed.append(f"{name}：本轮已交付 {len(existing)} 个文件，达到每轮上限 {max_files} 个，没有交付；请把它们打成一个 zip，或下一轮再发")
+            failed.append(
+                f"{name}：本轮已交付 {len(existing)} 个文件，达到每轮上限 {max_files} 个，没有交付；请把它们打成一个 zip，或下一轮再发"
+            )
             continue
         if sum(v for k, v in existing.items() if k != name) + size > max_total:
             failed.append(f"{name}：本轮交付的文件合计会超过 {config.DELIVERY_MAX_TOTAL_MB} MB，没有交付；请压缩或拆分")
@@ -103,7 +109,11 @@ def _run_code(get_sandbox: typing.Callable[[], typing.Any], code: str, *, worksp
 
     # 处理只读工作区提示（只有 owner 的 Docker 版有 /workspace）
     stderr_text = res.stderr
-    if workspace_hint and "Read-only file system" in stderr_text and ("/workspace" in stderr_text or "/workspace" in code):
+    if (
+        workspace_hint
+        and "Read-only file system" in stderr_text
+        and ("/workspace" in stderr_text or "/workspace" in code)
+    ):
         stderr_text += (
             "\n[提示] /workspace 为只读用户工作区，无法直接写入或修改文件。"
             "若需保存产物，请改存到 /work/outputs/；中间数据请保存在 /work/ 目录下。"
@@ -173,25 +183,27 @@ def _run_code(get_sandbox: typing.Callable[[], typing.Any], code: str, *, worksp
         return summary_text
 
 
-
 @tool("execute_python_code")
 def execute_python_code(code: str) -> typing.Any:
     """在本地 Docker 沙箱中执行 Python 代码，用于数学计算、数据处理与图表生成。
 
-环境规范与事实约束：
-1. 运行环境：Python 3.13，预装 pandas, numpy, matplotlib, scipy, seaborn, openpyxl, xlrd, tabulate, pyyaml, sympy, scikit-learn。无网络访问权限。
-2. 目录布局：
-   - /workspace：用户工作区目录，只读挂载！严禁尝试向 /workspace 写入或修改文件；分析数据请直接只读打开（如 pd.read_csv('/workspace/data.csv')）。
-   - /work：沙箱会话工作目录（HOME 及当前工作路径），可读可写，会话内跨多次工具调用保留。变量不跨调用保留，但保存在 /work 中的文件会保留供后续调用读取。
-   - /work/outputs/：专用产物导出目录。图片保存到 /work/outputs/ 即自动发送给用户，同一文件每个版本只发一次。若需绘图，代码必须用 savefig 将图片保存到 '/work/outputs/<英文名>.png'，禁止调用 plt.show()。
-3. 限制：单次执行超时上限为 60 秒，内存上限 1GB。单次最多导出 4 张图片（单张 ≤ 10MB，总像素 ≤ 40M）。输出字符过多会被截断，请勿直接 print 整个超大 DataFrame。
-"""
+    环境规范与事实约束：
+    1. 运行环境：Python 3.13，预装 pandas, numpy, matplotlib, scipy, seaborn, openpyxl, xlrd, tabulate, pyyaml, sympy, scikit-learn。无网络访问权限。
+    2. 目录布局：
+       - /workspace：用户工作区目录，只读挂载！严禁尝试向 /workspace 写入或修改文件；分析数据请直接只读打开（如 pd.read_csv('/workspace/data.csv')）。
+       - /work：沙箱会话工作目录（HOME 及当前工作路径），可读可写，会话内跨多次工具调用保留。变量不跨调用保留，但保存在 /work 中的文件会保留供后续调用读取。
+       - /work/outputs/：专用产物导出目录。图片保存到 /work/outputs/ 即自动发送给用户，同一文件每个版本只发一次。若需绘图，代码必须用 savefig 将图片保存到 '/work/outputs/<英文名>.png'，禁止调用 plt.show()。
+    3. 限制：单次执行超时上限为 60 秒，内存上限 1GB。单次最多导出 4 张图片（单张 ≤ 10MB，总像素 ≤ 40M）。输出字符过多会被截断，请勿直接 print 整个超大 DataFrame。
+    """
     return _run_code(lambda: sandbox.get_sandbox(), code, workspace_hint=True)
+
 
 TOOLS = [execute_python_code]
 
 
-def build_execute_python_code(get_sandbox: typing.Callable[[], typing.Any], *, description: str, workspace_hint: bool = False):
+def build_execute_python_code(
+    get_sandbox: typing.Callable[[], typing.Any], *, description: str, workspace_hint: bool = False
+):
     """用给定的沙箱取用函数与工具描述造一个 execute_python_code 工具（参数签名仍是 code: str）。"""
 
     def _execute(code: str) -> typing.Any:

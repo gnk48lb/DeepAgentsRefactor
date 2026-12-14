@@ -1,4 +1,5 @@
 """模型角色配置与双 provider 构造的离线冒烟测试（不访问网络）。"""
+
 import os
 import subprocess
 import sys
@@ -6,8 +7,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATED_ROLES = (
-    "WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM",
-    "INGESTION_VLM", "BROWSER_VLM", "DESKTOP_VLM",
+    "WORKER_LLM",
+    "ORCHESTRATOR_LLM",
+    "KNOWLEDGE_LLM",
+    "INGESTION_VLM",
+    "BROWSER_VLM",
+    "DESKTOP_VLM",
 )
 for _role in MIGRATED_ROLES:
     os.environ[f"{_role}_PROVIDER"] = "magpie"
@@ -83,8 +88,11 @@ def _run_child(code: str, provider: str):
     env["WORKER_LLM_PROVIDER"] = provider
     env.pop("WORKER_LLM_MODEL", None)
     return subprocess.run(
-        [sys.executable, "-c", code], cwd=ROOT, env=env,
-        capture_output=True, text=True,
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
     )
 
 
@@ -114,6 +122,7 @@ def test_rollback_and_unknown_provider():
 
 def test_text_extraction_ignores_thinking():
     from app.utils.text import extract_text
+
     content = [
         {"type": "thinking", "thinking": "private", "signature": "sig"},
         {"type": "text", "text": "visible "},
@@ -142,6 +151,7 @@ def main():
             failed += 1
             print(f"  [FAIL] {name}: {e}")
             import traceback
+
             traceback.print_exc()
     if failed:
         raise SystemExit(1)

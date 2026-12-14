@@ -17,6 +17,7 @@ DB_CONFIG = {
     "charset": "utf8mb4",
 }
 
+
 def init_mysql_tables():
     """初始化 MySQL 表结构"""
     conn = pymysql.connect(**DB_CONFIG)
@@ -57,6 +58,7 @@ def init_mysql_tables():
     finally:
         conn.close()
 
+
 def import_actresses(file_path):
     """读取 actresses.jsonl 并批量导入 MySQL"""
     conn = pymysql.connect(**DB_CONFIG)
@@ -68,16 +70,12 @@ def import_actresses(file_path):
             VALUES (%s, %s, %s, %s)
             """
             batch_data = []
-            with open(file_path, encoding='utf-8') as f:
+            with open(file_path, encoding="utf-8") as f:
                 for line in f:
-                    if not line.strip(): continue
+                    if not line.strip():
+                        continue
                     row = json.loads(line)
-                    batch_data.append((
-                        row.get("name"),
-                        row.get("birth_year"),
-                        row.get("cup_size"),
-                        row.get("height")
-                    ))
+                    batch_data.append((row.get("name"), row.get("birth_year"), row.get("cup_size"), row.get("height")))
 
             if batch_data:
                 cursor.executemany(sql, batch_data)
@@ -87,6 +85,7 @@ def import_actresses(file_path):
         print(f"❌ 演员数据导入失败: {e}")
     finally:
         conn.close()
+
 
 def import_works_and_relations(file_path):
     """自动解析 work.jsonl(原1.jsonl)，并洗出数据分别导入 works 表和 work_actress 关联表"""
@@ -99,24 +98,28 @@ def import_works_and_relations(file_path):
             works_batch = []
             relations_batch = []
 
-            with open(file_path, encoding='utf-8') as f:
+            with open(file_path, encoding="utf-8") as f:
                 for line in f:
-                    if not line.strip(): continue
+                    if not line.strip():
+                        continue
                     row = json.loads(line)
                     code = row.get("code")
-                    if not code: continue
+                    if not code:
+                        continue
 
                     # 1. 抽取作品信息
-                    works_batch.append((
-                        code,
-                        row.get("title"),
-                        row.get("year") # 如果1.jsonl里没有year，MySQL会自动存为 NULL
-                    ))
+                    works_batch.append(
+                        (
+                            code,
+                            row.get("title"),
+                            row.get("year"),  # 如果1.jsonl里没有year，MySQL会自动存为 NULL
+                        )
+                    )
 
                     # 2. 抽取多对多关联关系
                     actresses = row.get("actresses", [])
                     for actress in actresses:
-                        if actress and actress.strip(): # 确保名字非空
+                        if actress and actress.strip():  # 确保名字非空
                             relations_batch.append((code, actress.strip()))
 
             # 批量安全写入 works 表
@@ -134,6 +137,7 @@ def import_works_and_relations(file_path):
         print(f"❌ 作品及关联数据导入失败: {e}")
     finally:
         conn.close()
+
 
 if __name__ == "__main__":
     # 执行一键迁移

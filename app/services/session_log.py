@@ -158,7 +158,7 @@ def format_session_line(
 # 导出只取“对话主线”：工具调用 / 专家汇报 / 授权问答都不导出。file_uploaded 只留文件名与大小（payload 里的 path 是宿主机或沙箱路径，绝不能出现在导出里）
 EXPORT_EVENT_TYPES = ("user_message", "assistant_message", "file_uploaded", "scheduled_push", "session_reset")
 _EXPORT_PAGE_SIZE = 500
-_CONTENT_TYPES = ("user_message", "assistant_message", "scheduled_push")      # 至少有一条才值得导出
+_CONTENT_TYPES = ("user_message", "assistant_message", "scheduled_push")  # 至少有一条才值得导出
 _FENCE = "```"
 _TITLE_IN_FILENAME_MAX = 16
 
@@ -219,10 +219,10 @@ def render_session_markdown(info, events, *, exported_at: float | None = None, t
             body = _md_body(p.get("text", ""))
             if p.get("has_image"):
                 try:
-                    n_images = max(1, int(p.get("image_count") or 1))      # 旧事件只有 has_image，按 1 张
+                    n_images = max(1, int(p.get("image_count") or 1))  # 旧事件只有 has_image，按 1 张
                 except (TypeError, ValueError):
                     n_images = 1
-                mark = "[附图片]" if n_images == 1 else f"[附图片 {n_images} 张]"      # 1 张的输出与旧版逐字节相同
+                mark = "[附图片]" if n_images == 1 else f"[附图片 {n_images} 张]"  # 1 张的输出与旧版逐字节相同
                 body = (body + "\n" if body else "") + mark
             parts += ["", f"## 用户 · {when}", "", body]
         elif ev.type == "assistant_message":
@@ -256,7 +256,9 @@ def make_export_filename(info) -> str:
     """
     title = re.sub(r"[.\s]+", "_", URL_REGEX.sub("", _one_line(info.title)))
     if title.strip("_"):
-        title = re.sub(r"_+", "_", sanitize_filename(title, max_stem=200))     # 非法字符也换成 _；此时已没有 . 可被当成后缀
+        title = re.sub(
+            r"_+", "_", sanitize_filename(title, max_stem=200)
+        )  # 非法字符也换成 _；此时已没有 . 可被当成后缀
     title = title[:_TITLE_IN_FILENAME_MAX].strip("_")
     stem = f"会话_{info.id[:8]}" + (f"_{title}" if title else "")
     return sanitize_filename(stem + ".md")

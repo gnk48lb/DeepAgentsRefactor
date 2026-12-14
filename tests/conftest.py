@@ -1,4 +1,5 @@
 """pytest 全局配置。只依赖标准库与 pytest；模块顶层不要 import app.*（环境变量必须先钉好）。"""
+
 import atexit
 import inspect
 import os
@@ -35,9 +36,13 @@ os.environ["STORAGE_DIR"] = _TEST_STORAGE_DIR
 os.environ["WORKSPACE_DIR"] = os.path.join(_TEST_RUNTIME_DIR, "workspace")
 os.environ["LLM_METRICS_PATH"] = os.path.join(_TEST_STORAGE_DIR, "llm_metrics.jsonl")
 os.environ["MODAL_AUDIT_LOG"] = os.path.join(_TEST_STORAGE_DIR, "modal_audit.log")
-os.makedirs(_TEST_STORAGE_DIR, exist_ok=True)       # LLM 指标写入不会自己建目录；建好它，指标写入才真正被测试覆盖到
-for _k, _fname in {"SESSIONS_DB_PATH": "sessions.db", "CHECKPOINT_DB_PATH": "checkpoints.db",
-                   "SCHEDULES_DB_PATH": "schedules.db", "MILVUS_DB_PATH": "milvus.db"}.items():   # 双保险：这几个现在没有测试写，但以后新增写入也不会落到真实 storage/
+os.makedirs(_TEST_STORAGE_DIR, exist_ok=True)  # LLM 指标写入不会自己建目录；建好它，指标写入才真正被测试覆盖到
+for _k, _fname in {
+    "SESSIONS_DB_PATH": "sessions.db",
+    "CHECKPOINT_DB_PATH": "checkpoints.db",
+    "SCHEDULES_DB_PATH": "schedules.db",
+    "MILVUS_DB_PATH": "milvus.db",
+}.items():  # 双保险：这几个现在没有测试写，但以后新增写入也不会落到真实 storage/
     os.environ[_k] = os.path.join(_TEST_STORAGE_DIR, _fname)
 for _role in ("WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM", "INGESTION_VLM", "BROWSER_VLM", "DESKTOP_VLM"):
     os.environ[f"{_role}_PROVIDER"] = "magpie"
@@ -50,13 +55,13 @@ collect_ignore = list(_lanes.ISOLATED) + list(_lanes.IGNORED)
 
 
 def pytest_report_header(config):
-    return (f"隔离道 {len(_lanes.ISOLATED)} 个文件不在默认收集里，每个要单独起进程；"
-            f"跑全量请用 tests/run_tests.py")
+    return f"隔离道 {len(_lanes.ISOLATED)} 个文件不在默认收集里，每个要单独起进程；跑全量请用 tests/run_tests.py"
 
 
 # ---------------------------------------------------------------------------
 # 旧 runner 兼容层：复刻旧 main() 隐式做的事。某个文件原生化之后，删掉它对应的条目。
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture(autouse=True)
 async def _legacy_teardown(request):
@@ -77,6 +82,7 @@ _OWNER_CONTEXT_MODULES = {"smoke_file_agent", "smoke_budget"}
 def _legacy_owner_context(request):
     if request.module.__name__ in _OWNER_CONTEXT_MODULES:
         from _support import owner_context
+
         with owner_context():
             yield
     else:
@@ -90,6 +96,7 @@ def _legacy_build_prelude(request):
     if request.module.__name__ == "smoke_orchestrator":
         from app.agents import orchestrator
         from app.infra import mcp_service
+
         saved = (orchestrator.create_deep_agent, mcp_service.initialize_mcp, mcp_service.get_tools_by_server)
         request.module._build()
         yield

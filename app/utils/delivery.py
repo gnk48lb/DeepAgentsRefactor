@@ -33,18 +33,27 @@ def deliverable_skip_reason(rel_path: str, size: int) -> tuple[str, str] | None:
     if any(p.startswith((".", "_", "~$")) for p in parts):
         return ("silent", "")
     if len(parts) > 1:
-        return ("note", f"{rel_path} 在子目录里，没有交付：只交付 /work/outputs/ 顶层的文件，请把成品放到顶层（或打成一个 zip）")
+        return (
+            "note",
+            f"{rel_path} 在子目录里，没有交付：只交付 /work/outputs/ 顶层的文件，请把成品放到顶层（或打成一个 zip）",
+        )
     stem, suffix = split_suffix(name)
     if suffix in _TEMP_SUFFIXES or size <= 0:
         return ("silent", "")
     if suffix not in deliverable_exts():
-        return ("note", (
-            f"{name} 的类型（{suffix or '无扩展名'}）不在可交付范围，没有交付（支持文档、表格、PDF、压缩包、文本与代码等）；"
-            "需要的话改成 Markdown / Word / Excel / PDF，或打成一个 zip"
-        ))
+        return (
+            "note",
+            (
+                f"{name} 的类型（{suffix or '无扩展名'}）不在可交付范围，没有交付（支持文档、表格、PDF、压缩包、文本与代码等）；"
+                "需要的话改成 Markdown / Word / Excel / PDF，或打成一个 zip"
+            ),
+        )
     limit_mb = config.DELIVERY_MAX_FILE_MB
     if size > limit_mb * 1024 * 1024:
-        return ("note", f"{name} 有 {format_file_size(size)}，超过单文件上限 {limit_mb} MB，没有交付；请压缩或拆分（同名覆盖后会重新触发交付）")
+        return (
+            "note",
+            f"{name} 有 {format_file_size(size)}，超过单文件上限 {limit_mb} MB，没有交付；请压缩或拆分（同名覆盖后会重新触发交付）",
+        )
     if _GENERIC_STEM_RE.fullmatch(stem.lower()):
         return ("note", f"文件名 {name} 太笼统，没有交付；请改成能表达内容的名字（如 项目方案对比.pdf）后重新生成")
     return None

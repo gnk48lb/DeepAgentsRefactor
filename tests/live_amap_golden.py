@@ -126,9 +126,7 @@ CASES = [
 def compare_structure(actual, expected, path=""):
     """递归对比字段集合与基本类型。"""
     if type(actual) is not type(expected):
-        raise AssertionError(
-            f"类型不匹配 at {path}: expected {type(expected).__name__}, got {type(actual).__name__}"
-        )
+        raise AssertionError(f"类型不匹配 at {path}: expected {type(expected).__name__}, got {type(actual).__name__}")
 
     if isinstance(expected, dict):
         actual_keys = set(actual.keys())

@@ -9,9 +9,7 @@ from app import config
 
 # 系统库：member 现在也能驱动 MediaAgent 生成 SQL，不允许借 SELECT 去读 MySQL 的元数据 / 账号表。
 # 引用一个库只能写成 `库名.表名`，所以匹配“库名后面紧跟点”（允许反引号与空白，大小写不敏感）
-_SYSTEM_SCHEMA_RE = re.compile(
-    r"(?<![\w$])`?(?:information_schema|mysql|performance_schema|sys)`?\s*\.", re.IGNORECASE
-)
+_SYSTEM_SCHEMA_RE = re.compile(r"(?<![\w$])`?(?:information_schema|mysql|performance_schema|sys)`?\s*\.", re.IGNORECASE)
 # 制造延迟 / 占用锁的函数：几条语句就能拖垮 MySQL 连接
 _DELAY_LOCK_FUNC_RE = re.compile(r"\b(?:SLEEP|BENCHMARK|GET_LOCK)\s*\(", re.IGNORECASE)
 # 加锁读：SELECT 不该在只读查询里持有行锁（FOR SHARE 是 MySQL 8 里 LOCK IN SHARE MODE 的新写法）
@@ -35,11 +33,15 @@ def _prepare_select_sql(sql: str) -> str:
     if re.search(r"\bINTO\s+(OUTFILE|DUMPFILE)\b|\bLOAD_FILE\s*\(", scan, re.IGNORECASE):
         raise ValueError("Security Check Failed. File read/write functions are not allowed.")
     if _SYSTEM_SCHEMA_RE.search(scan):
-        raise ValueError("Security Check Failed. System schemas (information_schema, mysql, performance_schema, sys) are not allowed.")
+        raise ValueError(
+            "Security Check Failed. System schemas (information_schema, mysql, performance_schema, sys) are not allowed."
+        )
     if _DELAY_LOCK_FUNC_RE.search(scan):
         raise ValueError("Security Check Failed. SLEEP / BENCHMARK / GET_LOCK are not allowed.")
     if _LOCKING_READ_RE.search(scan):
-        raise ValueError("Security Check Failed. Locking reads (FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE) are not allowed.")
+        raise ValueError(
+            "Security Check Failed. Locking reads (FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE) are not allowed."
+        )
     if not re.search(r"\bLIMIT\b", s, re.IGNORECASE):
         s = s + "\nLIMIT 50"
     return s

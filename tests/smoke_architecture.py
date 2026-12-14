@@ -181,9 +181,7 @@ def test_b_layering_and_deps():
 
                 # 同层互不 import
                 if t_layer == file_layer:
-                    assert t_pkg == pkg, (
-                        f"{rel_str}:{node.lineno} 同层越界：{pkg} 导入了同层平级子包 {t_pkg} ({t})"
-                    )
+                    assert t_pkg == pkg, f"{rel_str}:{node.lineno} 同层越界：{pkg} 导入了同层平级子包 {t_pkg} ({t})"
                     # tools/*_tools.py 互不 import
                     if pkg == "tools" and f.stem.endswith("_tools"):
                         if len(t_parts) >= 3 and t_parts[2].endswith("_tools"):
@@ -263,14 +261,27 @@ def test_d_prompt_uniqueness_and_identity():
     assert ident(file_agent.PROMPT + file_agent.PROMPT_MARKITDOWN) == "FileAgent"
     assert ident(code_agent.MEMBER_PROMPT) == "CodeAgent", "member 的云端 CodeAgent 提示词要能被 cli_logger 识别"
     assert ident(MEMBER_MAIN_AGENT_PROMPT_CODE) == "MainAgent (Orchestrator)"
-    for _sched in (MAIN_AGENT_PROMPT_SCHED, MEMBER_MAIN_AGENT_PROMPT_SCHED, MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED,
-                   SCHEDULED_MAIN_AGENT_PROMPT):
+    for _sched in (
+        MAIN_AGENT_PROMPT_SCHED,
+        MEMBER_MAIN_AGENT_PROMPT_SCHED,
+        MEMBER_MAIN_AGENT_PROMPT_CODE_SCHED,
+        SCHEDULED_MAIN_AGENT_PROMPT,
+    ):
         assert ident(_sched) == "MainAgent (Orchestrator)", "追加了调度说明的主管提示词仍要被识别为主管"
-    for _p in (media_agent.PROMPT, media_agent.DESCRIPTION, MAIN_AGENT_PROMPT, MEMBER_MAIN_AGENT_PROMPT,
-               MEMBER_MAIN_AGENT_PROMPT_CODE, code_agent.MEMBER_PROMPT, code_agent.MEMBER_DESCRIPTION):
+    for _p in (
+        media_agent.PROMPT,
+        media_agent.DESCRIPTION,
+        MAIN_AGENT_PROMPT,
+        MEMBER_MAIN_AGENT_PROMPT,
+        MEMBER_MAIN_AGENT_PROMPT_CODE,
+        code_agent.MEMBER_PROMPT,
+        code_agent.MEMBER_DESCRIPTION,
+    ):
         assert "SQLAgent" not in _p, "合并后不应再出现 SQLAgent"
     assert len(re.findall(r"(?<!如果)你是\s*[A-Za-z]+Agent", media_agent.PROMPT)) == 1
-    assert code_agent.MEMBER_PROMPT.count("你是 CodeAgent") == 1, "member 的 CodeAgent 提示词里 “你是 CodeAgent” 恰好一次"
+    assert code_agent.MEMBER_PROMPT.count("你是 CodeAgent") == 1, (
+        "member 的 CodeAgent 提示词里 “你是 CodeAgent” 恰好一次"
+    )
 
 
 def test_e_expert_spec_table():

@@ -3,6 +3,7 @@
 只测接线：cloud 且开关为真时，process_message 期间 contextvars 里有一个以该用户 openid 调 _qq_push 的 sink，返回后已解绑；
 desktop / 开关关闭时不绑定。通道本身的语义见 test_progress_runtime.py，与 chat_service 的接线见 test_progress_chat.py。
 """
+
 import importlib.util
 from pathlib import Path
 
@@ -57,7 +58,11 @@ class FakeMatcher:
 
 
 def c2c_event(openid, text="帮我查X"):
-    sub = type("C2CMessageCreateEvent", (C2CMessageCreateEvent,), {"get_message": lambda self: Message([MessageSegment.text(text)])})
+    sub = type(
+        "C2CMessageCreateEvent",
+        (C2CMessageCreateEvent,),
+        {"get_message": lambda self: Message([MessageSegment.text(text)])},
+    )
     return sub.model_construct(author=FriendAuthor.model_construct(id="x", user_openid=openid))
 
 
@@ -92,7 +97,7 @@ async def test_cloud_binds_a_sink_that_pushes_to_the_users_openid(monkeypatch):
     assert seen["sink"] is not None
     assert pushed == [(OPENID, "我先查一下资料，稍等。")]
     assert "最终回答。" in str(matcher.sent[0])
-    assert progress.current_sink() is None                       # process_message 一返回就解绑，不会漏给后面的消息
+    assert progress.current_sink() is None  # process_message 一返回就解绑，不会漏给后面的消息
 
 
 @pytest.mark.parametrize("cloud, enabled", [(False, True), (True, False)])

@@ -72,6 +72,7 @@ from app.utils.text import extract_text
 @dataclass(frozen=True)
 class OutgoingFile:
     """随回复一起发给用户的文件（目前只有 /export 的 Markdown）。内容在内存里、不落盘；怎么发由 QQ 插件 / CLI 各自负责。"""
+
     filename: str
     data: bytes
     mime: str = "text/markdown; charset=utf-8"
@@ -80,9 +81,11 @@ class OutgoingFile:
 @dataclass
 class ChatReply:
     text: str
-    images: list                  # [{"type": "image_url", "image_url": {"url": "data:image/..."}}]
+    images: list  # [{"type": "image_url", "image_url": {"url": "data:image/..."}}]
     awaiting_approval: bool = False
-    files: list = field(default_factory=list)      # [OutgoingFile]；改写回复文字时一律用 dataclasses.replace，别按位置重建，否则文件会悄悄丢掉
+    files: list = field(
+        default_factory=list
+    )  # [OutgoingFile]；改写回复文字时一律用 dataclasses.replace，别按位置重建，否则文件会悄悄丢掉
     # True：全部文件上传成功才发（/export 的语义，默认）；False：对话里交付的成品，能发几个发几个，失败的降级成一句提示（只有 _finalize_round 会设成 False）
     atomic_files: bool = True
 
@@ -103,8 +106,19 @@ _member_code_enabled: bool = False
 _background_tasks: set[asyncio.Task] = set()
 
 _SLASH_COMMANDS = {
-    "/new", "/sessions", "/switch", "/reset", "/stop", "/archive", "/export",
-    "/whoami", "/users", "/label", "/block", "/unblock", "/tasks",
+    "/new",
+    "/sessions",
+    "/switch",
+    "/reset",
+    "/stop",
+    "/archive",
+    "/export",
+    "/whoami",
+    "/users",
+    "/label",
+    "/block",
+    "/unblock",
+    "/tasks",
 }
 _ADMIN_COMMANDS = {"/users", "/label", "/block", "/unblock"}
 _SESSIONS_CMD_MAX = 30
@@ -116,14 +130,15 @@ _ADMIN_ONLY_TEXT = "该命令仅管理员可用"
 @dataclass
 class _TurnHandle:
     """正在运行的那一轮对话的句柄：/stop 靠它 cancel 内层 task（不能 cancel 调用方自己的 task）。"""
+
     task: asyncio.Task
     session_id: str
     user_id: str
-    started_at: float            # time.monotonic()
+    started_at: float  # time.monotonic()
     stop_requested: bool = False
     cancel_sent_at: float = 0.0
-    source: str = "chat"         # chat：用户的一轮对话；scheduled：无人值守的定时任务（没有宿主机命令 / 沙箱要终止）
-    steer: Any = None            # wake 里开启运行中插话时的 steering.SteerSession；/stop 靠它判断哪些补充还没被并入
+    source: str = "chat"  # chat：用户的一轮对话；scheduled：无人值守的定时任务（没有宿主机命令 / 沙箱要终止）
+    steer: Any = None  # wake 里开启运行中插话时的 steering.SteerSession；/stop 靠它判断哪些补充还没被并入
 
 
 # 每个用户当前正在运行的一轮（仅普通消息 / Y-N 审批；斜杠命令在锁内同步执行，不可被 /stop 取消）
@@ -257,7 +272,9 @@ def _startup_notices() -> list[str]:
         )
     bad = invalid_owner_ids()
     if bad:
-        notices.append(f"⚠️ OWNER_USER_IDS 里有格式不合法的项（永远不会命中任何 QQ 用户，多半是写错了）: {', '.join(bad)}")
+        notices.append(
+            f"⚠️ OWNER_USER_IDS 里有格式不合法的项（永远不会命中任何 QQ 用户，多半是写错了）: {', '.join(bad)}"
+        )
     if str(config.MYSQL_USER).strip().lower() == "root":
         notices.append(
             "⚠️ MYSQL_USER 是 root：MediaAgent 的 execute_sql 虽然只放行单条 SELECT，仍建议改用只读专用账号，"
@@ -280,12 +297,12 @@ async def init_service() -> None:
         _checkpointer = saver
         built = await orchestrator.build_main_agents(checkpointer=saver)
         _agents = {"owner": built.owner, "member": built.member}
-        scheduled = getattr(built, "scheduled", None)       # 只有定时任务开关打开时才有；_agent_for 永远不会返回它
+        scheduled = getattr(built, "scheduled", None)  # 只有定时任务开关打开时才有；_agent_for 永远不会返回它
         if scheduled is not None:
             _agents["scheduled"] = scheduled
         await recover_orphans()
         info = store.get_session(sid, user_id=OWNER_USER_ID)
-        if config.QQ_FILE_ENABLED and not config.is_cloud_mode():       # cloud 没有宿主机 inbox
+        if config.QQ_FILE_ENABLED and not config.is_cloud_mode():  # cloud 没有宿主机 inbox
             try:
                 removed = await asyncio.to_thread(file_staging.cleanup_expired_inbox)
                 if removed > 0:
@@ -315,12 +332,14 @@ async def init_service() -> None:
         print(f"☁️ [chat_service] {code_label}：已启用（Modal）")
     else:
         try:
-            reason = modal_sandbox.member_code_status()[1]          # 静态判断：不联网、不抛，只用于打印
+            reason = modal_sandbox.member_code_status()[1]  # 静态判断：不联网、不抛，只用于打印
         except Exception:
             reason = ""
         print(f"☁️ [chat_service] {code_label}：未启用" + (f"（{reason}）" if reason else ""))
     if info is not None:
-        print(f"💬 [chat_service] owner 当前会话 {info.short_id}「{info.title or '（无标题）'}」，事件 {info.events} 条。")
+        print(
+            f"💬 [chat_service] owner 当前会话 {info.short_id}「{info.title or '（无标题）'}」，事件 {info.events} 条。"
+        )
     for notice in _startup_notices():
         print(notice)
     print("✅ [chat_service] 初始化完成。")
@@ -332,8 +351,10 @@ def is_initialized() -> bool:
 
 def _scheduled_input(title: str, prompt: str, timezone: str) -> str:
     """无人值守任务的输入：一条 HumanMessage 的正文。标题与指令里的标签去掉，免得提前闭合这个块。"""
+
     def clean(s) -> str:
         return str(s).replace("</scheduled_task>", "").replace("<scheduled_task>", "")
+
     return (
         "<scheduled_task>\n"
         f"标题：{clean(title)}\n"
@@ -372,7 +393,10 @@ async def run_scheduled_turn(
         turn_start = time.perf_counter()
         result = await _run_cancellable(
             _scheduled_body(agent, user_id, target_openid, thread_id, _scheduled_input(title, prompt, timezone)),
-            user_id, thread_id, turn_start, source="scheduled",
+            user_id,
+            thread_id,
+            turn_start,
+            source="scheduled",
         )
         # 被 /stop 取消的那一轮 _run_cancellable 返回 None
         return result if result is not None else scheduler_service.AgentRunResult(False, "", "stopped")
@@ -381,16 +405,24 @@ async def run_scheduled_turn(
         if _checkpointer is not None:
             try:
                 await _checkpointer.adelete_thread(thread_id)
-            except Exception as e:                   # 尽力而为：崩溃时残留的临时线程不自动清理（README 已知限制）
+            except Exception as e:  # 尽力而为：崩溃时残留的临时线程不自动清理（README 已知限制）
                 print(f"⚠️ [scheduled] 删除临时线程失败 (非致命): {type(e).__name__}")
 
 
-async def _scheduled_body(agent: Any, user_id: str, target_openid: str, thread_id: str, text: str) -> scheduler_service.AgentRunResult:
+async def _scheduled_body(
+    agent: Any, user_id: str, target_openid: str, thread_id: str, text: str
+) -> scheduler_service.AgentRunResult:
     """在 _run_cancellable 起的独立 task 里跑：设请求上下文与发件箱（图片一律丢弃，只推文本）。"""
     is_owner = user_id == OWNER_USER_ID
-    token = set_request_context(RequestContext(
-        user_id=user_id, session_id=thread_id, is_owner=is_owner, raw_id=target_openid, is_scheduled=True,
-    ))
+    token = set_request_context(
+        RequestContext(
+            user_id=user_id,
+            session_id=thread_id,
+            is_owner=is_owner,
+            raw_id=target_openid,
+            is_scheduled=True,
+        )
+    )
     sem = None if is_owner else _member_semaphore()
     try:
         outbox.begin()
@@ -411,7 +443,7 @@ async def _scheduled_body(agent: Any, user_id: str, target_openid: str, thread_i
             return scheduler_service.AgentRunResult(False, "", "timeout")
         except GraphRecursionError:
             return scheduler_service.AgentRunResult(False, "", "error")
-        except Exception as e:                       # CancelledError 是 BaseException：/stop 与停机照常生效
+        except Exception as e:  # CancelledError 是 BaseException：/stop 与停机照常生效
             print(f"⚠️ [scheduled] 无人值守任务出错: {type(e).__name__}")
             return scheduler_service.AgentRunResult(False, "", "error")
         if hitl.has_pending_interrupts(state):
@@ -440,18 +472,21 @@ async def shutdown_service() -> None:
         await asyncio.to_thread(modal_sandbox.shutdown_pool)
     except Exception as e:
         print(f"⚠️ 警告：云端沙箱销毁失败 (非致命): {e}")
-    cloud = config.is_cloud_mode()            # cloud 从不启动本机浏览器与本机 Docker 沙箱：下面两处只在 desktop 下 import 与调用
+    cloud = config.is_cloud_mode()  # cloud 从不启动本机浏览器与本机 Docker 沙箱：下面两处只在 desktop 下 import 与调用
     from app.infra import mcp_service, milvus_client
     from app.tools import amap
-    await mcp_service.shutdown_mcp()          # 幂等：cloud 里没初始化过也无害
+
+    await mcp_service.shutdown_mcp()  # 幂等：cloud 里没初始化过也无害
     if not cloud:
         from app.infra import browser_service
+
         await browser_service.close_browser()
     milvus_client.close_client()
     await amap.aclose()
     if not cloud:
         try:
             from app.infra import sandbox
+
             await asyncio.to_thread(sandbox.shutdown_sandbox)
         except Exception as e:
             print(f"⚠️ 警告：沙箱销毁失败 (非致命): {e}")
@@ -467,6 +502,7 @@ async def shutdown_service() -> None:
 # ══════════════════════════════════════════════════════════════════════════════
 # 斜杠命令（在 HITL 判断之前拦截；回复一律纯文本，QQ 不渲染 Markdown）
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _command_reply(text: str, turn_start: float, awaiting: bool = False, files: list | None = None) -> ChatReply:
     cli_logger.log_turn_end(text, 0, awaiting, time.perf_counter() - turn_start)
@@ -494,13 +530,13 @@ async def _handle_command(cmd: str, arg: str, turn_start: float, identity: Ident
         return await _cmd_sessions(arg, turn_start, identity)
     if cmd == "/switch":
         return await _cmd_switch(arg, turn_start, identity)
-    if cmd == "/archive":                              # 每条命令都要有明确分支：末尾的默认分支是 /reset，漏写就会把 /archive 当成 /reset
+    if cmd == "/archive":  # 每条命令都要有明确分支：末尾的默认分支是 /reset，漏写就会把 /archive 当成 /reset
         return await _cmd_archive(arg, turn_start, identity)
     if cmd == "/export":
         return await _cmd_export(arg, turn_start, identity)
     if cmd == "/whoami":
         return _cmd_whoami(turn_start, identity)
-    if cmd == "/tasks":                                # 不是管理员命令：member 管自己的，owner 另可管所有人的
+    if cmd == "/tasks":  # 不是管理员命令：member 管自己的，owner 另可管所有人的
         return _command_reply(task_commands.handle(arg, identity), turn_start)
     if cmd == "/users":
         return _cmd_users(turn_start)
@@ -510,7 +546,7 @@ async def _handle_command(cmd: str, arg: str, turn_start: float, identity: Ident
         return await _cmd_block(arg, turn_start, blocked=True)
     if cmd == "/unblock":
         return await _cmd_block(arg, turn_start, blocked=False)
-    return await _cmd_reset(turn_start, identity)     # /stop 不会走到这里：它在 process_message 里锁外直接处理
+    return await _cmd_reset(turn_start, identity)  # /stop 不会走到这里：它在 process_message 里锁外直接处理
 
 
 async def _cmd_new(title: str, turn_start: float, identity: Identity) -> ChatReply:
@@ -519,7 +555,11 @@ async def _cmd_new(title: str, turn_start: float, identity: Identity) -> ChatRep
     old_sid = store.get_active_session_id(user_id=uid)
     old_pending = await _has_pending_approval(old_sid, uid)
     info = store.create_session(title, activate=True, user_id=uid)
-    msg = f"已新建会话 {info.short_id}" + (f"「{info.title}」" if info.title else "（发出第一条消息后自动命名）") + "，旧会话已原样保留。"
+    msg = (
+        f"已新建会话 {info.short_id}"
+        + (f"「{info.title}」" if info.title else "（发出第一条消息后自动命名）")
+        + "，旧会话已原样保留。"
+    )
     if old_pending:
         msg += f"\n提醒：上一个会话 {old_sid[:8]} 还有待授权的操作，用 /switch {old_sid[:8]} 切回去后回复 Y 或 N。"
     return _command_reply(msg, turn_start)
@@ -543,7 +583,8 @@ async def _cmd_sessions(arg: str, turn_start: float, identity: Identity) -> Chat
         lines.append(session_log.format_session_line(i, info, is_active=info.id == active, is_pending=pending, now=now))
     # 序号会随最近活跃变化，所以破坏性的 /archive 引导用 id 前缀
     msg = (
-        "最近的会话：\n" + "\n".join(lines)
+        "最近的会话：\n"
+        + "\n".join(lines)
         + "\n用 /switch <序号或id前缀> 切换，/new [标题] 新建，/archive <id前缀> 归档，/export <id前缀> 导出记录。"
     )
     return _command_reply(msg, turn_start)
@@ -603,7 +644,7 @@ async def _target_or_active(store, uid: str, arg: str):
         return await _resolve_user_session(store, uid, arg)
     sid = await asyncio.to_thread(store.get_active_session_id, user_id=uid)
     target = await asyncio.to_thread(store.get_session, sid, user_id=uid)
-    if target is None:                  # 刚取到的活动会话马上又不见了（竞态）：同样说没找到
+    if target is None:  # 刚取到的活动会话马上又不见了（竞态）：同样说没找到
         return None, f"没有找到会话「{sid[:8]}」，用 /sessions 查看列表。"
     return target, None
 
@@ -618,7 +659,7 @@ async def _cleanup_session_resources(sid: str, identity: Identity) -> None:
     - 不重置本机 Docker 沙箱：它是进程级全局的，不属于任何会话（README 已知限制 16：/new、/switch 不动它，归档同理）。
     """
     uid = identity.user_id
-    image_stash.clear_session(sid)                    # 进程内存里的用户图片：同步、不会失败
+    image_stash.clear_session(sid)  # 进程内存里的用户图片：同步、不会失败
     if _checkpointer is not None:
         try:
             await _checkpointer.adelete_thread(sid)
@@ -654,21 +695,23 @@ async def _cmd_archive(arg: str, turn_start: float, identity: Identity) -> ChatR
     active_id = await asyncio.to_thread(store.get_active_session_id, user_id=uid)
     was_active = target.id == active_id
     unarchived = await asyncio.to_thread(store.count_sessions, user_id=uid, archived=False)
-    has_fallback = unarchived > 1                     # 除了它自己，还有别的未归档会话可以回落
+    has_fallback = unarchived > 1  # 除了它自己，还有别的未归档会话可以回落
     try:
         pending = await _has_pending_approval(target.id, uid)
     except Exception:
         pending = False
 
     ok = await asyncio.to_thread(store.archive_session, target.id, user_id=uid)
-    if not ok:                                        # 竞态：刚解析到它，转眼就被归档 / 删除了
+    if not ok:  # 竞态：刚解析到它，转眼就被归档 / 删除了
         return _command_reply(f"没有找到会话「{arg or target.short_id}」，用 /sessions 查看列表。", turn_start)
     await _cleanup_session_resources(target.id, identity)
 
     msg = f"已归档会话 {target.short_id}「{target.title or '（无标题）'}」（{target.turns}轮）。"
     hitl_text = ""
     if was_active:
-        new_sid = await asyncio.to_thread(store.get_active_session_id, user_id=uid)      # 自动回落；没有别的会话就新建默认会话
+        new_sid = await asyncio.to_thread(
+            store.get_active_session_id, user_id=uid
+        )  # 自动回落；没有别的会话就新建默认会话
         new_info = await asyncio.to_thread(store.get_session, new_sid, user_id=uid)
         if has_fallback and new_info is not None:
             msg += f"已自动切换到会话 {new_info.short_id}「{new_info.title or '（无标题）'}」（{new_info.turns}轮）。"
@@ -726,7 +769,7 @@ async def _cmd_reset(turn_start: float, identity: Identity) -> ChatReply:
     uid = identity.user_id
     store = session_store.get_store()
     sid = store.get_active_session_id(user_id=uid)
-    image_stash.clear_session(sid)                    # 上下文清空后，原来的图片也不再可见
+    image_stash.clear_session(sid)  # 上下文清空后，原来的图片也不再可见
     if _checkpointer is not None:
         await _checkpointer.adelete_thread(sid)
     store.clear_turn_state(sid)
@@ -736,11 +779,12 @@ async def _cmd_reset(turn_start: float, identity: Identity) -> ChatReply:
         # 本机 Docker 沙箱是进程级全局、只属于 desktop 下的 owner：member 的 /reset 绝不能去重置它；cloud 里根本没有它
         try:
             from app.infra import sandbox
+
             await asyncio.to_thread(sandbox.reset_sandbox)
         except Exception as e:
             print(f"⚠️ 警告：沙箱重置失败 (非致命): {e}")
         try:
-            await asyncio.to_thread(file_staging.clear_session_inbox, sid)         # 该会话上传的文件一并清掉
+            await asyncio.to_thread(file_staging.clear_session_inbox, sid)  # 该会话上传的文件一并清掉
         except Exception as e:
             print(f"⚠️ 警告：清理会话 inbox 失败 (非致命): {type(e).__name__}")
     else:
@@ -804,9 +848,15 @@ def _cmd_users(turn_start: float) -> ChatReply:
         archived = store.count_sessions(user_id=u.user_id, archived=True)
         lines.append(
             f"{i}. {u.label or '（无备注）'} | {u.user_id[:8]} | 最后活跃 {session_log.format_relative_time(u.last_seen, now)}"
-            f" | {sessions} 个会话" + (f"（另有 {archived} 个已归档）" if archived else "") + (" [已封禁]" if u.blocked else "")
+            f" | {sessions} 个会话"
+            + (f"（另有 {archived} 个已归档）" if archived else "")
+            + (" [已封禁]" if u.blocked else "")
         )
-    msg = "用户列表：\n" + "\n".join(lines) + "\n用 /label <序号|id前缀> <备注> 加备注，/block 或 /unblock <序号|id前缀> 封禁 / 解封。"
+    msg = (
+        "用户列表：\n"
+        + "\n".join(lines)
+        + "\n用 /label <序号|id前缀> <备注> 加备注，/block 或 /unblock <序号|id前缀> 封禁 / 解封。"
+    )
     return _command_reply(msg, turn_start)
 
 
@@ -822,7 +872,9 @@ def _cmd_label(arg: str, turn_start: float) -> ChatReply:
     store.set_user_label(user.user_id, label)
     saved = store.get_user(user.user_id)
     return _command_reply(
-        f"已给 {user.user_id[:8]} 设置备注「{saved.label}」。" if saved is not None and saved.label else f"已清除 {user.user_id[:8]} 的备注。",
+        f"已给 {user.user_id[:8]} 设置备注「{saved.label}」。"
+        if saved is not None and saved.label
+        else f"已清除 {user.user_id[:8]} 的备注。",
         turn_start,
     )
 
@@ -843,27 +895,32 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
     if not blocked:
         msg = f"已解封 {_user_display(user)}。"
         if config.SCHEDULER_ENABLED:
-            try:                                       # 不自动恢复：被暂停的任务要 owner 逐个确认后手动恢复
-                held = [j for j in schedule_store.get_schedule_store().list_jobs(user.user_id)
-                        if j.status == "paused" and j.paused_reason == "admin"]
+            try:  # 不自动恢复：被暂停的任务要 owner 逐个确认后手动恢复
+                held = [
+                    j
+                    for j in schedule_store.get_schedule_store().list_jobs(user.user_id)
+                    if j.status == "paused" and j.paused_reason == "admin"
+                ]
                 if held:
                     msg += f"它有 {len(held)} 个被暂停的定时任务不会自动恢复，需要的话用 /tasks resume <编号前缀> 逐个恢复。"
             except Exception as e:
                 print(f"⚠️ 警告：查询被暂停的定时任务失败 (非致命): {type(e).__name__}")
         return _command_reply(msg, turn_start)
     msg = f"已封禁 {_user_display(user)}。"
-    status, _killed = await _stop_current_turn(user.user_id)      # 顺手中止它正在跑的轮（member 不会触发任何宿主机终止原语）
+    status, _killed = await _stop_current_turn(
+        user.user_id
+    )  # 顺手中止它正在跑的轮（member 不会触发任何宿主机终止原语）
     if status != "idle":
         msg += "并中止了它正在运行的任务。"
     recycled = 0
     try:
-        recycled = await asyncio.to_thread(modal_sandbox.reset_user, user.user_id)     # 回收它的全部云端沙箱
+        recycled = await asyncio.to_thread(modal_sandbox.reset_user, user.user_id)  # 回收它的全部云端沙箱
     except Exception as e:
         print(f"⚠️ 警告：回收云端沙箱失败 (非致命): {e}")
     if recycled and recycled > 0:
         msg += f"已回收它的 {recycled} 个云端沙箱。"
     if config.SCHEDULER_ENABLED:
-        try:                                           # 被封禁的用户不该再收到主动推送：暂停它名下进行中的定时任务（reason=admin）
+        try:  # 被封禁的用户不该再收到主动推送：暂停它名下进行中的定时任务（reason=admin）
             paused = schedule_store.get_schedule_store().pause_user_jobs(user.user_id, "admin")
             if paused:
                 msg += f"已暂停它的 {paused} 个定时任务。"
@@ -875,6 +932,7 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
 # ══════════════════════════════════════════════════════════════════════════════
 # 消息入口：写入入站事件 -> wake(session_id)
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 async def _prepare_images(
     text: str,
@@ -907,13 +965,11 @@ def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Seq
         return store.emit_event(sid, "user_message", {"text": text, "has_image": False})
     refs = image_stash.put(uid, sid, data_uris)
     try:
-        seq = store.emit_event(
-            sid, "user_message", {"text": text, "has_image": True, "image_count": len(data_uris)}
-        )
+        seq = store.emit_event(sid, "user_message", {"text": text, "has_image": True, "image_count": len(data_uris)})
     except BaseException:
         image_stash.evict(refs)
         raise
-    if seq is None:                              # 没有 event_key，正常不会发生
+    if seq is None:  # 没有 event_key，正常不会发生
         image_stash.evict(refs)
     else:
         image_stash.bind_event(sid, seq, refs)
@@ -950,7 +1006,9 @@ async def _run_turn(
     return await wake(sid, turn_start=turn_start, raw_id=raw_id)
 
 
-async def _run_cancellable(coro, user_id: str, session_id: str, turn_start: float, source: str = "chat") -> ChatReply | None:
+async def _run_cancellable(
+    coro, user_id: str, session_id: str, turn_start: float, source: str = "chat"
+) -> ChatReply | None:
     """把一轮对话放进独立 task 并登记该用户的句柄，使 /stop 能在用户锁之外取消它。
 
     被 /stop 取消的那一轮返回 None（plugins/chat.py 对 None 直接 return，不会多发一条回复）。
@@ -958,7 +1016,7 @@ async def _run_cancellable(coro, user_id: str, session_id: str, turn_start: floa
     """
     task = asyncio.create_task(coro, name="chat-turn")
     handle = _TurnHandle(task=task, session_id=session_id, user_id=user_id, started_at=time.monotonic(), source=source)
-    _current_turns[user_id] = handle            # 与 create_task 之间不能有 await
+    _current_turns[user_id] = handle  # 与 create_task 之间不能有 await
     try:
         return await task
     except asyncio.CancelledError:
@@ -979,6 +1037,7 @@ def _kill_side_effects() -> int:
     两个终止原语都是进程级全局的，调用方必须保证只有 desktop 下 owner 的 /stop 才走到这里（cloud 里没有宿主机命令与本机 Docker 沙箱）。
     """
     from app.infra import host_shell, sandbox
+
     killed = 0
     try:
         killed = int(host_shell.kill_all_running())
@@ -1011,7 +1070,7 @@ def _abandon_queued_followups(handle: _TurnHandle) -> None:
         for ev in queued:
             store.emit_event(handle.session_id, "turn_abandoned", {"reason": "user_stop", "event_seq": ev.seq})
         store.mark_processed(handle.session_id)
-    except Exception as e:                       # 写库失败不能挡住后面的 cancel：/stop 必须照常中止这一轮
+    except Exception as e:  # 写库失败不能挡住后面的 cancel：/stop 必须照常中止这一轮
         print(f"⚠️ [/stop] 丢弃排队补充失败 (非致命): {type(e).__name__}")
 
 
@@ -1035,7 +1094,7 @@ async def _stop_current_turn(user_id: str) -> tuple[str, int]:
         handle.task.cancel()
     killed = 0
     if handle.source == "scheduled":
-        pass        # 无人值守的图里没有宿主机命令、本机沙箱和云端沙箱：不调用任何终止原语（member 的 /stop 也绝不触发它们）
+        pass  # 无人值守的图里没有宿主机命令、本机沙箱和云端沙箱：不调用任何终止原语（member 的 /stop 也绝不触发它们）
     elif user_id == OWNER_USER_ID and not config.is_cloud_mode():
         # 宿主机命令与 Docker 沙箱只有 desktop 下的 owner 能用，而这两个终止原语是进程级全局的：member 的 /stop 绝不能触发它们，
         # 否则会杀掉 owner 正在跑的命令。
@@ -1067,7 +1126,9 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
     if handle is not None and handle.source == "scheduled" and status != "idle":
         # 正在跑的是无人值守的定时任务：取消、等待收尾即可，没有会话镜像，也没有待授权的操作要检查
         if status == "timeout":
-            return _command_reply("已发送中止指令，但定时任务还在收尾，请稍后再发消息；仍无响应可再发一次 /stop。", turn_start)
+            return _command_reply(
+                "已发送中止指令，但定时任务还在收尾，请稍后再发消息；仍无响应可再发一次 /stop。", turn_start
+            )
         return _command_reply("已中止正在运行的定时任务。", turn_start)
     store = session_store.get_store()
     sid = handle.session_id if handle is not None else store.get_active_session_id(user_id=uid)
@@ -1087,13 +1148,13 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
         msg = "当前没有正在运行的任务。"
         pending = await _pending_state()
         if pending is not None:
-            return _command_reply(msg + "有待授权的操作，回复 Y 允许 / N 拒绝，或 /reset 清空会话。", turn_start, awaiting=True)
+            return _command_reply(
+                msg + "有待授权的操作，回复 Y 允许 / N 拒绝，或 /reset 清空会话。", turn_start, awaiting=True
+            )
         return _command_reply(msg, turn_start)
 
     if status == "timeout":
-        return _command_reply(
-            "已发送中止指令，但任务还在收尾，请稍后再发消息；仍无响应可再发一次 /stop。", turn_start
-        )
+        return _command_reply("已发送中止指令，但任务还在收尾，请稍后再发消息；仍无响应可再发一次 /stop。", turn_start)
 
     # 让日志留下中止前已落盘的进度（非致命）
     try:
@@ -1109,7 +1170,11 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
     pending = await _pending_state()
     if pending is not None:
         # 授权恢复阶段被中止后图里仍有待处理的中断：回复必须与实际状态一致
-        msg += "\n仍有待授权的操作：\n\n" + hitl.format_hitl_warning(pending) + "\n回复 Y 重试 / N 放弃 / 或 /reset 清空会话。"
+        msg += (
+            "\n仍有待授权的操作：\n\n"
+            + hitl.format_hitl_warning(pending)
+            + "\n回复 Y 重试 / N 放弃 / 或 /reset 清空会话。"
+        )
         return _command_reply(msg, turn_start, awaiting=True)
     return _command_reply(msg, turn_start)
 
@@ -1181,7 +1246,7 @@ async def _process_with_files(
     if not ok:
         if pure_file:
             return ChatReply(why, [])
-        reply = await _process_unblocked(text, image_url, identity)        # 带文字：忽略文件，照常回答，并在前面说明
+        reply = await _process_unblocked(text, image_url, identity)  # 带文字：忽略文件，照常回答，并在前面说明
         return reply if reply is None else dataclasses.replace(reply, text=why + "\n\n" + reply.text)
 
     # 4) 落地（锁外：一个慢下载不会让该用户后续消息都收到"忙"，正在跑的回合也不会让文件收不进来）
@@ -1196,7 +1261,9 @@ async def _process_with_files(
                 pending = await _has_pending_approval(sid, uid)
             except Exception:
                 pending = False
-        return ChatReply(file_staging.format_receipts(outcome, is_owner=identity.is_owner, approval_pending=pending), [])
+        return ChatReply(
+            file_staging.format_receipts(outcome, is_owner=identity.is_owner, approval_pending=pending), []
+        )
 
     # 6) 带文字（少见）：成功的文件靠 collect / inject 自动进入本回合；失败的逐条说明放在回答前面
     reply = await _process_unblocked(text, image_url, identity)
@@ -1280,14 +1347,14 @@ async def _queue_followup(
         t0 = time.perf_counter()
         store = session_store.get_store()
         sid = store.get_active_session_id(user_id=uid)
-        data_uris, early = await _prepare_images(text, image_url, t0)      # 锁外下载 / 缩放图片
+        data_uris, early = await _prepare_images(text, image_url, t0)  # 锁外下载 / 缩放图片
         if early is not None or data_uris is None:
             return early
         my_seq = _emit_user_message(store, uid, sid, text, data_uris)
-        if my_seq is None:                       # 没有 event_key，正常不会发生
+        if my_seq is None:  # 没有 event_key，正常不会发生
             return None
         print(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
-        async with lock:                         # 站在锁外等，handler 保持存活
+        async with lock:  # 站在锁外等，handler 保持存活
             _uncount()
             info = store.get_session(sid, user_id=uid)
             if info is None or info.processed_seq >= my_seq:
@@ -1304,7 +1371,7 @@ async def _queue_followup(
                 return await _run_cancellable(
                     _run_taken_over(uid, sid, my_seq, turn_start, identity.raw_id), uid, sid, turn_start
                 )
-            except Exception as e:               # CancelledError 是 BaseException，不吞：调用方自己被取消照常传播
+            except Exception as e:  # CancelledError 是 BaseException，不吞：调用方自己被取消照常传播
                 return _failure_reply(e, turn_start)
     finally:
         _uncount()
@@ -1326,16 +1393,14 @@ async def _run_taken_over(uid: str, sid: str, my_seq: int, turn_start: float, ra
     return await wake(sid, turn_start=turn_start, raw_id=raw_id)
 
 
-async def _process_unblocked(
-    text: str, image_url: str | Sequence[str] | None, identity: Identity
-) -> ChatReply | None:
+async def _process_unblocked(text: str, image_url: str | Sequence[str] | None, identity: Identity) -> ChatReply | None:
     uid = identity.user_id
     parsed = _parse_command(text)
 
     # /stop 必须在用户锁之外：锁被正在运行的那一轮占着，等锁就永远停不下来
     if parsed is not None and parsed[0] == "/stop":
         stop_start = time.perf_counter()
-        cli_logger.log_turn_start(text, None)     # 附带的图片忽略
+        cli_logger.log_turn_start(text, None)  # 附带的图片忽略
         return await _cmd_stop(identity, stop_start)
 
     lock = _user_lock(uid)
@@ -1344,7 +1409,7 @@ async def _process_unblocked(
     reset_prefix = ""
     if parsed is not None and parsed[0] == "/reset" and uid in _current_turns:
         await _stop_current_turn(uid)
-        for _ in range(20):                       # 被取消的那一轮释放锁可能晚一拍，最多再等 1 秒
+        for _ in range(20):  # 被取消的那一轮释放锁可能晚一拍，最多再等 1 秒
             if not lock.locked():
                 break
             await asyncio.sleep(0.05)
@@ -1378,13 +1443,16 @@ async def _process_unblocked(
                 _run_turn(uid, sid, text, image_url, turn_start, raw_id=identity.raw_id), uid, sid, turn_start
             )
 
-        except Exception as e:                   # GraphRecursionError / asyncio.TimeoutError 也是 Exception 的子类，由 _failure_reply 分流
+        except (
+            Exception
+        ) as e:  # GraphRecursionError / asyncio.TimeoutError 也是 Exception 的子类，由 _failure_reply 分流
             return _failure_reply(e, turn_start)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # wake：无载荷唤醒，处理会话里所有未处理的入站事件
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _failure_reason(exc: BaseException, user_id: str) -> tuple[str, str]:
     if isinstance(exc, asyncio.CancelledError):
@@ -1410,7 +1478,7 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
     无论成功失败，最后都推进游标（不做崩溃自动重试）。
     """
     store = session_store.get_store()
-    info = store.get_session(session_id)          # 不带 user_id：这里就是要查出会话归属于谁
+    info = store.get_session(session_id)  # 不带 user_id：这里就是要查出会话归属于谁
     if info is None:
         return None
     user_id = validate_user_id(info.user_id)
@@ -1421,7 +1489,9 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
     started = turn_start if turn_start is not None else time.perf_counter()
     cfg = _run_config(session_id, user_id)
     is_owner = user_id == OWNER_USER_ID
-    token = set_request_context(RequestContext(user_id=user_id, session_id=session_id, is_owner=is_owner, raw_id=raw_id))
+    token = set_request_context(
+        RequestContext(user_id=user_id, session_id=session_id, is_owner=is_owner, raw_id=raw_id)
+    )
     sem = None if is_owner else _member_semaphore()
     reply: ChatReply | None = None
     steer = steer_token = None
@@ -1447,11 +1517,11 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
         failed_at = 0
         try:
             if sem is not None:
-                await sem.acquire()                # 排队期间可被 /stop 取消
+                await sem.acquire()  # 排队期间可被 /stop 取消
             try:
                 for i, ev in enumerate(pending):
                     if steer is not None and ev.seq <= steer.consumed_seq:
-                        continue                   # 已被在途的那一轮并入
+                        continue  # 已被在途的那一轮并入
                     failed_at = i
                     if steer is not None:
                         steer.consumed_seq = max(steer.consumed_seq, ev.seq)
@@ -1474,16 +1544,16 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
                     print(f"⚠️ 警告：中断云端沙箱失败 (非致命): {hook_err}")
             try:
                 store.emit_event(session_id, "turn_failed", {"reason": reason, "detail": detail})
-                for rest in pending[failed_at + 1:]:
+                for rest in pending[failed_at + 1 :]:
                     if steer is not None and rest.seq > steer.consumed_seq:
-                        continue                   # 没被并入的补充没有被放弃：它们的 handler 拿到锁后自己接管（或已由 /stop 记过）
+                        continue  # 没被并入的补充没有被放弃：它们的 handler 拿到锁后自己接管（或已由 /stop 记过）
                     store.emit_event(
                         session_id, "turn_abandoned", {"reason": "earlier_event_failed", "event_seq": rest.seq}
                     )
             except Exception as log_err:
                 print(f"⚠️ [会话日志写入失败]: {log_err}")
             raise
-        turn_ok = True                              # 内层 except 一定 re-raise：只有成功路径会走到这里
+        turn_ok = True  # 内层 except 一定 re-raise：只有成功路径会走到这里
     finally:
         try:
             if steer is not None:
@@ -1515,18 +1585,22 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
 
 def _steer_enrich(session_id: str, user_id: str):
     """给 steering.begin 用：被并入的每条消息各自带上它前面上传、尚未注入的文件清单。永不抛异常。"""
+
     async def enrich(messages: list, ev: Any) -> list:
         return await _attach_uploaded_files(messages, session_id, user_id, ev)
+
     return enrich
 
 
-async def _run_user_message(session_id: str, user_id: str, ev: Any, agent: Any, cfg: dict, turn_start: float) -> ChatReply:
+async def _run_user_message(
+    session_id: str, user_id: str, ev: Any, agent: Any, cfg: dict, turn_start: float
+) -> ChatReply:
     payload = ev.payload
     text = str(payload.get("text", ""))
     has_image = bool(payload.get("has_image"))
     refs = image_stash.refs_for_event(session_id, ev.seq) if has_image else ()
     query = text
-    if has_image and not refs:                      # 入队后被 /reset 清掉等（正常走不到）：别让模型对着一条空消息瞎答
+    if has_image and not refs:  # 入队后被 /reset 清掉等（正常走不到）：别让模型对着一条空消息瞎答
         query = f"{text}\n{image_stash.GONE_NOTE}" if text else image_stash.GONE_NOTE
     # 只有 refs 非空时才传 image_refs：没有图的轮，调用方式与以前逐字相同
     image_kwargs = {"image_refs": refs} if refs else {}
@@ -1547,7 +1621,7 @@ async def _run_user_message(session_id: str, user_id: str, ev: Any, agent: Any, 
     messages = await _attach_uploaded_files(messages, session_id, user_id, ev)
     messages = await _attach_scheduled_context(messages, session_id, user_id, ev)
     steer = steering.current()
-    n0 = len(steer.injected_texts) if steer is not None else 0          # 必须在第一次 ainvoke 之前取
+    n0 = len(steer.injected_texts) if steer is not None else 0  # 必须在第一次 ainvoke 之前取
     t0 = time.perf_counter()
     await asyncio.wait_for(
         agent.ainvoke({"messages": messages}, cfg),
@@ -1583,7 +1657,7 @@ async def _recheck_followups(agent: Any, cfg: dict, steer: Any, t0: float) -> No
         inp = list(extra)
         last = (state.values.get("messages") or [None])[-1]
         if isinstance(last, AIMessage) and not last.tool_calls and getattr(last, "id", None):
-            inp = [RemoveMessage(id=last.id), *extra]        # 撤掉没发出去的草稿，模型看到的就是 […, A, B]
+            inp = [RemoveMessage(id=last.id), *extra]  # 撤掉没发出去的草稿，模型看到的就是 […, A, B]
         await asyncio.wait_for(agent.ainvoke({"messages": inp}, cfg), timeout=remaining)
 
 
@@ -1598,7 +1672,7 @@ async def _attach_uploaded_files(messages: list, session_id: str, user_id: str, 
             return messages
         block = file_staging.format_uploaded_files_block(notices, is_owner=(user_id == OWNER_USER_ID))
         return file_staging.inject_files_block(messages, block) if block else messages
-    except Exception as e:                       # CancelledError 是 BaseException，不会被吞：/stop 照常生效
+    except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
         print(f"⚠️ [file] 注入文件清单失败（非致命）: {type(e).__name__}")
         return messages
 
@@ -1635,7 +1709,8 @@ async def _attach_scheduled_context(messages: list, session_id: str, user_id: st
         return messages
     try:
         events = session_store.get_store().get_last_events(
-            session_id, limit=200,
+            session_id,
+            limit=200,
             types=(session_store.EVENT_SCHEDULED_PUSH, "user_message", "session_reset"),
         )
         events = [e for e in events if e.seq < ev.seq]
@@ -1648,7 +1723,7 @@ async def _attach_scheduled_context(messages: list, session_id: str, user_id: st
         if not pushes:
             return messages
         return file_staging.inject_files_block(messages, _format_scheduled_context(pushes))
-    except Exception as e:                           # CancelledError 是 BaseException，不会被吞：/stop 照常生效
+    except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
         print(f"⚠️ [scheduled] 注入定时推送背景失败（非致命）: {type(e).__name__}")
         return messages
 

@@ -62,7 +62,8 @@ def _sanitize_messages_for_llm(messages: list) -> list:
         if isinstance(content, list):
             clean_parts = []
             for item in content:
-                if not isinstance(item, dict): continue
+                if not isinstance(item, dict):
+                    continue
                 if item.get("type") == "text":
                     text_val = item.get("text", "")
                     clean_parts.append({"type": "text", "text": str(text_val)})
@@ -95,7 +96,7 @@ def _unanswered_tool_calls(messages):
     i, ai = _last_ai_with_calls(messages)
     if ai is None:
         return []
-    answered = {m.tool_call_id for m in messages[i + 1:] if isinstance(m, ToolMessage)}
+    answered = {m.tool_call_id for m in messages[i + 1 :] if isinstance(m, ToolMessage)}
     return [tc for tc in ai.tool_calls if tc["id"] not in answered]
 
 
@@ -139,6 +140,7 @@ def _budget_report(messages, limit: int) -> str:
 # DesktopAgent Subgraph —— 带动态风险拦截的桌面操作 Agent
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 class DesktopAgentState(TypedDict):
     messages: Annotated[list[BaseMessage], operator.add]
 
@@ -170,33 +172,46 @@ def _process_desktop_messages_for_llm(messages: list) -> list:
                 # 判断是否为合法 base64（字母数字+/= 且长度 >= 100）
                 if bool(re.fullmatch(r"[A-Za-z0-9+/=]+", base64_data)) and len(base64_data) >= 100:
                     # 最新截图且合法：短文本 ToolMessage + 紧随其后的带图 HumanMessage
-                    processed.append(ToolMessage(
-                        content=LATEST_SCREENSHOT_TOOL_MESSAGE,
-                        tool_call_id=getattr(msg, "tool_call_id", ""),
-                        name=msg.name,
-                    ))
+                    processed.append(
+                        ToolMessage(
+                            content=LATEST_SCREENSHOT_TOOL_MESSAGE,
+                            tool_call_id=getattr(msg, "tool_call_id", ""),
+                            name=msg.name,
+                        )
+                    )
                     img_url = f"data:image/jpeg;base64,{base64_data}"
-                    processed.append(HumanMessage(content=[
-                        {"type": "text", "text": "[系统消息：以下是 DesktopAgent 获取的当前 Windows 屏幕带红色网格线坐标的截图，请通过该截图分析并确定你需要点击或操作的图标的 A1-Z16 坐标]"},
-                        {"type": "image_url", "image_url": {"url": img_url}},
-                    ]))
+                    processed.append(
+                        HumanMessage(
+                            content=[
+                                {
+                                    "type": "text",
+                                    "text": "[系统消息：以下是 DesktopAgent 获取的当前 Windows 屏幕带红色网格线坐标的截图，请通过该截图分析并确定你需要点击或操作的图标的 A1-Z16 坐标]",
+                                },
+                                {"type": "image_url", "image_url": {"url": img_url}},
+                            ]
+                        )
+                    )
                 else:
                     # 截图失败（如报错信息）：保持原 ToolMessage 文本不变，不追加带坏图片的 HumanMessage
                     processed.append(msg)
             else:
                 # 历史截图：只保留固定占位文案 ToolMessage，不带图片
-                processed.append(ToolMessage(
-                    content=HISTORICAL_SCREENSHOT_PLACEHOLDER,
-                    tool_call_id=getattr(msg, "tool_call_id", ""),
-                    name=msg.name,
-                ))
+                processed.append(
+                    ToolMessage(
+                        content=HISTORICAL_SCREENSHOT_PLACEHOLDER,
+                        tool_call_id=getattr(msg, "tool_call_id", ""),
+                        name=msg.name,
+                    )
+                )
         else:
             processed.append(msg)
 
     return processed
 
 
-def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=None, checkpointer=None, max_tool_calls=None):
+def build_desktop_agent_subgraph(
+    desktop_tools: list, system_prompt: str, llm=None, checkpointer=None, max_tool_calls=None
+):
     if llm is None:
         llm = models.desktop_llm
     if max_tool_calls is None:
@@ -227,11 +242,15 @@ def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=No
         except (PermissionError, RuntimeError) as e:
             ctx = get_request_context()
             print(f"🚫 [DesktopAgent] 已拒绝工具 '{tool_name}'（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
-            return {"messages": [ToolMessage(
-                content="Error: 桌面操作仅管理员可用，已拒绝执行。请直接汇报这一点，不要再尝试任何桌面工具。",
-                tool_call_id=tc["id"],
-                name=tool_name,
-            )]}
+            return {
+                "messages": [
+                    ToolMessage(
+                        content="Error: 桌面操作仅管理员可用，已拒绝执行。请直接汇报这一点，不要再尝试任何桌面工具。",
+                        tool_call_id=tc["id"],
+                        name=tool_name,
+                    )
+                ]
+            }
 
         is_high_risk = False
         warning_msg = ""
@@ -287,11 +306,15 @@ def build_desktop_agent_subgraph(desktop_tools: list, system_prompt: str, llm=No
                 except Exception as e:
                     result = f"工具执行出错: {e}"
 
-        return {"messages": [ToolMessage(
-            content=result,
-            tool_call_id=tc["id"],
-            name=tool_name,
-        )]}
+        return {
+            "messages": [
+                ToolMessage(
+                    content=result,
+                    tool_call_id=tc["id"],
+                    name=tool_name,
+                )
+            ]
+        }
 
     async def da_summarize_node(state: DesktopAgentState) -> dict:
         msgs = state["messages"]

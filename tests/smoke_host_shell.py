@@ -7,6 +7,7 @@ tests/smoke_host_shell.py
   H8 截断与洪泛              H9 审计日志        H10 Windows 专项（其他平台跳过）
   H11 kill_all_running（/stop 终止在跑命令：进程登记、中止标记、之后新命令不受影响）
 """
+
 import os
 import sys
 import tempfile
@@ -36,9 +37,18 @@ def _script(td, name, body):
 
 def test_h1_safe_env():
     fake = {
-        "PATH": "/bin", "SYSTEMROOT": "C:\\Windows", "HOME": "/home/x", "http_proxy": "http://p", "JAVA_HOME": "/jdk",
-        "GEMINI_API_KEY": "k", "MYSQL_PASSWORD": "p", "QQ_BOTS": "[{}]", "FAKE_API_KEY": "k",
-        "HF_TOKEN": "t", "NEO4J_URI": "bolt://x", "MY_TOOL_HOME": "/t",
+        "PATH": "/bin",
+        "SYSTEMROOT": "C:\\Windows",
+        "HOME": "/home/x",
+        "http_proxy": "http://p",
+        "JAVA_HOME": "/jdk",
+        "GEMINI_API_KEY": "k",
+        "MYSQL_PASSWORD": "p",
+        "QQ_BOTS": "[{}]",
+        "FAKE_API_KEY": "k",
+        "HF_TOKEN": "t",
+        "NEO4J_URI": "bolt://x",
+        "MY_TOOL_HOME": "/t",
     }
     env = host_shell.build_safe_env(fake, extra_allow=())
     lower = {k.lower() for k in env}
@@ -66,10 +76,26 @@ def test_h3_auto_approve():
     for c in ("git status", "  GIT   status ", "git  log --oneline -n 10", "whoami", "python --version"):
         assert ok(c), f"应免授权: {c!r}"
     bad = [
-        "git status\necho x", "git status\r\necho x", "whoami & calc", "whoami && calc", "whoami | more",
-        "whoami > x.txt", "whoami ^& calc", "echo %PATH%", 'git status "x"', "git branch -D x",
-        "git log --output=x", "git diff --no-index \\a \\b", "git\tstatus", "git status；calc",
-        "git status\x00", "", "   ", None, 5, ["git status"],
+        "git status\necho x",
+        "git status\r\necho x",
+        "whoami & calc",
+        "whoami && calc",
+        "whoami | more",
+        "whoami > x.txt",
+        "whoami ^& calc",
+        "echo %PATH%",
+        'git status "x"',
+        "git branch -D x",
+        "git log --output=x",
+        "git diff --no-index \\a \\b",
+        "git\tstatus",
+        "git status；calc",
+        "git status\x00",
+        "",
+        "   ",
+        None,
+        5,
+        ["git status"],
     ]
     for c in bad:
         assert not ok(c), f"不应免授权: {c!r}"
@@ -110,14 +136,18 @@ def test_h4_basic_run():
 
 def test_h5_env_encoding_stdin():
     with tempfile.TemporaryDirectory() as td:
-        s = _script(td, "env.py", """
+        s = _script(
+            td,
+            "env.py",
+            """
             import os, sys
             print("KEY=" + repr(os.environ.get("SMOKE_FAKE_API_KEY")))
             print("QQ=" + repr(os.environ.get("QQ_BOTS")))
             print("UTF8=" + repr(os.environ.get("PYTHONUTF8")))
             print("中文 ✅ 😀")
             print("STDIN=" + repr(sys.stdin.read()))
-        """)
+        """,
+        )
         os.environ["SMOKE_FAKE_API_KEY"] = "secret-key"
         os.environ["QQ_BOTS"] = "secret-bots"
         try:
@@ -138,12 +168,16 @@ def test_h5_env_encoding_stdin():
 
 def test_h6_timeout_kills_tree():
     with tempfile.TemporaryDirectory() as td:
-        s = _script(td, "parent.py", """
+        s = _script(
+            td,
+            "parent.py",
+            """
             import subprocess, sys, time
             subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
             print("spawned", flush=True)
             time.sleep(60)
-        """)
+        """,
+        )
         t0 = time.monotonic()
         r = host_shell.run_command(f'{PY} "{s}"', cwd=td, timeout=2)
         elapsed = time.monotonic() - t0
@@ -155,11 +189,15 @@ def test_h6_timeout_kills_tree():
 
 def test_h7_detached_grandchild_does_not_hang():
     with tempfile.TemporaryDirectory() as td:
-        s = _script(td, "detach.py", f"""
+        s = _script(
+            td,
+            "detach.py",
+            f"""
             import subprocess, sys, tempfile
             subprocess.Popen([sys.executable, "-c", "import time; time.sleep(6)"], cwd=tempfile.gettempdir())
             print("done", flush=True)
-        """)
+        """,
+        )
         t0 = time.monotonic()
         r = host_shell.run_command(f'{PY} "{s}"', cwd=td)
         elapsed = time.monotonic() - t0
@@ -169,22 +207,30 @@ def test_h7_detached_grandchild_does_not_hang():
 
 def test_h8_truncate_and_flood():
     with tempfile.TemporaryDirectory() as td:
-        s = _script(td, "big.py", """
+        s = _script(
+            td,
+            "big.py",
+            """
             print("HEAD_MARK")
             for i in range(20000):
                 print("line", i)
             print("TAIL_MARK")
-        """)
+        """,
+        )
         r = host_shell.run_command(f'{PY} "{s}"', cwd=td, max_output_chars=2000)
         assert r.truncated and "HEAD_MARK" in r.output and "TAIL_MARK" in r.output, r.output[:200]
         assert "已省略中间" in r.output and len(r.output) < 2200, len(r.output)
 
-        f = _script(td, "flood.py", """
+        f = _script(
+            td,
+            "flood.py",
+            """
             import sys
             chunk = "x" * 1000 + "\\n"
             while True:
                 sys.stdout.write(chunk)
-        """)
+        """,
+        )
         t0 = time.monotonic()
         r = host_shell.run_command(f'{PY} "{f}"', cwd=td, timeout=30, hard_cap_bytes=1_000_000)
         elapsed = time.monotonic() - t0
@@ -210,14 +256,14 @@ def test_h10_windows_only():
         return
     with tempfile.TemporaryDirectory() as td:
         marker = Path(td) / "bat_ran.txt"
-        (Path(td) / "whoami.bat").write_text(f"@echo off\r\necho x> \"{marker}\"\r\n", encoding="utf-8")
+        (Path(td) / "whoami.bat").write_text(f'@echo off\r\necho x> "{marker}"\r\n', encoding="utf-8")
         host_shell.run_command("whoami", cwd=td)
         assert not marker.exists(), "NoDefaultCurrentDirectoryInExePath 未生效：工作区里的 whoami.bat 被执行了"
 
         r = host_shell.run_command("echo a\necho b", cwd=td)
         assert "不支持多行" in r.output, r.output
 
-        r = host_shell.run_command(f'{PY} -c "print(\'a b\')"', cwd=td)
+        r = host_shell.run_command(f"{PY} -c \"print('a b')\"", cwd=td)
         assert "a b" in r.output, r.output
 
         r = host_shell.run_command("ver", cwd=td)
@@ -240,7 +286,7 @@ def test_h11_kill_all_running():
         while host_shell.running_count() != 1 and time.monotonic() < deadline:
             time.sleep(0.05)
         assert host_shell.running_count() == 1, "长命令应已登记"
-        time.sleep(0.5)                       # 给子进程一点启动时间，让进程树真正成形
+        time.sleep(0.5)  # 给子进程一点启动时间，让进程树真正成形
 
         assert host_shell.kill_all_running() == 1
         t.join(timeout=15)

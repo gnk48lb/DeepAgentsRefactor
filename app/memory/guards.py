@@ -129,12 +129,14 @@ def validate_reconciliation_ops(
             target_alias = None
             target_id = None
 
-        validated_ops.append({
-            "statement_alias": s_alias,
-            "statement": stmt_info,
-            "op": op_str,
-            "target_alias": target_alias,
-            "target_id": target_id,
-        })
+        validated_ops.append(
+            {
+                "statement_alias": s_alias,
+                "statement": stmt_info,
+                "op": op_str,
+                "target_alias": target_alias,
+                "target_id": target_id,
+            }
+        )
 
     return validated_ops

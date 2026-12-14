@@ -95,6 +95,7 @@ async def test_http_500_and_key_redaction():
     config.AMAP_API_KEY = secret_key
 
     try:
+
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="Internal Server Error")
 
@@ -129,10 +130,12 @@ async def test_invalid_json():
 
     setup_mock_client(handler)
     tools = {t.name: t for t in amap.get_tools()}
-    res_str = await tools["maps_distance"].ainvoke({
-        "origins": "116.48,39.99",
-        "destination": "116.49,39.99",
-    })
+    res_str = await tools["maps_distance"].ainvoke(
+        {
+            "origins": "116.48,39.99",
+            "destination": "116.49,39.99",
+        }
+    )
     data = json.loads(res_str)
     assert "error" in data
     assert data["error"].startswith("Request failed: ")
@@ -157,10 +160,34 @@ async def test_route_both_addresses():
         if request.url.path == "/v3/geocode/geo":
             addr = request.url.params.get("address")
             if addr == "起点文字":
-                return httpx.Response(200, json={"status": "1", "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.11,39.11", "level": "门址"}]})
-            return httpx.Response(200, json={"status": "1", "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.22,39.22", "level": "门址"}]})
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "1",
+                        "geocodes": [
+                            {"province": "北京市", "city": "北京市", "location": "116.11,39.11", "level": "门址"}
+                        ],
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.22,39.22", "level": "门址"}],
+                },
+            )
         if request.url.path == "/v3/direction/walking":
-            return httpx.Response(200, json={"status": "1", "route": {"origin": request.url.params["origin"], "destination": request.url.params["destination"], "paths": []}})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "route": {
+                        "origin": request.url.params["origin"],
+                        "destination": request.url.params["destination"],
+                        "paths": [],
+                    },
+                },
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)
@@ -185,9 +212,25 @@ async def test_route_coordinates_passthrough():
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.url.path == "/v3/geocode/geo":
-            return httpx.Response(200, json={"status": "1", "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.22,39.22", "level": "门址"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.22,39.22", "level": "门址"}],
+                },
+            )
         if request.url.path == "/v3/direction/walking":
-            return httpx.Response(200, json={"status": "1", "route": {"origin": request.url.params["origin"], "destination": request.url.params["destination"], "paths": []}})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "route": {
+                        "origin": request.url.params["origin"],
+                        "destination": request.url.params["destination"],
+                        "paths": [],
+                    },
+                },
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)
@@ -223,30 +266,49 @@ async def test_ambiguity_guard():
             addr = request.url.params.get("address")
             city = request.url.params.get("city")
             if addr == "歧义地址" and not city:
-                return httpx.Response(200, json={
-                    "status": "1",
-                    "geocodes": [
-                        {"province": "北京市", "city": "北京市", "location": "116.1,39.1", "level": "门址"},
-                        {"province": "台湾省", "city": "台北市", "location": "121.5,25.0", "level": "门址"},
-                    ],
-                })
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "1",
+                        "geocodes": [
+                            {"province": "北京市", "city": "北京市", "location": "116.1,39.1", "level": "门址"},
+                            {"province": "台湾省", "city": "台北市", "location": "121.5,25.0", "level": "门址"},
+                        ],
+                    },
+                )
             if addr == "歧义地址" and city == "台北市":
-                return httpx.Response(200, json={
-                    "status": "1",
-                    "geocodes": [
-                        {"province": "台湾省", "city": "台北市", "location": "121.5,25.0", "level": "门址"},
-                    ],
-                })
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "1",
+                        "geocodes": [
+                            {"province": "台湾省", "city": "台北市", "location": "121.5,25.0", "level": "门址"},
+                        ],
+                    },
+                )
             if addr == "同城多候选":
-                return httpx.Response(200, json={
-                    "status": "1",
-                    "geocodes": [
-                        {"province": "北京市", "city": "北京市", "location": "116.1,39.1", "level": "门址"},
-                        {"province": "北京市", "city": "北京市", "location": "116.2,39.2", "level": "门址"},
-                    ],
-                })
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "1",
+                        "geocodes": [
+                            {"province": "北京市", "city": "北京市", "location": "116.1,39.1", "level": "门址"},
+                            {"province": "北京市", "city": "北京市", "location": "116.2,39.2", "level": "门址"},
+                        ],
+                    },
+                )
         if request.url.path == "/v3/direction/walking":
-            return httpx.Response(200, json={"status": "1", "route": {"origin": request.url.params["origin"], "destination": request.url.params["destination"], "paths": []}})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "route": {
+                        "origin": request.url.params["origin"],
+                        "destination": request.url.params["destination"],
+                        "paths": [],
+                    },
+                },
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)
@@ -261,14 +323,20 @@ async def test_ambiguity_guard():
 
     # 2. 传 origin_city="台北市" 放行
     calls.clear()
-    res2 = json.loads(await tools["maps_route_walking"].ainvoke({"origin": "歧义地址", "destination": "116.49,39.99", "origin_city": "台北市"}))
+    res2 = json.loads(
+        await tools["maps_route_walking"].ainvoke(
+            {"origin": "歧义地址", "destination": "116.49,39.99", "origin_city": "台北市"}
+        )
+    )
     assert "error" not in res2
     assert any(r.url.path == "/v3/direction/walking" for r in calls)
     assert calls[0].url.params["city"] == "台北市"
 
     # 3. 两个候选同在一个城市放行
     calls.clear()
-    res3 = json.loads(await tools["maps_route_walking"].ainvoke({"origin": "同城多候选", "destination": "116.49,39.99"}))
+    res3 = json.loads(
+        await tools["maps_route_walking"].ainvoke({"origin": "同城多候选", "destination": "116.49,39.99"})
+    )
     assert "error" not in res3
     assert any(r.url.path == "/v3/direction/walking" for r in calls)
 
@@ -279,28 +347,44 @@ async def test_route_transit_city():
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.url.path == "/v3/direction/transit/integrated":
-            return httpx.Response(200, json={"status": "1", "route": {"origin": request.url.params["origin"], "destination": request.url.params["destination"], "transits": []}})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "route": {
+                        "origin": request.url.params["origin"],
+                        "destination": request.url.params["destination"],
+                        "transits": [],
+                    },
+                },
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)
     tools = {t.name: t for t in amap.get_tools()}
 
     # 只给 origin_city="北京"
-    await tools["maps_route_transit"].ainvoke({"origin": "116.48,39.99", "destination": "116.49,39.99", "origin_city": "北京"})
+    await tools["maps_route_transit"].ainvoke(
+        {"origin": "116.48,39.99", "destination": "116.49,39.99", "origin_city": "北京"}
+    )
     assert len(calls) == 1
     assert calls[0].url.params["city"] == "北京"
     assert calls[0].url.params["cityd"] == "北京"
 
     # 同时给 destination_city="天津"
     calls.clear()
-    await tools["maps_route_transit"].ainvoke({"origin": "116.48,39.99", "destination": "117.1,39.1", "origin_city": "北京", "destination_city": "天津"})
+    await tools["maps_route_transit"].ainvoke(
+        {"origin": "116.48,39.99", "destination": "117.1,39.1", "origin_city": "北京", "destination_city": "天津"}
+    )
     assert len(calls) == 1
     assert calls[0].url.params["city"] == "北京"
     assert calls[0].url.params["cityd"] == "天津"
 
     # 不给 origin_city -> 报错且不发请求
     calls.clear()
-    res_err = json.loads(await tools["maps_route_transit"].ainvoke({"origin": "116.48,39.99", "destination": "116.49,39.99"}))
+    res_err = json.loads(
+        await tools["maps_route_transit"].ainvoke({"origin": "116.48,39.99", "destination": "116.49,39.99"})
+    )
     assert "error" in res_err
     assert "origin_city" in res_err["error"]
     assert len(calls) == 0
@@ -312,27 +396,42 @@ async def test_around_search():
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.url.path == "/v3/geocode/geo":
-            return httpx.Response(200, json={"status": "1", "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.481488,39.990464", "level": "门址"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "geocodes": [
+                        {"province": "北京市", "city": "北京市", "location": "116.481488,39.990464", "level": "门址"}
+                    ],
+                },
+            )
         if request.url.path == "/v3/place/around":
-            return httpx.Response(200, json={
-                "status": "1",
-                "pois": [
-                    {
-                        "id": "B001",
-                        "name": "星巴克咖啡",
-                        "address": "望京街10号",
-                        "location": "116.48,39.99",
-                        "distance": "120",
-                        "type": "餐饮服务;咖啡厅;星巴克",
-                        "typecode": "050400",
-                    }
-                ],
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "pois": [
+                        {
+                            "id": "B001",
+                            "name": "星巴克咖啡",
+                            "address": "望京街10号",
+                            "location": "116.48,39.99",
+                            "distance": "120",
+                            "type": "餐饮服务;咖啡厅;星巴克",
+                            "typecode": "050400",
+                        }
+                    ],
+                },
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)
     tools = {t.name: t for t in amap.get_tools()}
-    res = json.loads(await tools["maps_around_search"].ainvoke({"location": "北京市朝阳区阜通东大街6号", "radius": 500.0, "keywords": "咖啡"}))
+    res = json.loads(
+        await tools["maps_around_search"].ainvoke(
+            {"location": "北京市朝阳区阜通东大街6号", "radius": 500.0, "keywords": "咖啡"}
+        )
+    )
 
     assert len(calls) == 2
     assert calls[0].url.path == "/v3/geocode/geo"
@@ -354,27 +453,46 @@ async def test_distance_multi_origin():
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.url.path == "/v3/geocode/geo":
-            return httpx.Response(200, json={"status": "1", "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.48,39.99", "level": "门址"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "geocodes": [{"province": "北京市", "city": "北京市", "location": "116.48,39.99", "level": "门址"}],
+                },
+            )
         if request.url.path == "/v3/distance":
-            return httpx.Response(200, json={
-                "status": "1",
-                "results": [
-                    {"origin_id": "1", "distance": "5000", "duration": "1200"},
-                    {"origin_id": "2", "distance": "0", "duration": "0", "info": "起点终点距离过近", "code": "10001"},
-                ],
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "results": [
+                        {"origin_id": "1", "distance": "5000", "duration": "1200"},
+                        {
+                            "origin_id": "2",
+                            "distance": "0",
+                            "duration": "0",
+                            "info": "起点终点距离过近",
+                            "code": "10001",
+                        },
+                    ],
+                },
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)
     tools = {t.name: t for t in amap.get_tools()}
 
     # 1. 坐标与地址混传、type="3"、透传 info/code
-    res = json.loads(await tools["maps_distance"].ainvoke({
-        "origins": "116.1,39.1|望京SOHO",
-        "destination": "116.2,39.2",
-        "type": "3",
-        "city": "北京",
-    }))
+    res = json.loads(
+        await tools["maps_distance"].ainvoke(
+            {
+                "origins": "116.1,39.1|望京SOHO",
+                "destination": "116.2,39.2",
+                "type": "3",
+                "city": "北京",
+            }
+        )
+    )
     assert len(calls) == 2
     assert calls[0].url.path == "/v3/geocode/geo"
     assert calls[1].url.path == "/v3/distance"
@@ -391,10 +509,14 @@ async def test_distance_multi_origin():
     # 2. 文字地址超过 10 个拦截且不发请求
     calls.clear()
     over_limit = "|".join(f"地标{i}" for i in range(11))
-    res_err = json.loads(await tools["maps_distance"].ainvoke({
-        "origins": over_limit,
-        "destination": "116.2,39.2",
-    }))
+    res_err = json.loads(
+        await tools["maps_distance"].ainvoke(
+            {
+                "origins": over_limit,
+                "destination": "116.2,39.2",
+            }
+        )
+    )
     assert "error" in res_err
     assert "最多 10" in res_err["error"]
     assert len(calls) == 0
@@ -406,9 +528,25 @@ async def test_weather_name_resolution():
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.url.path == "/v3/geocode/geo":
-            return httpx.Response(200, json={"status": "1", "geocodes": [{"province": "北京市", "city": "北京市", "adcode": "110100", "location": "116.4,39.9", "level": "市"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "1",
+                    "geocodes": [
+                        {
+                            "province": "北京市",
+                            "city": "北京市",
+                            "adcode": "110100",
+                            "location": "116.4,39.9",
+                            "level": "市",
+                        }
+                    ],
+                },
+            )
         if request.url.path == "/v3/weather/weatherInfo":
-            return httpx.Response(200, json={"status": "1", "forecasts": [{"city": "北京市", "adcode": "110100", "casts": []}]})
+            return httpx.Response(
+                200, json={"status": "1", "forecasts": [{"city": "北京市", "adcode": "110100", "casts": []}]}
+            )
         return httpx.Response(404)
 
     setup_mock_client(handler)

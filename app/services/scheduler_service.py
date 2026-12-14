@@ -24,9 +24,9 @@ from app.utils import schedule_time
 from app.utils.identity import OWNER_USER_ID
 from app.utils.text import URL_REGEX
 
-_MAX_IDLE_SLEEP = 30.0          # 没有更近的到点时刻时，最久睡多久（也是外部写入没通知到时的兜底）
+_MAX_IDLE_SLEEP = 30.0  # 没有更近的到点时刻时，最久睡多久（也是外部写入没通知到时的兜底）
 _CLAIM_BATCH_MAX = 20
-_AGENT_TIMEOUT_MARGIN = 30      # 整体超时 = AGENT_TURN_TIMEOUT_SECONDS + SCHEDULER_LOCK_WAIT_SECONDS + 这个余量
+_AGENT_TIMEOUT_MARGIN = 30  # 整体超时 = AGENT_TURN_TIMEOUT_SECONDS + SCHEDULER_LOCK_WAIT_SECONDS + 这个余量
 _TRUNCATED_SUFFIX = "（内容过长已截断）"
 
 _MISSED_NOTICE = "「{title}」原定 {clock} 触发，当时机器人不在线，没有执行。"
@@ -60,6 +60,7 @@ class PushError(Exception):
 @dataclass(frozen=True)
 class AgentRunResult:
     """run_turn 的结果。error：busy | hitl | empty | timeout | stopped | unavailable | error（ok 为 True 时为空串）。"""
+
     ok: bool
     text: str = ""
     error: str = ""
@@ -68,7 +69,7 @@ class AgentRunResult:
 @dataclass(frozen=True)
 class _PushOutcome:
     ok: bool
-    kind: str = ""          # 失败时：permanent / transient / dedupe / too_long / url_rejected / error
+    kind: str = ""  # 失败时：permanent / transient / dedupe / too_long / url_rejected / error
 
 
 RunTurn = Callable[..., Awaitable[AgentRunResult]]
@@ -94,10 +95,10 @@ class _Scheduler:
         self.store = schedule_store.get_schedule_store()
         self.wake = asyncio.Event()
         self.push_lock = asyncio.Lock()
-        self.last_push = 0.0                           # time.monotonic()，全局推送节流用
+        self.last_push = 0.0  # time.monotonic()，全局推送节流用
         self.main_task: asyncio.Task | None = None
-        self.tasks: set[asyncio.Task] = set()          # 正在执行的任务（占并发名额）
-        self.side_tasks: set[asyncio.Task] = set()     # “错过 / 被中断”的通知（不占名额）
+        self.tasks: set[asyncio.Task] = set()  # 正在执行的任务（占并发名额）
+        self.side_tasks: set[asyncio.Task] = set()  # “错过 / 被中断”的通知（不占名额）
         self.inflight: dict[int, schedule_store.Claim] = {}
         self.startup_notices: list[schedule_store.Job] = []
         self.stopped = False
@@ -113,7 +114,9 @@ class _Scheduler:
             print(f"[scheduler] 启动时的恢复 / 清理失败: {type(e).__name__}")
         self.store.add_change_listener(self.notify)
         self.main_task = asyncio.create_task(self._run_loop(), name="scheduler-loop")
-        print(f"⏰ [scheduler] 已启动（{'CLI' if self.cli else 'QQ'}），恢复了 {len(self.startup_notices)} 个被中断的一次性任务")
+        print(
+            f"⏰ [scheduler] 已启动（{'CLI' if self.cli else 'QQ'}），恢复了 {len(self.startup_notices)} 个被中断的一次性任务"
+        )
 
     async def stop(self) -> None:
         if self.stopped:
@@ -141,7 +144,7 @@ class _Scheduler:
         """存储发生变化（创建 / 取消 / 暂停 / 恢复）：唤醒循环重算下一个到点时刻。可能来自 LangChain 的工具线程，必须线程安全。"""
         try:
             self.loop.call_soon_threadsafe(self.wake.set)
-        except RuntimeError:            # loop 已经关闭
+        except RuntimeError:  # loop 已经关闭
             pass
 
     # ── 主循环 ────────────────────────────────────────────────
@@ -153,7 +156,7 @@ class _Scheduler:
         while not self.stopped:
             try:
                 delay = self._tick()
-            except Exception as e:          # 存储暂时出错不能让循环死掉
+            except Exception as e:  # 存储暂时出错不能让循环死掉
                 print(f"[scheduler] 调度一轮出错: {type(e).__name__}")
                 delay = 5.0
             try:
@@ -173,7 +176,7 @@ class _Scheduler:
                 self._spawn_run(claim)
             free = config.SCHEDULER_MAX_CONCURRENT_RUNS - len(self.tasks)
         if free <= 0:
-            return _MAX_IDLE_SLEEP         # 名额满了：任何一个执行任务收尾都会唤醒循环
+            return _MAX_IDLE_SLEEP  # 名额满了：任何一个执行任务收尾都会唤醒循环
         due = self.store.next_due_at(cli=self.cli)
         if due is None:
             return _MAX_IDLE_SLEEP
@@ -188,7 +191,7 @@ class _Scheduler:
     def _run_done(self, task: asyncio.Task) -> None:
         self.tasks.discard(task)
         if not self.stopped:
-            self.wake.set()                # 名额空出来了：有排队的到点任务就接着认领
+            self.wake.set()  # 名额空出来了：有排队的到点任务就接着认领
 
     def _spawn_notice(self, job: schedule_store.Job) -> None:
         task = asyncio.create_task(self._send_missed_notice(job), name=f"scheduled-notice-{_tag(job.id)}")
@@ -225,7 +228,7 @@ class _Scheduler:
             return False
         try:
             info = session_store.get_store().get_user(job.user_id)
-        except Exception as e:                      # 查不到就不推：宁可少发一条，也不向被封禁的用户推送
+        except Exception as e:  # 查不到就不推：宁可少发一条，也不向被封禁的用户推送
             print(f"[scheduler] 查询用户封禁状态失败，本次跳过: {type(e).__name__}")
             return True
         return bool(info and info.blocked)
@@ -269,8 +272,13 @@ class _Scheduler:
             try:
                 result = await asyncio.wait_for(
                     self.run_turn(
-                        job_id=job.id, user_id=job.user_id, target_openid=job.target_openid, title=job.title,
-                        prompt=job.prompt, timezone=job.timezone, run_ref=f"{claim.run_id}-{attempt}",
+                        job_id=job.id,
+                        user_id=job.user_id,
+                        target_openid=job.target_openid,
+                        title=job.title,
+                        prompt=job.prompt,
+                        timezone=job.timezone,
+                        run_ref=f"{claim.run_id}-{attempt}",
                     ),
                     timeout=total_timeout,
                 )
@@ -281,8 +289,11 @@ class _Scheduler:
                 return AgentRunResult(False, "", "error")
             if not isinstance(result, AgentRunResult):
                 return AgentRunResult(False, "", "error")
-            if (result.error == "busy" and attempt < config.SCHEDULER_RETRY_MAX
-                    and self.clock() + config.SCHEDULER_RETRY_DELAY_SECONDS <= deadline):
+            if (
+                result.error == "busy"
+                and attempt < config.SCHEDULER_RETRY_MAX
+                and self.clock() + config.SCHEDULER_RETRY_DELAY_SECONDS <= deadline
+            ):
                 attempt += 1
                 await asyncio.sleep(config.SCHEDULER_RETRY_DELAY_SECONDS)
                 continue
@@ -294,7 +305,7 @@ class _Scheduler:
         updated = self._finish(claim.run_id, "failed", error=error, count_failure=counted)
         print(f"[scheduler] agent 任务失败 job={_tag(job.id)} error={error}")
         if error == "stopped":
-            return                                  # 用户自己 /stop 的，不必再通知
+            return  # 用户自己 /stop 的，不必再通知
         paused = bool(updated and updated.status == "paused" and updated.paused_reason == "failures")
         if error == "hitl":
             text = _HITL_NOTICE.format(title=job.title)
@@ -304,20 +315,21 @@ class _Scheduler:
             text += _PAUSED_SUFFIX
         outcome = await self._push_with_policy(job.target_openid, text, deadline)
         if not outcome.ok and outcome.kind == "permanent":
-            self._pause_refused(job)                # 他拒收了：暂停，之后不再向他推任何失败通知
+            self._pause_refused(job)  # 他拒收了：暂停，之后不再向他推任何失败通知
 
     def _pause_refused(self, job: schedule_store.Job) -> None:
         try:
             self.store.pause_job(job.id, "push_refused")
         except schedule_store.ScheduleStoreError:
-            pass                                    # 任务已被删除 / 已完成
+            pass  # 任务已被删除 / 已完成
         except Exception as e:
             print(f"[scheduler] 暂停被拒收的任务失败: {type(e).__name__}")
 
     async def _send_missed_notice(self, job: schedule_store.Job) -> None:
         clock_text = schedule_time.fmt_local(job.next_run_at, job.timezone)[-5:]
         outcome = await self._push_with_policy(
-            job.target_openid, _MISSED_NOTICE.format(title=job.title, clock=clock_text),
+            job.target_openid,
+            _MISSED_NOTICE.format(title=job.title, clock=clock_text),
             self.clock() + config.SCHEDULER_MISFIRE_GRACE_SECONDS,
         )
         if not outcome.ok:
@@ -329,7 +341,8 @@ class _Scheduler:
             store = session_store.get_store()
             session_id = store.get_active_session_id(user_id=job.user_id)
             store.emit_event(
-                session_id, session_store.EVENT_SCHEDULED_PUSH,
+                session_id,
+                session_store.EVENT_SCHEDULED_PUSH,
                 {"job_id": job.short_id, "title": job.title, "text": body, "mode": job.mode, "run_id": run_id},
                 key=f"sp:{run_id}",
             )
@@ -366,7 +379,7 @@ class _Scheduler:
             except PushError as e:
                 kind = e.kind
                 print(f"[scheduler] 推送失败 openid={_tag(openid)} kind={kind} code={e.code}")
-            except Exception as e:                  # push 实现里没归类的异常按临时错误处理
+            except Exception as e:  # push 实现里没归类的异常按临时错误处理
                 kind = "transient"
                 print(f"[scheduler] 推送异常 openid={_tag(openid)} {type(e).__name__}")
             if kind == "permanent":

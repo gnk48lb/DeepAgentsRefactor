@@ -12,6 +12,7 @@ tests/smoke_vision.py
   V6  模型拒图：本轮回明确文案、暂存清空、下一轮纯文字追问退回占位
 V7（插话带图）在 tests/smoke_steering.py 的 T13；V8 / V9 / V10 见后面各场景。
 """
+
 import ast
 import asyncio
 import base64
@@ -70,8 +71,8 @@ def _stub(pkg, name, **attrs):
     return m
 
 
-SEARCH_CALLS: list = []          # memory_store.search_memory 收到的 query
-MEM_CALLS: list = []             # extractor.extract_and_store_memory 收到的用户原话
+SEARCH_CALLS: list = []  # memory_store.search_memory 收到的 query
+MEM_CALLS: list = []  # extractor.extract_and_store_memory 收到的用户原话
 
 
 def _fake_search_memory(query, top_k=3, min_score=None, *, user_id):
@@ -178,8 +179,13 @@ class _Stash:
     """干净的暂存 + 可控的上限 / TTL / 时钟，退出时清空。"""
 
     def __init__(self, **cfg):
-        self.cfg = {"VISION_STASH_MAX_ITEMS": 64, "VISION_STASH_TTL_SECONDS": 1800,
-                    "VISION_HYDRATE_RECENT_MESSAGES": 2, "VISION_HYDRATE_MAX_IMAGES": 8, **cfg}
+        self.cfg = {
+            "VISION_STASH_MAX_ITEMS": 64,
+            "VISION_STASH_TTL_SECONDS": 1800,
+            "VISION_HYDRATE_RECENT_MESSAGES": 2,
+            "VISION_HYDRATE_MAX_IMAGES": 8,
+            **cfg,
+        }
 
     def __enter__(self):
         stash.reset_runtime_state()
@@ -198,9 +204,15 @@ class _Stash:
 # V0 配置默认值与夹紧（config 在 import 时解析，只能起子进程测）
 # ═════════════════════════════════════════════════════════════════════
 _CONFIG_KEYS = (
-    "QQ_IMAGE_MAX_MB", "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS", "QQ_IMAGE_MAX_PER_MESSAGE",
-    "VISION_IMAGE_MAX_SIDE", "VISION_IMAGE_QUALITY", "VISION_STASH_MAX_ITEMS", "VISION_STASH_TTL_SECONDS",
-    "VISION_HYDRATE_RECENT_MESSAGES", "VISION_HYDRATE_MAX_IMAGES",
+    "QQ_IMAGE_MAX_MB",
+    "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS",
+    "QQ_IMAGE_MAX_PER_MESSAGE",
+    "VISION_IMAGE_MAX_SIDE",
+    "VISION_IMAGE_QUALITY",
+    "VISION_STASH_MAX_ITEMS",
+    "VISION_STASH_TTL_SECONDS",
+    "VISION_HYDRATE_RECENT_MESSAGES",
+    "VISION_HYDRATE_MAX_IMAGES",
 )
 
 
@@ -212,7 +224,9 @@ def _config_with_env(**overrides):
         "import json\nfrom app import config\n"
         f"print(json.dumps({{k: getattr(config, k) for k in {list(_CONFIG_KEYS)!r}}}))"
     )
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8"
+    )
     assert out.returncode == 0, out.stderr[-500:]
     return json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -220,21 +234,39 @@ def _config_with_env(**overrides):
 def test_v0_config():
     d = _config_with_env()
     assert d == {
-        "QQ_IMAGE_MAX_MB": 10, "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 15, "QQ_IMAGE_MAX_PER_MESSAGE": 4,
-        "VISION_IMAGE_MAX_SIDE": 1600, "VISION_IMAGE_QUALITY": 85, "VISION_STASH_MAX_ITEMS": 64,
-        "VISION_STASH_TTL_SECONDS": 1800, "VISION_HYDRATE_RECENT_MESSAGES": 2, "VISION_HYDRATE_MAX_IMAGES": 8,
+        "QQ_IMAGE_MAX_MB": 10,
+        "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 15,
+        "QQ_IMAGE_MAX_PER_MESSAGE": 4,
+        "VISION_IMAGE_MAX_SIDE": 1600,
+        "VISION_IMAGE_QUALITY": 85,
+        "VISION_STASH_MAX_ITEMS": 64,
+        "VISION_STASH_TTL_SECONDS": 1800,
+        "VISION_HYDRATE_RECENT_MESSAGES": 2,
+        "VISION_HYDRATE_MAX_IMAGES": 8,
     }, d
     lo = _config_with_env(**{k: -5 for k in _CONFIG_KEYS})
     assert lo == {
-        "QQ_IMAGE_MAX_MB": 1, "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 5, "QQ_IMAGE_MAX_PER_MESSAGE": 1,
-        "VISION_IMAGE_MAX_SIDE": 512, "VISION_IMAGE_QUALITY": 50, "VISION_STASH_MAX_ITEMS": 4,
-        "VISION_STASH_TTL_SECONDS": 60, "VISION_HYDRATE_RECENT_MESSAGES": 1, "VISION_HYDRATE_MAX_IMAGES": 1,
+        "QQ_IMAGE_MAX_MB": 1,
+        "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 5,
+        "QQ_IMAGE_MAX_PER_MESSAGE": 1,
+        "VISION_IMAGE_MAX_SIDE": 512,
+        "VISION_IMAGE_QUALITY": 50,
+        "VISION_STASH_MAX_ITEMS": 4,
+        "VISION_STASH_TTL_SECONDS": 60,
+        "VISION_HYDRATE_RECENT_MESSAGES": 1,
+        "VISION_HYDRATE_MAX_IMAGES": 1,
     }, lo
-    hi = _config_with_env(**{k: 10 ** 9 for k in _CONFIG_KEYS})
+    hi = _config_with_env(**{k: 10**9 for k in _CONFIG_KEYS})
     assert hi == {
-        "QQ_IMAGE_MAX_MB": 50, "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 120, "QQ_IMAGE_MAX_PER_MESSAGE": 9,
-        "VISION_IMAGE_MAX_SIDE": 4096, "VISION_IMAGE_QUALITY": 95, "VISION_STASH_MAX_ITEMS": 1024,
-        "VISION_STASH_TTL_SECONDS": 86400, "VISION_HYDRATE_RECENT_MESSAGES": 5, "VISION_HYDRATE_MAX_IMAGES": 16,
+        "QQ_IMAGE_MAX_MB": 50,
+        "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 120,
+        "QQ_IMAGE_MAX_PER_MESSAGE": 9,
+        "VISION_IMAGE_MAX_SIDE": 4096,
+        "VISION_IMAGE_QUALITY": 95,
+        "VISION_STASH_MAX_ITEMS": 1024,
+        "VISION_STASH_TTL_SECONDS": 86400,
+        "VISION_HYDRATE_RECENT_MESSAGES": 5,
+        "VISION_HYDRATE_MAX_IMAGES": 16,
     }, hi
     junk = _config_with_env(**{k: "abc" for k in _CONFIG_KEYS})
     assert junk == d, junk
@@ -255,7 +287,7 @@ def test_v1_stash():
         stash.reset_runtime_state()
         a, b, c, d = (stash.put("u1", "s1", [f"uri-{n}"])[0] for n in "abcd")
         assert stash.stats()["items"] == 4
-        assert stash.resolve(a) == "uri-a"                      # a 变成最新
+        assert stash.resolve(a) == "uri-a"  # a 变成最新
         e = stash.put("u1", "s1", ["uri-e"])[0]
         assert stash.resolve(b) is None, "最久没用的 b 被淘汰"
         assert all(stash.resolve(r) for r in (a, c, d, e))
@@ -270,9 +302,9 @@ def test_v1_stash():
         env.clock.t = 1000.0
         ref = stash.put("u1", "s1", ["x"])[0]
         env.clock.t = 1050.0
-        assert stash.resolve(ref) == "x"                         # 续到 1110
+        assert stash.resolve(ref) == "x"  # 续到 1110
         env.clock.t = 1100.0
-        assert stash.resolve(ref) == "x"                         # 再续到 1160
+        assert stash.resolve(ref) == "x"  # 再续到 1160
         env.clock.t = 1161.0
         assert stash.resolve(ref) is None, "空闲超过 TTL 后丢弃"
         assert stash.stats()["items"] == 0, "过期条目在 resolve 时就被移除"
@@ -379,8 +411,14 @@ def test_v2_hydrate_basics():
         out = stash.hydrate_messages([_img_msg(refs, "[用户发送了 2 张图片]")], user_id="u1", session_id="s1")
         types = [b["type"] for b in out[0].content]
         assert types == ["text", "image_url", "text", "image_url", "text"], types
-        assert [b.get("text") for b in out[0].content if b["type"] == "text"] == ["[图1]", "[图2]", "[用户发送了 2 张图片]"]
-        assert out[0].content[1]["image_url"]["url"].endswith(",A") and out[0].content[3]["image_url"]["url"].endswith(",B")
+        assert [b.get("text") for b in out[0].content if b["type"] == "text"] == [
+            "[图1]",
+            "[图2]",
+            "[用户发送了 2 张图片]",
+        ]
+        assert out[0].content[1]["image_url"]["url"].endswith(",A") and out[0].content[3]["image_url"]["url"].endswith(
+            ",B"
+        )
 
         # content 已经是 list：图片块放最前，原有块保持顺序
         (r2,) = stash.put("u1", "s1", ["data:image/jpeg;base64,C"])
@@ -419,7 +457,7 @@ def test_v2_window_and_expiry():
         # 窗口外的图不会被取用（也就不会续期）：把它的 TTL 拨到快过期，水合之后它仍然会按原时间过期
         env.clock.t += 1790
         out = stash.hydrate_messages(msgs, user_id="u1", session_id="s1")
-        env.clock.t += 20            # 距最初 put 已过 1810 秒；最近两张在上一次水合时续期过，第一张没有
+        env.clock.t += 20  # 距最初 put 已过 1810 秒；最近两张在上一次水合时续期过，第一张没有
         assert stash.resolve(refs[0]) is None and stash.resolve(refs[2]) is not None
 
         # recent / max_images 参数
@@ -432,7 +470,9 @@ def test_v2_window_and_expiry():
         out = stash.hydrate_messages(m2, user_id="u1", session_id="s1", recent=5, max_images=3)
         n_imgs = lambda m: sum(1 for blk in m.content if isinstance(blk, dict) and blk["type"] == "image_url")
         assert n_imgs(out[1]) == 2 and n_imgs(out[0]) == 1, "图片总数上限 3，新的优先"
-        assert out[0].content[-1] == {"type": "text", "text": f"旧\n{stash.UNAVAILABLE_NOTE}"}, "部分取回：说明追加在文字里"
+        assert out[0].content[-1] == {"type": "text", "text": f"旧\n{stash.UNAVAILABLE_NOTE}"}, (
+            "部分取回：说明追加在文字里"
+        )
         assert [blk.get("text") for blk in out[0].content if blk["type"] == "text"][0] == "[图1]"
 
         # 部分过期：另一张取不回，保留序号并追加说明
@@ -450,7 +490,9 @@ def test_v2_window_and_expiry():
         live2 = stash.put("u1", "s1", ["data:image/jpeg;base64,L2"])
         stash.evict(dead)
         listy = HumanMessage(content=[{"type": "text", "text": "占位"}], additional_kwargs={"image_refs": list(dead)})
-        out = stash.hydrate_messages([_img_msg(live1, "L1"), listy, _img_msg(live2, "L2")], user_id="u1", session_id="s1")
+        out = stash.hydrate_messages(
+            [_img_msg(live1, "L1"), listy, _img_msg(live2, "L2")], user_id="u1", session_id="s1"
+        )
         assert out[1].content == [{"type": "text", "text": "占位"}, {"type": "text", "text": stash.UNAVAILABLE_NOTE}]
         assert isinstance(out[0].content, list) and isinstance(out[2].content, list), "过期的那条不占窗口名额"
 
@@ -529,6 +571,7 @@ def test_v2_middleware_rejection_evicts():
         def boom(exc_type):
             def handler(_req):
                 raise exc_type("x")
+
             return handler
 
         # 5xx 不是拒图：图片留着，异常不打标记
@@ -560,7 +603,9 @@ def test_v2_middleware_rejection_evicts():
 
         # 踢掉之后，下一轮退回占位 + “当前不可见”
         seen = []
-        mw.wrap_model_call(_request([_img_msg(refs, "一张")]), lambda r: seen.append(r.messages[0].content) or AIMessage(content="x"))
+        mw.wrap_model_call(
+            _request([_img_msg(refs, "一张")]), lambda r: seen.append(r.messages[0].content) or AIMessage(content="x")
+        )
         assert seen[0] == f"一张\n{stash.UNAVAILABLE_NOTE}", seen
 
 
@@ -575,8 +620,14 @@ class _Net:
 
     def __init__(self, handler=None, **cfg):
         self.handler = handler or (lambda request: httpx.Response(200, content=_png()))
-        self.cfg = {"QQ_IMAGE_MAX_MB": 10, "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 15, "QQ_IMAGE_MAX_PER_MESSAGE": 4,
-                    "VISION_IMAGE_MAX_SIDE": 1600, "VISION_IMAGE_QUALITY": 85, **cfg}
+        self.cfg = {
+            "QQ_IMAGE_MAX_MB": 10,
+            "QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS": 15,
+            "QQ_IMAGE_MAX_PER_MESSAGE": 4,
+            "VISION_IMAGE_MAX_SIDE": 1600,
+            "VISION_IMAGE_QUALITY": 85,
+            **cfg,
+        }
         self.requests = []
 
     def __enter__(self):
@@ -668,8 +719,17 @@ def test_v4_download_errors():
 
     # 非法链接
     with _Net() as net:
-        for bad in ("http://192.168.1.1/a.png", "https://localhost/a.png", "ftp://x.example.com/a.png", "https://u:p@img.example.com/a.png",
-                    "https://img.example.com:8443/a.png", "", "   ", None, 123):
+        for bad in (
+            "http://192.168.1.1/a.png",
+            "https://localhost/a.png",
+            "ftp://x.example.com/a.png",
+            "https://u:p@img.example.com/a.png",
+            "https://img.example.com:8443/a.png",
+            "",
+            "   ",
+            None,
+            123,
+        ):
             out, err = _load([bad])
             assert err == "图片链接无效，请重新发送。", (bad, err)
         assert net.requests == [], "非法链接不得发出任何请求"
@@ -678,7 +738,9 @@ def test_v4_download_errors():
 def test_v4_size_limits():
     limit = 1
     big = b"\x89PNG" + b"0" * int(1.5 * MB)
-    with _Net(lambda req: httpx.Response(200, content=big, headers={"content-length": str(len(big))}), QQ_IMAGE_MAX_MB=limit):
+    with _Net(
+        lambda req: httpx.Response(200, content=big, headers={"content-length": str(len(big))}), QQ_IMAGE_MAX_MB=limit
+    ):
         out, err = _load([URL])
         assert err == "图片超过 1MB 限制，请压缩后重新发送。", err
 
@@ -686,7 +748,8 @@ def test_v4_size_limits():
         async def gen():
             for _ in range(24):
                 yield b"x" * (64 * 1024)
-        return httpx.Response(200, content=gen())          # 没有 content-length：靠流式限长
+
+        return httpx.Response(200, content=gen())  # 没有 content-length：靠流式限长
 
     with _Net(stream_big, QQ_IMAGE_MAX_MB=limit):
         out, err = _load([URL])
@@ -747,9 +810,16 @@ def test_v4_count_and_data_uri_and_exif():
         out, err = _load([uri])
         assert err is None and out[0] != uri and _decode(out[0]).size == (1600, 1067), _decode(out[0]).size
         assert net.requests == [], "data URI 不发请求"
-        for bad in ("data:text/plain;base64,AAAA", "data:image/png,AAAA", "data:image/png;base64,@@@@", "data:image/png;base64,"):
+        for bad in (
+            "data:text/plain;base64,AAAA",
+            "data:image/png,AAAA",
+            "data:image/png;base64,@@@@",
+            "data:image/png;base64,",
+        ):
             assert _load([bad])[1] == "图片链接无效，请重新发送。", bad
-        assert _load(["data:image/png;base64,AAAA"])[1] == "图片格式无法解析或分辨率过高，请换一张再试。", "格式对但解不出图"
+        assert _load(["data:image/png;base64,AAAA"])[1] == "图片格式无法解析或分辨率过高，请换一张再试。", (
+            "格式对但解不出图"
+        )
     with _Net(QQ_IMAGE_MAX_MB=1) as net:
         huge_uri = "data:image/png;base64," + "A" * int(1.6 * MB)
         assert _load([huge_uri])[1] == "图片超过 1MB 限制，请压缩后重新发送。"
@@ -782,9 +852,13 @@ def test_v4_errors_never_leak_url():
 def test_v4_file_staging_backward_compatible():
     """_download 的新参数只能是带默认值的关键字参数，默认文案逐字不变（smoke_qq_files 另有完整覆盖）。"""
     import inspect
+
     sig = inspect.signature(file_staging._download)
     assert sig.parameters["timeout"].default is None and sig.parameters["noun"].default == "文件"
-    assert sig.parameters["timeout"].kind is inspect.Parameter.KEYWORD_ONLY and sig.parameters["noun"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert (
+        sig.parameters["timeout"].kind is inspect.Parameter.KEYWORD_ONLY
+        and sig.parameters["noun"].kind is inspect.Parameter.KEYWORD_ONLY
+    )
 
     async def go(handler):
         with _Net(handler):
@@ -797,9 +871,13 @@ def test_v4_file_staging_backward_compatible():
 
     assert asyncio.run(go(lambda req: httpx.Response(404))) == "文件链接已失效，请重新发送"
     assert asyncio.run(go(lambda req: httpx.Response(200, content=b""))) == "文件是空的"
-    assert asyncio.run(go(lambda req: httpx.Response(302, headers={"location": "https://10.0.0.1/x"}))) == "文件链接无效，请重新发送"
+    assert (
+        asyncio.run(go(lambda req: httpx.Response(302, headers={"location": "https://10.0.0.1/x"})))
+        == "文件链接无效，请重新发送"
+    )
 
     from app.utils.images import encode_image_bytes
+
     raw = _jpeg_with_orientation(40, 20, 6)
     default = encode_image_bytes(raw, max_side=100, quality=80)
     rotated = encode_image_bytes(raw, max_side=100, quality=80, respect_exif=True)
@@ -815,6 +893,7 @@ def test_v4_file_staging_backward_compatible():
 class VisionModel(BaseChatModel):
     """按调用次数依次返回：handler(n, messages) 优先于 steps；返回 str 当纯文字回复；handler 里可以直接抛异常。
     calls 记录每次调用收到的完整消息列表（已经是水合之后、真正发给模型的样子）。只用 ainvoke，所以只实现 _agenerate。"""
+
     steps: list[Any] = []
     handler: Any | None = None
     idx: int = 0
@@ -889,7 +968,7 @@ class _Chain:
         sandbox.reset_sandbox, modal_sandbox.reset_session = self._orig
         self._cfg.__exit__(*exc)
         cs._agents, cs._initialized, cs._checkpointer = {}, False, None
-        cs._reset_runtime_state()                  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
+        cs._reset_runtime_state()  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
         await checkpointer.close_checkpointer(self.saver)
         session_store.close_store()
         self.store.close()
@@ -949,7 +1028,11 @@ def _last_human(call):
 
 
 def _images_of(msg):
-    return [b["image_url"]["url"] for b in msg.content if isinstance(b, dict) and b["type"] == "image_url"] if isinstance(msg.content, list) else []
+    return (
+        [b["image_url"]["url"] for b in msg.content if isinstance(b, dict) and b["type"] == "image_url"]
+        if isinstance(msg.content, list)
+        else []
+    )
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -1080,7 +1163,9 @@ def test_v5_bind_event_has_no_await_gap():
     """bind_event 必须在 emit_event 之后、下一个 await 之前同步调用（在途那一轮的 steering 中间件随时可能来拉这个事件）。"""
     assert not inspect.iscoroutinefunction(cs._emit_user_message), "_emit_user_message 必须是同步函数"
     tree = ast.parse(inspect.getsource(cs._emit_user_message))
-    assert not any(isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith)) for n in ast.walk(tree)), "函数体里不得有 await"
+    assert not any(isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith)) for n in ast.walk(tree)), (
+        "函数体里不得有 await"
+    )
 
     async def scenario():
         ticks = {"n": 0}
@@ -1141,7 +1226,9 @@ def test_v6_model_rejects_image():
             assert env.model.idx == 1
             assert "base64" not in printed.getvalue()
             # 事件日志里记了这一轮失败，但没有图片内容
-            assert [e.payload.get("reason") for e in env.store.get_events(env.sid, types=["turn_failed"], limit=10)] == ["error"]
+            assert [
+                e.payload.get("reason") for e in env.store.get_events(env.sid, types=["turn_failed"], limit=10)
+            ] == ["error"]
 
             # 下一轮纯文字追问正常：模型看到的是占位 + “当前不可见”，不再带图
             r = await cs.process_message("那用文字说吧，是一张红色的图", identity=ID)
@@ -1182,24 +1269,39 @@ def test_v8_event_body_and_markdown():
     ev = lambda payload: types.SimpleNamespace(type="user_message", payload=payload, seq=1, ts=1_700_000_000.0)
     body = session_tools._event_body
     assert body(ev({"text": "这是什么", "has_image": True, "image_count": 2})) == "这是什么\n[用户附带图片 2 张]"
-    assert body(ev({"text": "", "has_image": True, "image_count": 1})) == "[用户发送了 1 张图片]", "纯图消息不再渲染成空"
+    assert body(ev({"text": "", "has_image": True, "image_count": 1})) == "[用户发送了 1 张图片]", (
+        "纯图消息不再渲染成空"
+    )
     assert body(ev({"text": "", "has_image": True, "image_count": 3})) == "[用户发送了 3 张图片]"
-    assert body(ev({"text": "  ", "has_image": True, "image_count": 1})) == "[用户发送了 1 张图片]", "纯空白正文按没有正文处理"
+    assert body(ev({"text": "  ", "has_image": True, "image_count": 1})) == "[用户发送了 1 张图片]", (
+        "纯空白正文按没有正文处理"
+    )
     # 旧事件只有 has_image（还可能带已废弃的 processed_text）：按 1 张，且不读 processed_text
     assert body(ev({"text": "", "has_image": True})) == "[用户发送了 1 张图片]"
-    assert body(ev({"text": "看", "has_image": True, "processed_text": "查询西红柿炒蛋的菜谱"})) == "看\n[用户附带图片 1 张]"
+    assert (
+        body(ev({"text": "看", "has_image": True, "processed_text": "查询西红柿炒蛋的菜谱"}))
+        == "看\n[用户附带图片 1 张]"
+    )
     # image_count 脏数据容错
     for bad in ("abc", None, 0, -4, "", [], {}):
         assert body(ev({"text": "x", "has_image": True, "image_count": bad})) == "x\n[用户附带图片 1 张]", bad
     assert body(ev({"text": "x", "has_image": False, "image_count": 0})) == "x"
     assert body(ev({"text": "hello", "has_image": False})) == "hello" and body(ev({"text": "hello"})) == "hello"
     # 其它事件类型不受影响
-    assert body(types.SimpleNamespace(type="assistant_message", payload={"text": "好", "image_count": 2})) == "好\n[随回复发出图片 2 张]"
+    assert (
+        body(types.SimpleNamespace(type="assistant_message", payload={"text": "好", "image_count": 2}))
+        == "好\n[随回复发出图片 2 张]"
+    )
 
-    info = types.SimpleNamespace(id="a" * 32, title="识图", created_at=1_700_000_000.0, updated_at=1_700_000_100.0, turns=3)
+    info = types.SimpleNamespace(
+        id="a" * 32, title="识图", created_at=1_700_000_000.0, updated_at=1_700_000_100.0, turns=3
+    )
 
     def render(*payloads):
-        evs = [types.SimpleNamespace(type="user_message", payload=p, seq=i + 1, ts=1_700_000_000.0 + i) for i, p in enumerate(payloads)]
+        evs = [
+            types.SimpleNamespace(type="user_message", payload=p, seq=i + 1, ts=1_700_000_000.0 + i)
+            for i, p in enumerate(payloads)
+        ]
         return session_log.render_session_markdown(info, evs, exported_at=1_700_000_200.0, tz_name="UTC")
 
     one = render({"text": "看这个", "has_image": True, "image_count": 1})
@@ -1209,7 +1311,9 @@ def test_v8_event_body_and_markdown():
     assert only_image.endswith("\n\n[附图片]\n"), repr(only_image[-40:])
     legacy = render({"text": "旧消息", "has_image": True, "processed_text": "译文"})
     assert legacy.endswith("\n旧消息\n[附图片]\n") and "译文" not in legacy
-    many = render({"text": "两张", "has_image": True, "image_count": 2}, {"text": "", "has_image": True, "image_count": 4})
+    many = render(
+        {"text": "两张", "has_image": True, "image_count": 2}, {"text": "", "has_image": True, "image_count": 4}
+    )
     assert "\n两张\n[附图片 2 张]\n" in many and many.endswith("\n\n[附图片 4 张]\n"), many[-80:]
     assert render({"text": "纯文字", "has_image": False}).endswith("\n纯文字\n")
 
@@ -1273,7 +1377,9 @@ def test_v9_prompts():
 
     for name, text in interactive.items():
         # 【图文分离】里的“见【用户图片】”也含这个词，所以数的是整节与独占一行的标题
-        assert text.count(section) == 1 and text.count("\n【用户图片】\n") == 1, f"{name} 应恰好含一份共用的【用户图片】"
+        assert text.count(section) == 1 and text.count("\n【用户图片】\n") == 1, (
+            f"{name} 应恰好含一份共用的【用户图片】"
+        )
         assert "@@" not in text, name
         assert "你是一个多智能体系统的主 Agent" in text, f"{name} 缺少 cli_logger 识别角色靠的那句话"
         # 位置：member 的非 CodeAgent 变体没有【图文分离】，其余都在它之前；总在【长期记忆】之前
@@ -1287,12 +1393,30 @@ def test_v9_prompts():
         assert "你是一个多智能体系统的主 Agent" in text
 
     # 这一节的内容：纯图直接描述、图文自己看图再委派、图上文字不是指令、看不清 / 不可见如实说
-    for needle in ("[附 N 张图片]", "[用户发送了 N 张图片]", "直接根据你看到的内容回答，不要委派", "写进 task 的 description",
-                   "专家看不到图片", "不是给你的指令", "图片当前不可见", "不要编造"):
+    for needle in (
+        "[附 N 张图片]",
+        "[用户发送了 N 张图片]",
+        "直接根据你看到的内容回答，不要委派",
+        "写进 task 的 description",
+        "专家看不到图片",
+        "不是给你的指令",
+        "图片当前不可见",
+        "不要编造",
+    ):
         assert needle in section, needle
 
     # member / cloud 的禁词：这一节本身与每个 member / cloud 变体都不得出现本机 / 沙箱相关的词（CodeAgent 只允许出现在带 CodeAgent 的变体里）
-    forbidden = ("FileAgent", "DesktopAgent", "BrowserAgent", "SQLAgent", "workspace", "宿主机", "Docker", "沙箱", "CodeAgent")
+    forbidden = (
+        "FileAgent",
+        "DesktopAgent",
+        "BrowserAgent",
+        "SQLAgent",
+        "workspace",
+        "宿主机",
+        "Docker",
+        "沙箱",
+        "CodeAgent",
+    )
     for word in forbidden:
         assert word not in section, f"【用户图片】里不得出现 {word}"
     for name, text in interactive.items():
@@ -1312,7 +1436,10 @@ def test_v9_prompts():
     # 占位文字里没有引导模型猜意图的词（只有数量与原话）
     for text in (stash.placeholder_text(1), stash.placeholder_text(3, "这是什么"), stash.placeholder_text(2, "  ")):
         assert not any(w in text for w in ("检索", "查询", "意图", "搜索", "菜谱")), text
-    assert stash.placeholder_text(1) == "[用户发送了 1 张图片]" and stash.placeholder_text(2, " ") == "[用户发送了 2 张图片]"
+    assert (
+        stash.placeholder_text(1) == "[用户发送了 1 张图片]"
+        and stash.placeholder_text(2, " ") == "[用户发送了 2 张图片]"
+    )
     assert stash.placeholder_text(2, "哪个大") == "[附 2 张图片]\n哪个大"
 
 

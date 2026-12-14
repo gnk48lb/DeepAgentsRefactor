@@ -109,7 +109,7 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                 msg = HumanMessage(
                     content=[
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_img}"}}
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_img}"}},
                     ]
                 )
 
@@ -127,6 +127,7 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
 
     return newly_created_hashes if is_incremental else active_hashes
 
+
 def load_and_split_markdown(data_dir=None, is_incremental=False):
     """
     递归读取目录下的所有 markdown 文件，并根据标题进行切分
@@ -141,15 +142,9 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
         ("###", "header_3"),
         ("####", "header_4"),
     ]
-    markdown_splitter = MarkdownHeaderTextSplitter(
-        headers_to_split_on=headers_to_split_on,
-        strip_headers=False
-    )
+    markdown_splitter = MarkdownHeaderTextSplitter(headers_to_split_on=headers_to_split_on, strip_headers=False)
 
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=100
-    )
+    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
 
     docs = []
 
@@ -225,23 +220,27 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
                         for low_level in range(current_level + 1, 5):
                             level_ids[low_level] = None
 
-                    split.metadata.update({
-                        "chunk_id": logical_id,
-                        "source_id": source_id,
-                        "parent_id": parent_id or "",
-                        "source_path": rel_path,
-                        "image_path": image_path,
-                        "content_type": content_type
-                    })
+                    split.metadata.update(
+                        {
+                            "chunk_id": logical_id,
+                            "source_id": source_id,
+                            "parent_id": parent_id or "",
+                            "source_path": rel_path,
+                            "image_path": image_path,
+                            "content_type": content_type,
+                        }
+                    )
                     docs.append(split)
                     chunk_counter += 1
 
         except Exception as e:
             print(f"Error processing file {file_path}: {e}")
             import traceback
+
             traceback.print_exc()
 
     return docs
+
 
 if __name__ == "__main__":
     docs = load_and_split_markdown()

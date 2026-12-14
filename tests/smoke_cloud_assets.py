@@ -12,6 +12,7 @@ tests/smoke_cloud_assets.py
   A7 运行手册：0 到 12 节齐全、必须提到的内容、systemctl enable 只出现在第 9 节、引用的路径都真实存在
   A8 泄密与文件集：新增文件里没有密钥形态的内容与公网 IP；deploy/cloud/ 下的文件集合恰好是约定的那些
 """
+
 import importlib.util
 import os
 import re
@@ -37,8 +38,16 @@ CLOUD = ROOT / "deploy" / "cloud"
 SHELL_SCRIPTS = ["backup.sh", "update.sh", "rollback.sh", "wait_for_db.sh", "mysql-init/01-readonly-user.sh"]
 # deploy/cloud/ 下应当恰好有这些文件（.env 是运维自己放的、被 git 忽略，不算）
 EXPECTED_FILES = {
-    "docker-compose.yml", ".env.example", "mysql-init/01-readonly-user.sh", "gnk48-bot.service", "wait_for_db.sh",
-    "update.sh", "rollback.sh", "backup.sh", "README.md", "expected_counts.json",
+    "docker-compose.yml",
+    ".env.example",
+    "mysql-init/01-readonly-user.sh",
+    "gnk48-bot.service",
+    "wait_for_db.sh",
+    "update.sh",
+    "rollback.sh",
+    "backup.sh",
+    "README.md",
+    "expected_counts.json",
 }
 # 想强制走“没有 PyYAML”的文本断言分支时：SMOKE_CLOUD_ASSETS_NO_YAML=1
 USE_YAML = importlib.util.find_spec("yaml") is not None and not os.environ.get("SMOKE_CLOUD_ASSETS_NO_YAML")
@@ -64,9 +73,10 @@ def _code_lines(text):
 
 # ───────────────────────── A1 compose ─────────────────────────
 
+
 def test_a1_compose():
     text = _text("docker-compose.yml")
-    low = "\n".join(line for _, line in _code_lines(text)).lower()      # 只看非注释行：注释里可以解释“为什么没有 Milvus”
+    low = "\n".join(line for _, line in _code_lines(text)).lower()  # 只看非注释行：注释里可以解释“为什么没有 Milvus”
     for word in ("milvus", "etcd", "minio", "magpie"):
         assert word not in low, f"compose 里不该出现 {word}"
     for bad in ("privileged", "network_mode", "docker.sock"):
@@ -74,7 +84,9 @@ def test_a1_compose():
     for var in ("NEO4J_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYSQL_RO_USER", "MYSQL_RO_PASSWORD"):
         assert "${" + var + ":?" in text, f"{var} 必须是 ${{{var}:?提示}} 的必填写法"
     assert "advertised" not in low, "不要带 bolt advertised address 那一项"
-    assert "$$MYSQL_ROOT_PASSWORD" in text and "${MYSQL_ROOT_PASSWORD}" not in text, "mysql 健康检查要用 $$ 让容器内展开密码"
+    assert "$$MYSQL_ROOT_PASSWORD" in text and "${MYSQL_ROOT_PASSWORD}" not in text, (
+        "mysql 健康检查要用 $$ 让容器内展开密码"
+    )
 
     if USE_YAML:
         _a1_with_yaml(text)
@@ -84,6 +96,7 @@ def test_a1_compose():
 
 def _a1_with_yaml(text):
     import yaml
+
     doc = yaml.safe_load(text)
     assert doc["name"] == "gnk48"
     services = doc["services"]
@@ -126,11 +139,18 @@ def _a1_with_yaml(text):
     assert my["image"] == "mysql:8.4" and my["container_name"] == "gnk48-mysql"
     assert my["ports"] == ["127.0.0.1:8964:3306"], my["ports"]
     command = " ".join(my["command"]) if isinstance(my["command"], list) else str(my["command"])
-    for opt in ("--character-set-server=utf8mb4", "--innodb-buffer-pool-size=256M", "--max-connections=50", "--performance-schema=OFF"):
+    for opt in (
+        "--character-set-server=utf8mb4",
+        "--innodb-buffer-pool-size=256M",
+        "--max-connections=50",
+        "--performance-schema=OFF",
+    ):
         assert opt in command, f"mysql 的 command 缺 {opt}"
     assert my["mem_limit"] == "1g"
     assert "./mysql-init:/docker-entrypoint-initdb.d:ro" in my["volumes"], my["volumes"]
-    assert any(v.endswith("/mysql:/var/lib/mysql") and v.startswith("${GNK48_DATA_DIR") for v in my["volumes"]), my["volumes"]
+    assert any(v.endswith("/mysql:/var/lib/mysql") and v.startswith("${GNK48_DATA_DIR") for v in my["volumes"]), my[
+        "volumes"
+    ]
     test = my["healthcheck"]["test"]
     assert test[0] == "CMD-SHELL" and "mysqladmin ping" in test[1] and "$$MYSQL_ROOT_PASSWORD" in test[1], test
     assert my["environment"]["MYSQL_DATABASE"].startswith("${MYSQL_DATABASE:-av_db}")
@@ -144,19 +164,33 @@ def _a1_with_text(text):
     assert names == ["neo4j", "mysql"], names
     ports = re.findall(r'(?m)^\s*-\s*"([^"]*\d+:\d+)"\s*$', text)
     assert sorted(ports) == ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687", "127.0.0.1:8964:3306"], ports
-    for needle in ("image: neo4j:5.26", "container_name: gnk48-neo4j", "image: mysql:8.4", "container_name: gnk48-mysql",
-                   "mem_limit: 1536m", "mem_limit: 1g", "start_period: 90s", "restart: unless-stopped",
-                   "NEO4J_server_memory_heap_initial__size: 256M", "NEO4J_server_memory_heap_max__size: 512M",
-                   "NEO4J_server_memory_pagecache_size: 256M", "NEO4J_PLUGINS: '[\"apoc\"]'",
-                   "NEO4J_dbms_security_procedures_unrestricted: apoc.*", "NEO4J_dbms_security_procedures_allowlist: apoc.*",
-                   "--performance-schema=OFF", "--max-connections=50", "--character-set-server=utf8mb4",
-                   "./mysql-init:/docker-entrypoint-initdb.d:ro", "mysqladmin ping"):
+    for needle in (
+        "image: neo4j:5.26",
+        "container_name: gnk48-neo4j",
+        "image: mysql:8.4",
+        "container_name: gnk48-mysql",
+        "mem_limit: 1536m",
+        "mem_limit: 1g",
+        "start_period: 90s",
+        "restart: unless-stopped",
+        "NEO4J_server_memory_heap_initial__size: 256M",
+        "NEO4J_server_memory_heap_max__size: 512M",
+        "NEO4J_server_memory_pagecache_size: 256M",
+        "NEO4J_PLUGINS: '[\"apoc\"]'",
+        "NEO4J_dbms_security_procedures_unrestricted: apoc.*",
+        "NEO4J_dbms_security_procedures_allowlist: apoc.*",
+        "--performance-schema=OFF",
+        "--max-connections=50",
+        "--character-set-server=utf8mb4",
+        "./mysql-init:/docker-entrypoint-initdb.d:ro",
+        "mysqladmin ping",
+    ):
         assert needle in text, f"compose 里缺 {needle}"
     assert text.count("healthcheck:") == 2 and text.count("container_name:") == 2
     vols = re.findall(r"(?m)^\s*-\s*(\S+:\S+)\s*$", text)
     for v in vols:
         v = v.strip('"')
-        if v.startswith("127.0.0.1") or v.startswith("--"):          # 端口与 mysql 的 command 选项
+        if v.startswith("127.0.0.1") or v.startswith("--"):  # 端口与 mysql 的 command 选项
             continue
         assert v.endswith(":ro") or v.startswith("${GNK48_DATA_DIR"), f"数据卷 {v} 要放在 GNK48_DATA_DIR 下"
     for line in text.splitlines():
@@ -167,6 +201,7 @@ def _a1_with_text(text):
 
 # ───────────────────────── A2 .env.example ─────────────────────────
 
+
 def test_a2_env_example():
     text = _text(".env.example")
     values = {}
@@ -174,7 +209,14 @@ def test_a2_env_example():
         key, sep, value = line.partition("=")
         assert sep, f"不是 KEY=VALUE: {line!r}"
         values[key.strip()] = value.strip()
-    assert set(values) == {"GNK48_DATA_DIR", "NEO4J_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYSQL_DATABASE", "MYSQL_RO_USER", "MYSQL_RO_PASSWORD"}, sorted(values)
+    assert set(values) == {
+        "GNK48_DATA_DIR",
+        "NEO4J_PASSWORD",
+        "MYSQL_ROOT_PASSWORD",
+        "MYSQL_DATABASE",
+        "MYSQL_RO_USER",
+        "MYSQL_RO_PASSWORD",
+    }, sorted(values)
     assert values["GNK48_DATA_DIR"] == "/home/ubuntu/gnk48-data"
     assert values["MYSQL_DATABASE"] == "av_db" and values["MYSQL_RO_USER"] == "gnk48_ro"
     for key in ("NEO4J_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYSQL_RO_PASSWORD"):
@@ -185,6 +227,7 @@ def test_a2_env_example():
 
 
 # ───────────────────────── A3 systemd 单元 ─────────────────────────
+
 
 def _parse_unit(text):
     sections, current = {}, None
@@ -217,17 +260,26 @@ def test_a3_unit():
     assert one("Unit", "StartLimitIntervalSec") == "600"
     assert one("Unit", "StartLimitBurst") == "5"
     expected = {
-        "Type": "simple", "User": "ubuntu", "WorkingDirectory": "/home/ubuntu/gnk48-agent",
+        "Type": "simple",
+        "User": "ubuntu",
+        "WorkingDirectory": "/home/ubuntu/gnk48-agent",
         "ExecStartPre": "/bin/bash /home/ubuntu/gnk48-agent/deploy/cloud/wait_for_db.sh",
         "ExecStart": "/home/ubuntu/gnk48-agent/.venv/bin/python bot.py",
-        "Restart": "on-failure", "RestartSec": "10", "TimeoutStartSec": "300", "TimeoutStopSec": "60",
-        "MemoryMax": "5G", "NoNewPrivileges": "true", "PrivateTmp": "true",
+        "Restart": "on-failure",
+        "RestartSec": "10",
+        "TimeoutStartSec": "300",
+        "TimeoutStopSec": "60",
+        "MemoryMax": "5G",
+        "NoNewPrivileges": "true",
+        "PrivateTmp": "true",
     }
     for key, value in expected.items():
         assert one("Service", key) == value, f"[Service] {key} 应为 {value!r}，实际 {one('Service', key)!r}"
-    assert [v for k, v in unit["Service"] if k == "Environment"] == ["PYTHONUNBUFFERED=1"], "只允许一条 Environment，密钥不放在单元里"
+    assert [v for k, v in unit["Service"] if k == "Environment"] == ["PYTHONUNBUFFERED=1"], (
+        "只允许一条 Environment，密钥不放在单元里"
+    )
     assert one("Install", "WantedBy") == "multi-user.target"
-    code = "\n".join(line for _, line in _code_lines(raw))                 # 只看指令行：注释里可以解释“为什么不写 ProtectHome”
+    code = "\n".join(line for _, line in _code_lines(raw))  # 只看指令行：注释里可以解释“为什么不写 ProtectHome”
     for key in ("ProtectHome", "ProtectSystem"):
         assert key not in code, f"单元里不该写 {key}（代码与数据都在 /home/ubuntu 下）"
     assert "User=root" not in code
@@ -264,7 +316,12 @@ _FORBIDDEN = [
 def _find_bash():
     """真 bash：Windows 上 PATH 里的 bash 可能是 WSL 的启动器（System32），不能用它读本地路径。"""
     candidates = [shutil.which("bash")]
-    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"), r"C:\Program Files", r"D:\Program Files"):
+    for base in (
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramW6432"),
+        r"C:\Program Files",
+        r"D:\Program Files",
+    ):
         if base:
             candidates.append(os.path.join(base, "Git", "bin", "bash.exe"))
     for cand in candidates:
@@ -283,12 +340,14 @@ def _scan_sudo(rel, code_lines):
     for no, line in code_lines:
         unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', '""', line)
         for m in re.finditer(r"\bsudo\b", unquoted):
-            assert re.match(r"sudo\s+-n\s+systemctl\b", unquoted[m.start():]), \
+            assert re.match(r"sudo\s+-n\s+systemctl\b", unquoted[m.start() :]), (
                 f"{rel}:{no} sudo 只允许写成 sudo -n systemctl ...: {line.strip()}"
+            )
         if re.search(r"\bsudo\b", line) and not re.search(r"\bsudo\b", unquoted):
             # 只出现在引号里：只有 echo / printf 打印给人看的提示可以这样写（不会被执行）
-            assert re.search(r"(^|[;&|]\s*|\|\|\s*|&&\s*)\s*(echo|printf)\s", line), \
+            assert re.search(r"(^|[;&|]\s*|\|\|\s*|&&\s*)\s*(echo|printf)\s", line), (
                 f"{rel}:{no} 引号里的 sudo 只允许出现在 echo / printf 的提示文字里: {line.strip()}"
+            )
 
 
 def test_a4_script_static():
@@ -310,17 +369,20 @@ def test_a4_script_static():
         if rel == "backup.sh":
             assert rm_lines, "backup.sh 的轮转要用 rm -f --"
             for no, line in rm_lines:
-                assert re.match(r'\s*rm -f -- "[^"]*gnk48-storage-', line), f"backup.sh:{no} rm 只允许写成 rm -f -- 加 gnk48-storage- 开头的备份文件: {line.strip()}"
+                assert re.match(r'\s*rm -f -- "[^"]*gnk48-storage-', line), (
+                    f"backup.sh:{no} rm 只允许写成 rm -f -- 加 gnk48-storage- 开头的备份文件: {line.strip()}"
+                )
         else:
             assert not rm_lines, f"{rel} 里不该有 rm: {rm_lines}"
         if bash:
-            res = subprocess.run([bash, "-n"], input=data, capture_output=True, timeout=30)    # 从 stdin 读，避开路径转换
+            res = subprocess.run([bash, "-n"], input=data, capture_output=True, timeout=30)  # 从 stdin 读，避开路径转换
             assert res.returncode == 0, f"{rel} bash -n 失败: {res.stderr.decode('utf-8', 'replace')}"
     if not bash:
         print("    （没有可用的 bash，已跳过 bash -n；其余静态检查照常做）")
 
 
 # ───────────────────────── A5 git 属性 ─────────────────────────
+
 
 def _git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
@@ -349,7 +411,9 @@ def test_a5_git_attributes():
     for rel in SHELL_SCRIPTS:
         path = f"deploy/cloud/{rel}"
         assert path in modes, f"{path} 还没有 git add"
-        assert modes[path] == "100755", f"{path} 在 git 里的模式是 {modes[path]}，应为 100755（git update-index --chmod=+x）"
+        assert modes[path] == "100755", (
+            f"{path} 在 git 里的模式是 {modes[path]}，应为 100755（git update-index --chmod=+x）"
+        )
 
     eol = _git("ls-files", "--eol", "--", "deploy/cloud", ".gitattributes").stdout.splitlines()
     assert eol, "没有 git ls-files --eol 的输出"
@@ -360,6 +424,7 @@ def test_a5_git_attributes():
 
 
 # ───────────────────────── A6 脚本行为 ─────────────────────────
+
 
 def _write_exec(path, body):
     Path(path).write_text(body, encoding="utf-8", newline="\n")
@@ -390,37 +455,61 @@ class Sandbox:
         self.env = dict(
             os.environ,
             PATH=str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
-            GNK48_DATA_DIR=str(self.data), GNK48_FAKE_LOG=str(self.log), GNK48_FAKE_STATE=str(self.state),
-            GNK48_FAKE_ENABLED=str(self.enabled), HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
-            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
+            GNK48_DATA_DIR=str(self.data),
+            GNK48_FAKE_LOG=str(self.log),
+            GNK48_FAKE_STATE=str(self.state),
+            GNK48_FAKE_ENABLED=str(self.enabled),
+            HOME=str(self.home),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_TERMINAL_PROMPT="0",
+            GIT_AUTHOR_NAME="t",
+            GIT_AUTHOR_EMAIL="t@example.com",
+            GIT_COMMITTER_NAME="t",
+            GIT_COMMITTER_EMAIL="t@example.com",
         )
         self._make_repos()
 
     def _make_fakes(self, tar_fails):
         _write_exec(self.bin / "sudo", '#!/bin/sh\nif [ "$1" = "-n" ]; then shift; fi\nexec "$@"\n')
-        _write_exec(self.bin / "systemctl", (
-            '#!/bin/sh\n'
-            'echo "systemctl $*" >> "$GNK48_FAKE_LOG"\n'
-            'state=$(cat "$GNK48_FAKE_STATE" 2>/dev/null || echo inactive)\n'
-            'case "$1" in\n'
-            '  is-active)\n'
-            '    if [ "$state" = "active" ]; then [ "$2" = "--quiet" ] || echo active; exit 0; fi\n'
-            '    [ "$2" = "--quiet" ] || echo "$state"; exit 3 ;;\n'
-            '  is-enabled) [ -f "$GNK48_FAKE_ENABLED" ] && exit 0; exit 1 ;;\n'
-            '  start) echo active > "$GNK48_FAKE_STATE" ;;\n'
-            '  stop) echo inactive > "$GNK48_FAKE_STATE" ;;\n'
-            'esac\n'
-            'exit 0\n'))
+        _write_exec(
+            self.bin / "systemctl",
+            (
+                "#!/bin/sh\n"
+                'echo "systemctl $*" >> "$GNK48_FAKE_LOG"\n'
+                'state=$(cat "$GNK48_FAKE_STATE" 2>/dev/null || echo inactive)\n'
+                'case "$1" in\n'
+                "  is-active)\n"
+                '    if [ "$state" = "active" ]; then [ "$2" = "--quiet" ] || echo active; exit 0; fi\n'
+                '    [ "$2" = "--quiet" ] || echo "$state"; exit 3 ;;\n'
+                '  is-enabled) [ -f "$GNK48_FAKE_ENABLED" ] && exit 0; exit 1 ;;\n'
+                '  start) echo active > "$GNK48_FAKE_STATE" ;;\n'
+                '  stop) echo inactive > "$GNK48_FAKE_STATE" ;;\n'
+                "esac\n"
+                "exit 0\n"
+            ),
+        )
         _write_exec(self.bin / "uv", '#!/bin/sh\necho "uv $*" >> "$GNK48_FAKE_LOG"\nexit 0\n')
-        _write_exec(self.bin / "journalctl", '#!/bin/sh\necho "journalctl $*" >> "$GNK48_FAKE_LOG"\necho "（假的日志行）"\nexit 0\n')
-        _write_exec(self.bin / "git", (
-            '#!/bin/sh\n'
-            'case "$1" in merge|checkout|fetch|reset) echo "git $*" >> "$GNK48_FAKE_LOG" ;; esac\n'
-            f'exec "{self.real_git}" "$@"\n'))
+        _write_exec(
+            self.bin / "journalctl",
+            '#!/bin/sh\necho "journalctl $*" >> "$GNK48_FAKE_LOG"\necho "（假的日志行）"\nexit 0\n',
+        )
+        _write_exec(
+            self.bin / "git",
+            (
+                "#!/bin/sh\n"
+                'case "$1" in merge|checkout|fetch|reset) echo "git $*" >> "$GNK48_FAKE_LOG" ;; esac\n'
+                f'exec "{self.real_git}" "$@"\n'
+            ),
+        )
         if tar_fails:
-            _write_exec(self.bin / "tar", '#!/bin/sh\necho "tar $*" >> "$GNK48_FAKE_LOG"\necho "tar: simulated failure" >&2\nexit 1\n')
+            _write_exec(
+                self.bin / "tar",
+                '#!/bin/sh\necho "tar $*" >> "$GNK48_FAKE_LOG"\necho "tar: simulated failure" >&2\nexit 1\n',
+            )
         else:
-            _write_exec(self.bin / "tar", f'#!/bin/sh\necho "tar $*" >> "$GNK48_FAKE_LOG"\nexec "{self.real_tar}" "$@"\n')
+            _write_exec(
+                self.bin / "tar", f'#!/bin/sh\necho "tar $*" >> "$GNK48_FAKE_LOG"\nexec "{self.real_tar}" "$@"\n'
+            )
 
     def git(self, cwd, *args):
         res = subprocess.run([self.real_git, *args], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=60)
@@ -467,7 +556,9 @@ class Sandbox:
         return self.git(self.deploy, "rev-parse", "HEAD")
 
     def on_branch(self):
-        res = subprocess.run([self.real_git, "symbolic-ref", "-q", "HEAD"], cwd=self.deploy, env=self.env, capture_output=True, text=True)
+        res = subprocess.run(
+            [self.real_git, "symbolic-ref", "-q", "HEAD"], cwd=self.deploy, env=self.env, capture_output=True, text=True
+        )
         return res.returncode == 0
 
     def run(self, script, *args, state="active", enabled=False, timeout=120):
@@ -478,8 +569,15 @@ class Sandbox:
         elif self.enabled.exists():
             self.enabled.unlink()
         self.log.write_text("", encoding="utf-8")
-        res = subprocess.run(["bash", str(self.deploy / "deploy" / "cloud" / script), *args], cwd=self.tmp, env=self.env,
-                             capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        res = subprocess.run(
+            ["bash", str(self.deploy / "deploy" / "cloud" / script), *args],
+            cwd=self.tmp,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
         return res.returncode, res.stdout + res.stderr, self.calls()
 
     def calls(self):
@@ -491,12 +589,14 @@ class Sandbox:
 
 
 def _assert_sequence(calls, prefixes, what):
-    assert len(calls) == len(prefixes) and all(c.startswith(p) for c, p in zip(calls, prefixes)), \
+    assert len(calls) == len(prefixes) and all(c.startswith(p) for c, p in zip(calls, prefixes)), (
         f"{what}: 调用顺序应为 {prefixes}，实际 {calls}"
+    )
 
 
 def _tree_digest(path):
     import hashlib
+
     digest = hashlib.sha256()
     for p in sorted(Path(path).rglob("*")):
         if p.is_file():
@@ -516,7 +616,9 @@ def test_a6_script_behavior():
         with tempfile.TemporaryDirectory() as tmp:
             sb = Sandbox(tmp)
             for script in ("update.sh", "rollback.sh", "backup.sh"):
-                rc, out, calls = sb.run(script, "--yes" if script != "backup.sh" else "--keep", *([] if script != "backup.sh" else ["3"]))
+                rc, out, calls = sb.run(
+                    script, "--yes" if script != "backup.sh" else "--keep", *([] if script != "backup.sh" else ["3"])
+                )
                 assert rc != 0 and "root" in out and sb.all_calls() == [], f"{script} 以 root 运行应被拒绝: {out}"
         raise Skip("当前以 root 运行：脚本按设计拒绝 root，只验证了拒绝；其余行为场景需要非 root 用户")
 
@@ -543,13 +645,25 @@ def _a6_update_and_rollback(sb):
     # 2. 已是最新：什么都不调用，退出 0
     rc, out, calls = sb.run("update.sh", "--yes")
     assert rc == 0 and "已是最新" in out, out
-    assert sb.all_calls() == [c for c in sb.all_calls() if c.startswith("git fetch")], f"已是最新时只该有 git fetch: {sb.all_calls()}"
+    assert sb.all_calls() == [c for c in sb.all_calls() if c.startswith("git fetch")], (
+        f"已是最新时只该有 git fetch: {sb.all_calls()}"
+    )
 
     # 3. 有新提交：按 stop、backup(tar)、merge、uv sync --locked、start 的顺序，last_good_commit 是旧 HEAD
     v2 = sb.commit_upstream("v2")
     rc, out, calls = sb.run("update.sh", "--yes")
     assert rc == 0, out
-    _assert_sequence(calls, ["systemctl stop gnk48-bot", "tar ", "git merge --ff-only origin/main", "uv sync --locked", "systemctl start gnk48-bot"], "update")
+    _assert_sequence(
+        calls,
+        [
+            "systemctl stop gnk48-bot",
+            "tar ",
+            "git merge --ff-only origin/main",
+            "uv sync --locked",
+            "systemctl start gnk48-bot",
+        ],
+        "update",
+    )
     assert (sb.data / "last_good_commit").read_text(encoding="utf-8").strip() == v1
     assert sb.head() == v2 and sb.on_branch()
     assert len(list((sb.data / "backups").glob("gnk48-storage-*.tar.gz"))) == 1, "更新前应做一次备份"
@@ -573,21 +687,39 @@ def _a6_update_and_rollback(sb):
     v4 = sb.commit_upstream("v4", tag="release-4")
     rc, out, calls = sb.run("update.sh", "--ref", "release-4", "--yes")
     assert rc == 0, out
-    _assert_sequence(calls, ["systemctl stop gnk48-bot", "tar ", "git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"], "update --ref tag")
+    _assert_sequence(
+        calls,
+        ["systemctl stop gnk48-bot", "tar ", "git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"],
+        "update --ref tag",
+    )
     assert sb.head() == v4 and not sb.on_branch(), "tag 目标应是 detached HEAD"
     assert (sb.data / "last_good_commit").read_text(encoding="utf-8").strip() == v3
     v5 = sb.commit_upstream("v5")
     rc, out, calls = sb.run("update.sh", "--yes")
     assert rc == 0, out
-    _assert_sequence(calls, ["git checkout main", "systemctl stop gnk48-bot", "tar ", "git merge --ff-only origin/main", "uv sync --locked", "systemctl start gnk48-bot"],
-                     "update（detached 时先切回 main）")
+    _assert_sequence(
+        calls,
+        [
+            "git checkout main",
+            "systemctl stop gnk48-bot",
+            "tar ",
+            "git merge --ff-only origin/main",
+            "uv sync --locked",
+            "systemctl start gnk48-bot",
+        ],
+        "update（detached 时先切回 main）",
+    )
     assert sb.head() == v5 and sb.on_branch()
     assert (sb.data / "last_good_commit").read_text(encoding="utf-8").strip() == v3
 
     # 6. 回退：默认回到 last_good_commit，顺序 stop、checkout --detach、uv sync --locked、start；不动 storage
     rc, out, calls = sb.run("rollback.sh", "--yes")
     assert rc == 0, out
-    _assert_sequence(calls, ["systemctl stop gnk48-bot", "git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"], "rollback")
+    _assert_sequence(
+        calls,
+        ["systemctl stop gnk48-bot", "git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"],
+        "rollback",
+    )
     assert sb.head() == v3 and not sb.on_branch()
     assert _tree_digest(sb.deploy / "storage") == storage_before, "rollback 不该动 storage/"
     assert "storage.bad-" in out and "tar -xzf" in out, "结尾要打印数据回退的手动步骤"
@@ -599,15 +731,23 @@ def _a6_update_and_rollback(sb):
     rc, out, calls = sb.run("rollback.sh", v3, "--yes", state="inactive")
     assert rc == 0, out
     _assert_sequence(calls, ["git checkout --detach", "uv sync --locked"], "rollback（服务没在跑也没 enable）")
-    assert not any(c.startswith(("systemctl stop", "systemctl start")) for c in sb.all_calls()), f"不该 stop 也不该 start: {sb.all_calls()}"
+    assert not any(c.startswith(("systemctl stop", "systemctl start")) for c in sb.all_calls()), (
+        f"不该 stop 也不该 start: {sb.all_calls()}"
+    )
     assert sb.head() == v3 and not sb.on_branch()
     assert sb.state.read_text(encoding="utf-8").strip() == "inactive", "服务应仍是 inactive"
-    assert "回退后不启动它" in out and "sudo -n systemctl start gnk48-bot" in out, f"要说明没启动以及手动启动的办法: {out}"
+    assert "回退后不启动它" in out and "sudo -n systemctl start gnk48-bot" in out, (
+        f"要说明没启动以及手动启动的办法: {out}"
+    )
     assert _tree_digest(sb.deploy / "storage") == storage_before, "rollback 不该动 storage/"
     # 服务没在跑、但已 enable：不 stop，但要 start，最终是 active（enable 表示这台机器要它一直跑）
     rc, out, calls = sb.run("rollback.sh", v2, "--yes", state="inactive", enabled=True)
     assert rc == 0, out
-    _assert_sequence(calls, ["git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"], "rollback（没在跑但已 enable）")
+    _assert_sequence(
+        calls,
+        ["git checkout --detach", "uv sync --locked", "systemctl start gnk48-bot"],
+        "rollback（没在跑但已 enable）",
+    )
     assert not any(c.startswith("systemctl stop") for c in sb.all_calls()), f"没在跑就不该 stop: {sb.all_calls()}"
     assert sb.head() == v2 and sb.state.read_text(encoding="utf-8").strip() == "active", "应已启动并是 active"
     assert "回退后不启动它" not in out
@@ -624,7 +764,11 @@ def _a6_backup(base):
     sb = Sandbox(base / "b1")
     backups = sb.data / "backups"
     backups.mkdir()
-    for name in ("gnk48-storage-20200101-000000.tar.gz", "gnk48-storage-20200102-000000.tar.gz", "gnk48-storage-20200103-000000.tar.gz"):
+    for name in (
+        "gnk48-storage-20200101-000000.tar.gz",
+        "gnk48-storage-20200102-000000.tar.gz",
+        "gnk48-storage-20200103-000000.tar.gz",
+    ):
         (backups / name).write_bytes(b"old")
     (backups / "gnk48-storage-20190101-000000.tar.gz.part").write_bytes(b"stale")
     (backups / "notes.txt").write_text("别的文件不能被轮转删掉\n", encoding="utf-8")
@@ -643,7 +787,9 @@ def _a6_backup(base):
         assert n.startswith("storage"), n
         assert "browser_profile" not in n and "outbox_debug" not in n and not n.endswith(".env"), f"备份里不该有 {n}"
     remaining = sorted(p.name for p in backups.iterdir())
-    assert remaining == sorted([new[0].name, "gnk48-storage-20200103-000000.tar.gz", "notes.txt"]), f"轮转后的目录内容不对: {remaining}"
+    assert remaining == sorted([new[0].name, "gnk48-storage-20200103-000000.tar.gz", "notes.txt"]), (
+        f"轮转后的目录内容不对: {remaining}"
+    )
     assert str(new[0]) in out and "✅" in out, "最后要打印备份文件路径与大小"
     assert sb.state.read_text(encoding="utf-8").strip() == "active"
 
@@ -676,7 +822,9 @@ def _a6_backup(base):
     assert rc != 0, out
     _assert_sequence(calls, ["systemctl stop gnk48-bot", "tar ", "systemctl start gnk48-bot"], "backup（打包失败）")
     assert bad.state.read_text(encoding="utf-8").strip() == "active", "打包失败后服务必须被重新启动"
-    assert sorted(p.name for p in (bad.data / "backups").glob("*.tar.gz")) == [n for n in before if n.endswith(".tar.gz")]
+    assert sorted(p.name for p in (bad.data / "backups").glob("*.tar.gz")) == [
+        n for n in before if n.endswith(".tar.gz")
+    ]
 
 
 def _a6_wait_for_db(base):
@@ -705,24 +853,32 @@ def _a6_wait_for_db(base):
                     if speak_first:
                         c.sendall(b"\n")
                     keep.append(c)
+
         threading.Thread(target=loop, daemon=True).start()
         return s.getsockname()[1]
 
     def run(neo, mysql, timeout):
-        env = dict(os.environ, GNK48_WAIT_NEO4J_PORT=str(neo), GNK48_WAIT_MYSQL_PORT=str(mysql),
-                   GNK48_WAIT_TIMEOUT_SECONDS=str(timeout), GNK48_WAIT_INTERVAL_SECONDS="1")
+        env = dict(
+            os.environ,
+            GNK48_WAIT_NEO4J_PORT=str(neo),
+            GNK48_WAIT_MYSQL_PORT=str(mysql),
+            GNK48_WAIT_TIMEOUT_SECONDS=str(timeout),
+            GNK48_WAIT_INTERVAL_SECONDS="1",
+        )
         return subprocess.run(["bash", str(script)], cwd=base, env=env, capture_output=True, text=True, timeout=60)
 
     try:
-        bolt_like = serve(False, False)        # 连上后沉默（Bolt 等客户端先开口）
-        mysql_like = serve(False, True)        # 连上后对端先说话（MySQL 握手）
+        bolt_like = serve(False, False)  # 连上后沉默（Bolt 等客户端先开口）
+        mysql_like = serve(False, True)  # 连上后对端先说话（MySQL 握手）
         res = run(bolt_like, mysql_like, 10)
         assert res.returncode == 0 and "都已就绪" in res.stdout, res.stdout + res.stderr
         assert res.stderr == "", f"连接成功时 stderr 应为空: {res.stderr!r}"
 
-        closer = serve(True, False)            # 端口被转发但后端没起：接受后立刻关闭
+        closer = serve(True, False)  # 端口被转发但后端没起：接受后立刻关闭
         res = run(bolt_like, closer, 2)
-        assert res.returncode == 1 and f"127.0.0.1:{closer}" in res.stdout and f"127.0.0.1:{bolt_like}" not in res.stdout, res.stdout
+        assert (
+            res.returncode == 1 and f"127.0.0.1:{closer}" in res.stdout and f"127.0.0.1:{bolt_like}" not in res.stdout
+        ), res.stdout
 
         probe = socket.socket()
         probe.bind(("127.0.0.1", 0))
@@ -740,6 +896,7 @@ def _a6_wait_for_db(base):
 
 # ───────────────────────── A7 运行手册 ─────────────────────────
 
+
 def _sections(text):
     parts = re.split(r"(?m)^## (\d+)\. ", text)
     sections = {}
@@ -752,11 +909,28 @@ def test_a7_runbook():
     text = _text("README.md")
     sections = _sections(text)
     assert sorted(sections) == list(range(13)), f"运行手册应有 0 到 12 节，实际 {sorted(sections)}"
-    for needle in ("backup.sh", "update.sh", "rollback.sh", "wait_for_db.sh", "01-readonly-user.sh",
-                   "rebuild_av_graph.py", "verify_cloud_data.py", "config --quiet", "rsync", "read -rs", "--no-compare",
-                   "checkpoints.db", "last_good_commit", "127.0.0.1", "main.py --rebuild", "MEMBER_WELCOME_TEXT"):
+    for needle in (
+        "backup.sh",
+        "update.sh",
+        "rollback.sh",
+        "wait_for_db.sh",
+        "01-readonly-user.sh",
+        "rebuild_av_graph.py",
+        "verify_cloud_data.py",
+        "config --quiet",
+        "rsync",
+        "read -rs",
+        "--no-compare",
+        "checkpoints.db",
+        "last_good_commit",
+        "127.0.0.1",
+        "main.py --rebuild",
+        "MEMBER_WELCOME_TEXT",
+    ):
         assert needle in text, f"运行手册里缺 {needle}"
-    assert re.search(r"(?s)main\.py --rebuild.{0,60}(不要|禁止|永远不)|(不要|禁止|永远不).{0,60}main\.py --rebuild", text), "要写明大鸡上永远不要运行 main.py --rebuild"
+    assert re.search(
+        r"(?s)main\.py --rebuild.{0,60}(不要|禁止|永远不)|(不要|禁止|永远不).{0,60}main\.py --rebuild", text
+    ), "要写明大鸡上永远不要运行 main.py --rebuild"
     for no, body in sections.items():
         if no != 9:
             assert "systemctl enable" not in body, f"systemctl enable 只能出现在第 9 节，第 {no} 节里也有"
@@ -769,7 +943,9 @@ def test_a7_runbook():
     assert len(rsync_cmds) == 4, f"第 5 节应有 4 条 rsync 命令，实际 {len(rsync_cmds)} 条: {rsync_cmds}"
     lite_cmds = [c for c in rsync_cmds if "gnk48_agent_collection.db/" in c]
     assert len(lite_cmds) == 1, f"第 5 节里 Milvus Lite 目录的 rsync 应恰好一条: {lite_cmds}"
-    assert "--delete" in lite_cmds[0] and "--dry-run" in lite_cmds[0], f"Lite 目录那条 rsync 要带 --delete 且保留 --dry-run: {lite_cmds[0]}"
+    assert "--delete" in lite_cmds[0] and "--dry-run" in lite_cmds[0], (
+        f"Lite 目录那条 rsync 要带 --delete 且保留 --dry-run: {lite_cmds[0]}"
+    )
     for cmd in rsync_cmds:
         if cmd not in lite_cmds:
             assert "--delete" not in cmd, f"只有 Lite 目录那条 rsync 能带 --delete: {cmd}"
@@ -780,22 +956,32 @@ def test_a7_runbook():
     step3_block = re.search(r"(?ms)^3\. .*?(?=^4\. )", sections[9])
     assert step3_block, "第 9 节第 3 步后面应紧接着第 4 步"
     for needle in ("data/", "BM25", "5b"):
-        assert needle in step3_block.group(0), f"第 9 节第 3 步要覆盖 data/、两个 BM25 文件，并要求传完 Lite 马上做 5b，缺 {needle}"
+        assert needle in step3_block.group(0), (
+            f"第 9 节第 3 步要覆盖 data/、两个 BM25 文件，并要求传完 Lite 马上做 5b，缺 {needle}"
+        )
 
     # Windows 生成的 Lite 复制过来后，要先修 manifest.json 里的反斜杠路径（5b）：没修就打开会读出 0 条，还会清走数据文件。
     # 只断言稳定的关键词，不断言整句
     assert "### 5b." in sections[5], "第 5 节要有 5b 小节（修 Lite 的路径）"
-    assert "scripts/fix_lite_paths.py" in sections[5] and "cp -a" in sections[5], "5b 要用 fix_lite_paths.py，并先用 cp -a 做还原点"
+    assert "scripts/fix_lite_paths.py" in sections[5] and "cp -a" in sections[5], (
+        "5b 要用 fix_lite_paths.py，并先用 cp -a 做还原点"
+    )
     assert "--backup-dir" in sections[5] and "--write" in sections[5], "5b 要先预演，再带 --backup-dir 与 --write 写入"
     assert "rsync --version" in sections[1], "第 1 节要检查 rsync（Ubuntu Minimal 默认没有）"
-    assert "unified-monitoring-agent" in sections[8], "第 8 节要说明 OCI 镜像上 systemd-analyze verify 多出来的提示与本项目无关"
-    assert "任何会打开它" in sections[0] and "5b" in sections[0], "第 0 节要有“5b 之前任何会打开 Lite 的东西都不能运行”的规则"
+    assert "unified-monitoring-agent" in sections[8], (
+        "第 8 节要说明 OCI 镜像上 systemd-analyze verify 多出来的提示与本项目无关"
+    )
+    assert "任何会打开它" in sections[0] and "5b" in sections[0], (
+        "第 0 节要有“5b 之前任何会打开 Lite 的东西都不能运行”的规则"
+    )
     assert "5b" in sections[6] and "5b" in sections[7], "第 6、7 节开头要先确认 5b 做完"
     for no in (6, 12):
-        assert "manifest references missing data file" in sections[no], f"第 {no} 节的表里要有 manifest references missing data file 这一行"
+        assert "manifest references missing data file" in sections[no], (
+            f"第 {no} 节的表里要有 manifest references missing data file 这一行"
+        )
     assert "拷回 Windows" in sections[10], "第 10 节要说明大鸡上修过路径的 Lite 不能拷回 Windows"
 
-    allowed_missing = {"deploy/cloud/.env"}                      # 运维自己从 .env.example 复制出来的（被 git 忽略）
+    allowed_missing = {"deploy/cloud/.env"}  # 运维自己从 .env.example 复制出来的（被 git 忽略）
     for ref in set(re.findall(r"(?:deploy/cloud|scripts)/[A-Za-z0-9_./-]*[A-Za-z0-9_/]", text)):
         if ref in allowed_missing:
             continue
@@ -817,10 +1003,12 @@ def test_a8_leaks_and_fileset():
     for p in CLOUD.rglob("*"):
         if p.is_file():
             rel = p.relative_to(CLOUD).as_posix()
-            if rel == ".env":                                    # 运维自己放的，被 git 忽略
+            if rel == ".env":  # 运维自己放的，被 git 忽略
                 continue
             actual.add(rel)
-    assert actual == EXPECTED_FILES, f"deploy/cloud/ 下的文件集合不对: 多了 {sorted(actual - EXPECTED_FILES)}，少了 {sorted(EXPECTED_FILES - actual)}"
+    assert actual == EXPECTED_FILES, (
+        f"deploy/cloud/ 下的文件集合不对: 多了 {sorted(actual - EXPECTED_FILES)}，少了 {sorted(EXPECTED_FILES - actual)}"
+    )
 
     # 本测试文件自己不扫：它里面写着这些检测用的模式
     scanned = [CLOUD / rel for rel in sorted(actual)] + [ROOT / ".gitattributes"]
@@ -831,7 +1019,9 @@ def test_a8_leaks_and_fileset():
             m = re.search(pattern, text)
             assert not m, f"{name} 里有{label}: {m.group(0)[:20]!r}"
         for m in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text):
-            assert m.group(0) in ("127.0.0.1", "0.0.0.0"), f"{name} 里有 127.0.0.1 / 0.0.0.0 以外的 IPv4 地址: {m.group(0)}"
+            assert m.group(0) in ("127.0.0.1", "0.0.0.0"), (
+                f"{name} 里有 127.0.0.1 / 0.0.0.0 以外的 IPv4 地址: {m.group(0)}"
+            )
 
 
 SCENARIOS = [

@@ -128,7 +128,7 @@ async def _invoke_structured(prompt: str, schema: type[T]) -> T | None:
 async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
     """后台异步执行记忆提取、对账与保存，fail-closed 永不抛异常。记忆只读写 user_id 自己的集合。"""
     try:
-        validate_user_id(user_id)           # 非法 user_id：落入下面的 except，什么都不写
+        validate_user_id(user_id)  # 非法 user_id：落入下面的 except，什么都不写
 
         # D1: 输入隔离与门控
         if not user_text or not isinstance(user_text, str):
@@ -138,7 +138,9 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             return
 
         if len(clean_user_text) > config.MEMORY_EXTRACT_MAX_USER_CHARS:
-            print(f"--- 🧠 [记忆提取跳过]: 用户消息过长 ({len(clean_user_text)} > {config.MEMORY_EXTRACT_MAX_USER_CHARS})，疑似第三方文本 ---")
+            print(
+                f"--- 🧠 [记忆提取跳过]: 用户消息过长 ({len(clean_user_text)} > {config.MEMORY_EXTRACT_MAX_USER_CHARS})，疑似第三方文本 ---"
+            )
             return
 
         # 阶段1：原子事实抽取
@@ -202,21 +204,18 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             return
 
         # 分支：有候选旧记忆，进入阶段2对账
-        statements_by_alias: dict[str, dict[str, Any]] = {
-            f"S{i+1}": s for i, s in enumerate(valid_statements)
-        }
+        statements_by_alias: dict[str, dict[str, Any]] = {f"S{i + 1}": s for i, s in enumerate(valid_statements)}
         candidates_by_alias: dict[str, dict[str, Any]] = {
-            f"M{j+1}": c for j, c in enumerate(candidates_by_id.values())
+            f"M{j + 1}": c for j, c in enumerate(candidates_by_id.values())
         }
 
-        statements_block = "\n".join([
-            f"- {alias} [{s['kind']}]: {s['text']} (原话依据: {s['evidence']})"
-            for alias, s in statements_by_alias.items()
-        ])
-        candidates_block = "\n".join([
-            f"- {alias}: {c['text']}"
-            for alias, c in candidates_by_alias.items()
-        ])
+        statements_block = "\n".join(
+            [
+                f"- {alias} [{s['kind']}]: {s['text']} (原话依据: {s['evidence']})"
+                for alias, s in statements_by_alias.items()
+            ]
+        )
+        candidates_block = "\n".join([f"- {alias}: {c['text']}" for alias, c in candidates_by_alias.items()])
 
         p2_prompt = MEMORY_RECONCILER_PROMPT.format(
             statements_block=statements_block,

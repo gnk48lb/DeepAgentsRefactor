@@ -11,6 +11,7 @@ tests/smoke_cloud_data.py
   D7 校验脚本的加固：没修路径的 Lite 不打开（一条 FAIL、不提示锁、其余项照常）、知识库 0 条判 FAIL、没有可检查的行时元数据路径一项不报 PASS
 自成一体：夹具照抄自 smoke_cloud_service.py 与 smoke_units.py 的写法，不 import 其它 smoke 模块。
 """
+
 import ast
 import contextlib
 import importlib.util
@@ -33,9 +34,16 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-_PLACEHOLDER_KEYS = ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY", "TAVILY_API_KEY")
+_PLACEHOLDER_KEYS = (
+    "GEMINI_API_KEY",
+    "SILICON_FLOW_API_KEY",
+    "HUGGINGFACEHUB_API_TOKEN",
+    "AMAP_API_KEY",
+    "MAGPIE_API_KEY",
+    "TAVILY_API_KEY",
+)
 for _k in _PLACEHOLDER_KEYS:
-    os.environ[_k] = "dummy"   # 占位值:本测试绝不应使用真实 key
+    os.environ[_k] = "dummy"  # 占位值:本测试绝不应使用真实 key
 # 本机 .env 里可能有真实的 Modal 令牌 / 定时任务开关 / DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
 # 数据库连接信息（NEO4J_* / MYSQL_*）只在用到的地方由 monkeypatch 改成哨兵值；所有后端都是假的，不会连任何真实库。
 os.environ["MODAL_DISABLED"] = "true"
@@ -47,9 +55,9 @@ from app.infra import lite_manifest, milvus_client, models  # noqa: E402
 from app.knowledge.media import builder  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-SENT_NEO4J = "SENTINEL-NEO4J-pw-4f8a21"       # 哨兵密码：任何输出里都不许出现
+SENT_NEO4J = "SENTINEL-NEO4J-pw-4f8a21"  # 哨兵密码：任何输出里都不许出现
 SENT_MYSQL = "SENTINEL-MYSQL-pw-9c2d57"
-ALL_OUTPUTS: list = []                         # 所有脚本入口跑出来的输出，D5 末尾统一查哨兵
+ALL_OUTPUTS: list = []  # 所有脚本入口跑出来的输出，D5 末尾统一查哨兵
 _SCRIPTS: dict = {}
 
 # 改动前 MediaDataBuilder._compute_graph_weights 里两条 Cypher 的原文（含缩进），作为 golden
@@ -66,7 +74,7 @@ _GOLDEN_KNOWN_FOR_TAG = """
             MERGE (a)-[r:KNOWN_FOR_TAG]->(t)
             SET r.weight = weight
             """
-_FORBIDDEN = ("delete", "detach", "drop", "truncate", "remove", "rmtree", "unlink")   # 小写后做子串匹配
+_FORBIDDEN = ("delete", "detach", "drop", "truncate", "remove", "rmtree", "unlink")  # 小写后做子串匹配
 
 
 def _load_script(name):
@@ -116,6 +124,7 @@ def _write(path, text):
 
 
 # ───────────────────────── 假 Neo4j driver（照 smoke_units 的写法扩展） ─────────────────────────
+
 
 class FakeResult:
     def __init__(self, value):
@@ -192,6 +201,7 @@ def _kinds(drv, *kinds):
 
 # ───────────────────────── D1 权重 ─────────────────────────
 
+
 def test_d1_weights():
     d = FakeDriver()
     handler_records = []
@@ -210,8 +220,9 @@ def test_d1_weights():
         lg.removeHandler(h)
         lg.setLevel(old_level)
 
-    assert d.events == [("run", _GOLDEN_CO_STAR), ("run", _GOLDEN_KNOWN_FOR_TAG)], \
+    assert d.events == [("run", _GOLDEN_CO_STAR), ("run", _GOLDEN_KNOWN_FOR_TAG)], (
         f"compute_graph_weights 应按顺序只执行两条原文 Cypher，实际: {[e[0] for e in d.events]}"
+    )
     assert handler_records == ["Computing graph weights...", "Graph weights computed."], handler_records
     assert d.closed is False, "compute_graph_weights 不该关闭调用方的 driver"
 
@@ -223,16 +234,27 @@ def test_d1_weights():
     assert d2.events == d.events, "_compute_graph_weights 与 compute_graph_weights 的语句序列必须一致"
 
     fn = ast.parse(textwrap.dedent(inspect.getsource(builder.MediaDataBuilder._compute_graph_weights))).body[0]
-    body = [n for n in fn.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]   # 去掉文档字符串
-    assert len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Call), "方法体应是一行委托"
+    body = [n for n in fn.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]  # 去掉文档字符串
+    assert len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Call), (
+        "方法体应是一行委托"
+    )
     call = body[0].value
     assert isinstance(call.func, ast.Name) and call.func.id == "compute_graph_weights", ast.dump(call)
 
 
 # ───────────────────────── D2 重建行为 ─────────────────────────
 
+
 def _row(code, **extra):
-    base = {"code": code, "title": f"标题 {code}", "actresses": ["甲"], "actors": [], "tags": ["标签"], "series": None, "year": 2020}
+    base = {
+        "code": code,
+        "title": f"标题 {code}",
+        "actresses": ["甲"],
+        "actors": [],
+        "tags": ["标签"],
+        "series": None,
+        "year": 2020,
+    }
     base.update(extra)
     return json.dumps(base, ensure_ascii=False)
 
@@ -275,8 +297,9 @@ def test_d2_rebuild_behavior():
         d = FakeDriver()
         stats = builder.rebuild_graph_from_file(path, batch_size=2, driver=d)
         assert stats == {"rows": 5, "skipped": 3, "batches": 3}, stats
-        assert _kinds(d, "verify", "run", "write") == ["verify"] + ["run"] * 6 + ["write"] * 3 + ["run"] * 2, \
+        assert _kinds(d, "verify", "run", "write") == ["verify"] + ["run"] * 6 + ["write"] * 3 + ["run"] * 2, (
             f"顺序应为 verify → 6 条约束 → 3 批 → 2 条权重，实际: {_kinds(d, 'verify', 'run', 'write')}"
+        )
         runs = [e[1] for e in d.events if e[0] == "run"]
         assert runs[:6] == builder.GRAPH_SCHEMA_STATEMENTS, "前 6 条应是 GRAPH_SCHEMA_STATEMENTS，且逐条执行"
         assert runs[6:] == [_GOLDEN_CO_STAR, _GOLDEN_KNOWN_FOR_TAG], "最后两条应是权重 Cypher"
@@ -284,7 +307,9 @@ def test_d2_rebuild_behavior():
         assert [w[2] for w in writes] == [["A-1", "A-2"], ["A-3", "A-4"], ["A-5"]], [w[2] for w in writes]
         assert all(w[1] is builder.MediaDataBuilder._neo4j_merge_batch for w in writes), "每批应交给 _neo4j_merge_batch"
         txs = [e[1] for e in d.events if e[0] == "tx"]
-        assert len(txs) == 3 and all("MERGE (w:Work {code: row.code})" in t for t in txs), "_neo4j_merge_batch 应在每批里执行"
+        assert len(txs) == 3 and all("MERGE (w:Work {code: row.code})" in t for t in txs), (
+            "_neo4j_merge_batch 应在每批里执行"
+        )
         assert d.closed is False, "调用方传入的 driver 不该被关闭"
 
         # 2. 默认批大小 500：一批写完；重复运行得到同样的结果与同样的语句（幂等，只有 MERGE/SET）
@@ -296,7 +321,9 @@ def test_d2_rebuild_behavior():
 
         # 3. 自己建的 driver 用 config 里的连接信息，结束时关闭；传入的不关
         d3 = FakeDriver()
-        with _patched(config, NEO4J_URI="bolt://neo4j.test.invalid:7687", NEO4J_USER="tester", NEO4J_PASSWORD=SENT_NEO4J):
+        with _patched(
+            config, NEO4J_URI="bolt://neo4j.test.invalid:7687", NEO4J_USER="tester", NEO4J_PASSWORD=SENT_NEO4J
+        ):
             with _own_driver(d3) as calls:
                 builder.rebuild_graph_from_file(path, batch_size=2)
         assert calls == [("bolt://neo4j.test.invalid:7687", ("tester", SENT_NEO4J))], calls
@@ -308,7 +335,9 @@ def test_d2_rebuild_behavior():
             e = _raises(RuntimeError, builder.rebuild_graph_from_file, path, batch_size=2)
         assert "boom" in str(e) and d4.closed is True, "写入失败要原样抛出，并关闭自己建的 driver"
         assert _kinds(d4, "write") == ["write"], "第 2 批失败后不再继续写"
-        assert not [e for e in d4.events if e[0] == "run" and e[1] in (_GOLDEN_CO_STAR, _GOLDEN_KNOWN_FOR_TAG)], "失败后不该计算权重"
+        assert not [e for e in d4.events if e[0] == "run" and e[1] in (_GOLDEN_CO_STAR, _GOLDEN_KNOWN_FOR_TAG)], (
+            "失败后不该计算权重"
+        )
         d4b = FakeDriver(fail_write_at=1)
         _raises(RuntimeError, builder.rebuild_graph_from_file, path, batch_size=2, driver=d4b)
         assert d4b.closed is False
@@ -392,6 +421,7 @@ def _check_rebuild_script_main(tmp, path):
 
 # ───────────────────────── D3 只写 Neo4j ─────────────────────────
 
+
 class _Trip:
     """一碰就失败的绊线。"""
 
@@ -421,12 +451,17 @@ def test_d3_neo4j_only():
         models.av_bm25_ef = _Trip("models.av_bm25_ef")
         models.av_embeddings = _Trip("models.av_embeddings")
         try:
-            with _patched(config, STORAGE_DIR=storage,
-                          AV_BM25_MODEL_PATH=os.path.join(storage, "av_bm25_model.json"),
-                          BM25_MODEL_PATH=os.path.join(storage, "bm25_model.json")), \
-                    _patched(builder, get_client=_Trip("builder.get_client")), \
-                    _patched(milvus_client, get_client=_Trip("milvus_client.get_client")), \
-                    _patched(builder.MediaDataBuilder, __init__=trip_init):
+            with (
+                _patched(
+                    config,
+                    STORAGE_DIR=storage,
+                    AV_BM25_MODEL_PATH=os.path.join(storage, "av_bm25_model.json"),
+                    BM25_MODEL_PATH=os.path.join(storage, "bm25_model.json"),
+                ),
+                _patched(builder, get_client=_Trip("builder.get_client")),
+                _patched(milvus_client, get_client=_Trip("milvus_client.get_client")),
+                _patched(builder.MediaDataBuilder, __init__=trip_init),
+            ):
                 d = FakeDriver()
                 stats = builder.rebuild_graph_from_file(path, batch_size=2, driver=d)
         finally:
@@ -453,6 +488,7 @@ def test_d3_neo4j_only():
 
 # ───────────────────────── D4 校验脚本的纯函数 ─────────────────────────
 
+
 def test_d4_verify_pure_functions():
     v = _load_script("verify_cloud_data")
 
@@ -464,27 +500,46 @@ def test_d4_verify_pure_functions():
     assert v.compare_counts("knowledge", None, 165)[0] == "FAIL"
 
     # mysql_grants_read_only：root、只读、带写权限
-    ok, hits = v.mysql_grants_read_only([
-        "GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` WITH GRANT OPTION",
-        "GRANT PROXY ON ''@'' TO `root`@`localhost` WITH GRANT OPTION",
-    ])
+    ok, hits = v.mysql_grants_read_only(
+        [
+            "GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` WITH GRANT OPTION",
+            "GRANT PROXY ON ''@'' TO `root`@`localhost` WITH GRANT OPTION",
+        ]
+    )
     assert ok is False and "ALL PRIVILEGES" in hits and "GRANT OPTION" in hits, (ok, hits)
-    ok, hits = v.mysql_grants_read_only([
-        "GRANT USAGE ON *.* TO `ro`@`%`",
-        "GRANT SELECT ON `av_db`.* TO `ro`@`%`",
-    ])
+    ok, hits = v.mysql_grants_read_only(
+        [
+            "GRANT USAGE ON *.* TO `ro`@`%`",
+            "GRANT SELECT ON `av_db`.* TO `ro`@`%`",
+        ]
+    )
     assert ok is True and hits == [], (ok, hits)
-    ok, hits = v.mysql_grants_read_only([
-        "GRANT USAGE ON *.* TO `u`@`%`",
-        "GRANT SELECT, INSERT ON `av_db`.* TO `u`@`%`",
-    ])
+    ok, hits = v.mysql_grants_read_only(
+        [
+            "GRANT USAGE ON *.* TO `u`@`%`",
+            "GRANT SELECT, INSERT ON `av_db`.* TO `u`@`%`",
+        ]
+    )
     assert ok is False and hits == ["INSERT"], (ok, hits)
     assert v.mysql_grants_read_only([])[0] is True
-    assert v.mysql_grants_read_only(["grant select, update on `av_db`.* to `u`@`%`"]) == (False, ["UPDATE"]), "大小写不敏感"
+    assert v.mysql_grants_read_only(["grant select, update on `av_db`.* to `u`@`%`"]) == (False, ["UPDATE"]), (
+        "大小写不敏感"
+    )
     # 库名表名里带权限词不算（只看 ON 之前的权限部分）
     assert v.mysql_grants_read_only(["GRANT SELECT ON `profile`.`file` TO `ro`@`%`"]) == (True, [])
     # 11 个写类权限词逐个都能识别（DELETE / DROP 在测试里现拼，和脚本里的拆写一致）
-    for word in ("ALL PRIVILEGES", "INSERT", "UPDATE", "DEL" + "ETE", "CREATE", "DR" + "OP", "ALTER", "SUPER", "SHUTDOWN", "FILE"):
+    for word in (
+        "ALL PRIVILEGES",
+        "INSERT",
+        "UPDATE",
+        "DEL" + "ETE",
+        "CREATE",
+        "DR" + "OP",
+        "ALTER",
+        "SUPER",
+        "SHUTDOWN",
+        "FILE",
+    ):
         ok, hits = v.mysql_grants_read_only([f"GRANT SELECT, {word} ON *.* TO `u`@`%`"])
         assert ok is False and word in hits, (word, ok, hits)
     ok, hits = v.mysql_grants_read_only(["GRANT SELECT ON `av_db`.* TO `u`@`%` WITH GRANT OPTION"])
@@ -492,11 +547,25 @@ def test_d4_verify_pure_functions():
 
     with tempfile.TemporaryDirectory() as tmp:
         # count_work_rows 忽略空行和无 code 的行
-        p = _write(os.path.join(tmp, "work.jsonl"), "\n".join([
-            _row("A-1"), "", "  ", json.dumps({"title": "无 code"}), json.dumps({"code": ""}), "[1]", _row("A-2"),
-        ]) + "\n")
+        p = _write(
+            os.path.join(tmp, "work.jsonl"),
+            "\n".join(
+                [
+                    _row("A-1"),
+                    "",
+                    "  ",
+                    json.dumps({"title": "无 code"}),
+                    json.dumps({"code": ""}),
+                    "[1]",
+                    _row("A-2"),
+                ]
+            )
+            + "\n",
+        )
         assert v.count_work_rows(p) == 2
-        e = _raises(ValueError, v.count_work_rows, _write(os.path.join(tmp, "bad.jsonl"), _row("A-1") + "\nsecret {oops\n"))
+        e = _raises(
+            ValueError, v.count_work_rows, _write(os.path.join(tmp, "bad.jsonl"), _row("A-1") + "\nsecret {oops\n")
+        )
         assert "第 2 行" in str(e) and "secret" not in str(e), str(e)
 
         # find_missing_metadata_files：反斜杠相对路径能解析，缺失的被列出，绝对路径与盘符路径判缺失
@@ -505,7 +574,7 @@ def test_d4_verify_pure_functions():
         _write(os.path.join(data, "pipeline", "images", "a.png"), "png")
         rows = [
             {"source_path": "source\\文章A.md", "image_path": "pipeline\\images\\a.png"},
-            {"source_path": "source/文章A.md", "image_path": ""},          # 与上一行同一个文件（斜杠写法）
+            {"source_path": "source/文章A.md", "image_path": ""},  # 与上一行同一个文件（斜杠写法）
             {"source_path": "source\\缺失.md", "image_path": None},
             {"source_path": "C:\\Users\\someone\\a.md", "image_path": ""},
             {"source_path": "/etc/passwd", "image_path": ""},
@@ -522,6 +591,7 @@ def test_d4_verify_pure_functions():
 
 
 # ───────────────────────── D5 校验脚本的流程（假后端） ─────────────────────────
+
 
 class FakeCursor:
     def __init__(self, conn):
@@ -597,8 +667,13 @@ class FakeMilvus:
 
 
 _SNAPSHOT_MYSQL = {"works": 99, "actresses": 71, "work_actress": 112}
-_SNAPSHOT_NEO4J = [("MATCH (n:Work)", 99), ("MATCH (n) RETURN", 381), ("MATCH ()-[r]->()", 1682),
-                   ("SHOW PROCEDURES", 450), ("SHOW CONSTRAINTS", 6)]
+_SNAPSHOT_NEO4J = [
+    ("MATCH (n:Work)", 99),
+    ("MATCH (n) RETURN", 381),
+    ("MATCH ()-[r]->()", 1682),
+    ("SHOW PROCEDURES", 450),
+    ("SHOW CONSTRAINTS", 6),
+]
 _READ_ONLY_GRANTS = ["GRANT USAGE ON *.* TO `ro`@`%`", "GRANT SELECT ON `av_db`.* TO `ro`@`%`"]
 _KEEP = object()
 
@@ -612,9 +687,15 @@ class VerifyEnv:
         self.data = os.path.join(self.tmp, "data")
         storage = os.path.join(self.tmp, "storage")
         self.work = os.path.join(self.data, "graphrag", "work.jsonl")
-        lines = [_row(f"T-{i:03d}") for i in range(work_rows)] + ["", json.dumps({"title": "没有 code"}, ensure_ascii=False)]
+        lines = [_row(f"T-{i:03d}") for i in range(work_rows)] + [
+            "",
+            json.dumps({"title": "没有 code"}, ensure_ascii=False),
+        ]
         _write(self.work, "\n".join(lines) + "\n")
-        _write(os.path.join(self.data, "graphrag", "actresses.jsonl"), json.dumps({"name": "甲"}, ensure_ascii=False) + "\n")
+        _write(
+            os.path.join(self.data, "graphrag", "actresses.jsonl"),
+            json.dumps({"name": "甲"}, ensure_ascii=False) + "\n",
+        )
         _write(os.path.join(storage, "bm25_model.json"), "{}")
         _write(os.path.join(storage, "av_bm25_model.json"), "{}")
         self.lite = os.path.join(storage, "milvus_lite.db")
@@ -626,19 +707,29 @@ class VerifyEnv:
         self.names = None
         self.conn = FakeConn(_SNAPSHOT_MYSQL, _READ_ONLY_GRANTS)
         self.driver = FakeDriver(answers=_SNAPSHOT_NEO4J)
-        self.stack.enter_context(_patched(
-            config, MEDIA_SOURCE_FILE=self.work, DATA_DIR=self.data,
-            BM25_MODEL_PATH=os.path.join(storage, "bm25_model.json"),
-            AV_BM25_MODEL_PATH=os.path.join(storage, "av_bm25_model.json"),
-            MILVUS_DB_PATH=self.lite, SESSIONS_DB_PATH=self.sessions,
-            NEO4J_PASSWORD=SENT_NEO4J, MYSQL_PASSWORD=SENT_MYSQL))
+        self.stack.enter_context(
+            _patched(
+                config,
+                MEDIA_SOURCE_FILE=self.work,
+                DATA_DIR=self.data,
+                BM25_MODEL_PATH=os.path.join(storage, "bm25_model.json"),
+                AV_BM25_MODEL_PATH=os.path.join(storage, "av_bm25_model.json"),
+                MILVUS_DB_PATH=self.lite,
+                SESSIONS_DB_PATH=self.sessions,
+                NEO4J_PASSWORD=SENT_NEO4J,
+                MYSQL_PASSWORD=SENT_MYSQL,
+            )
+        )
         self.verify = _load_script("verify_cloud_data")
         names = self.verify.milvus_collection_names()
         self.names = names
         self.client = FakeMilvus(
             {names["knowledge"]: 165, names["av_works"]: 99, names["user_memory"]: 2, names["user_memory_v2"]: 2},
-            [{"source_path": "source\\a.md", "image_path": ""},
-             {"source_path": "pipeline\\summaries\\b.md", "image_path": "pipeline\\images\\b.png"}])
+            [
+                {"source_path": "source\\a.md", "image_path": ""},
+                {"source_path": "pipeline\\summaries\\b.md", "image_path": "pipeline\\images\\b.png"},
+            ],
+        )
         self.calls = {"mysql": 0, "neo4j": 0, "milvus_open": 0, "milvus_close": 0}
 
     def __enter__(self):
@@ -663,14 +754,20 @@ class VerifyEnv:
                 if isinstance(obj, BaseException):
                     raise obj
                 return obj
+
             return _open
 
         def close_milvus():
             self.calls["milvus_close"] += 1
 
         v = self.verify
-        with _patched(v, _connect_mysql=opener("mysql"), _connect_neo4j=opener("neo4j"),
-                      _open_milvus=opener("milvus_open"), _close_milvus=close_milvus):
+        with _patched(
+            v,
+            _connect_mysql=opener("mysql"),
+            _connect_neo4j=opener("neo4j"),
+            _open_milvus=opener("milvus_open"),
+            _close_milvus=close_milvus,
+        ):
             rc, out = _capture(v.main, list(argv))
         ALL_OUTPUTS.append(out)
         return rc, out
@@ -691,12 +788,24 @@ def test_d5_verify_flow():
             os.chdir(old_cwd)
         assert rc == 0, out
         assert not _lines(out, "FAIL") and "汇总: PASS" in out and "FAIL 0" in out, out
-        for needle in ("work.jsonl", "MySQL works: 99", "MySQL 账号只读", "Neo4j 节点: 381", "Neo4j 关系: 1682",
-                       "APOC", "约束: 6", "Milvus knowledge: 165", "av_works: 99", "知识库元数据路径"):
+        for needle in (
+            "work.jsonl",
+            "MySQL works: 99",
+            "MySQL 账号只读",
+            "Neo4j 节点: 381",
+            "Neo4j 关系: 1682",
+            "APOC",
+            "约束: 6",
+            "Milvus knowledge: 165",
+            "av_works: 99",
+            "知识库元数据路径",
+        ):
             assert needle in out, f"输出里应有 {needle!r}:\n{out}"
         assert env.calls == {"mysql": 1, "neo4j": 1, "milvus_open": 1, "milvus_close": 1}, env.calls
         assert env.conn.closed and env.driver.closed, "连接用完要关"
-        assert all(s.strip().upper().startswith(("SELECT COUNT", "SHOW GRANTS")) for s in env.conn.statements), env.conn.statements
+        assert all(s.strip().upper().startswith(("SELECT COUNT", "SHOW GRANTS")) for s in env.conn.statements), (
+            env.conn.statements
+        )
         for e in env.driver.events:
             if e[0] == "close":
                 continue
@@ -704,7 +813,9 @@ def test_d5_verify_flow():
         ev = env.client.events
         for key in ("knowledge", "av_works", "user_memory", "user_memory_v2"):
             name = env.names[key]
-            assert ev.index(("load", name)) < ev.index(("query", name, ("count(*)",))), f"{name} 要先 load_collection 再取条数"
+            assert ev.index(("load", name)) < ev.index(("query", name, ("count(*)",))), (
+                f"{name} 要先 load_collection 再取条数"
+            )
         assert not os.path.exists(env.sessions), "校验脚本不写 storage/"
         assert any(ln.startswith("[INFO]") and "sessions.db" in ln for ln in out.splitlines())
 
@@ -732,7 +843,10 @@ def test_d5_verify_flow():
 
     # 3. MySQL 授权里有写权限：退出码 1，只打印命中的权限词，不打印授权原文
     with VerifyEnv() as env:
-        env.conn.grants = ["GRANT USAGE ON *.* TO `u`@`%` IDENTIFIED BY PASSWORD '*DEADBEEF'", "GRANT SELECT, INSERT ON `av_db`.* TO `u`@`%`"]
+        env.conn.grants = [
+            "GRANT USAGE ON *.* TO `u`@`%` IDENTIFIED BY PASSWORD '*DEADBEEF'",
+            "GRANT SELECT, INSERT ON `av_db`.* TO `u`@`%`",
+        ]
         rc, out = env.run()
         assert rc == 1 and any("不是只读" in ln and "INSERT" in ln for ln in _lines(out, "FAIL")), out
         assert "DEADBEEF" not in out, "不打印授权原文"
@@ -751,7 +865,11 @@ def test_d5_verify_flow():
         assert not os.path.exists(env.lite), "不该凭空建出 Lite 目录"
 
     # 6. --skip-*：对应的连接一次都不建，输出 SKIP；其余照做
-    for flag, key, label in (("--skip-mysql", "mysql", "MySQL"), ("--skip-neo4j", "neo4j", "Neo4j"), ("--skip-milvus", "milvus_open", "Milvus")):
+    for flag, key, label in (
+        ("--skip-mysql", "mysql", "MySQL"),
+        ("--skip-neo4j", "neo4j", "Neo4j"),
+        ("--skip-milvus", "milvus_open", "Milvus"),
+    ):
         with VerifyEnv() as env:
             rc, out = env.run([flag])
             assert rc == 0, out
@@ -773,7 +891,9 @@ def test_d5_verify_flow():
     with VerifyEnv() as env:
         env.conn.counts["works"] = 98
         rc, out = env.run(["--no-compare"])
-        assert rc == 1 and any("MySQL works 与 work.jsonl 有效行数不一致" in ln and "98" in ln and "99" in ln for ln in _lines(out, "FAIL")), out
+        assert rc == 1 and any(
+            "MySQL works 与 work.jsonl 有效行数不一致" in ln and "98" in ln and "99" in ln for ln in _lines(out, "FAIL")
+        ), out
     with VerifyEnv() as env:
         env.conn.grants = ["GRANT SELECT, UPDATE ON `av_db`.* TO `u`@`%`"]
         rc, out = env.run(["--no-compare"])
@@ -785,7 +905,11 @@ def test_d5_verify_flow():
         rc, out = env.run(["--no-compare"])
         fails = _lines(out, "FAIL")
         assert rc == 1 and len(fails) == 3, out
-        assert any("MySQL works" in ln for ln in fails) and any("Neo4j Work" in ln for ln in fails) and any("av_works" in ln for ln in fails), out
+        assert (
+            any("MySQL works" in ln for ln in fails)
+            and any("Neo4j Work" in ln for ln in fails)
+            and any("av_works" in ln for ln in fails)
+        ), out
 
     # 9. memory 两个集合数量不同只是 INFO
     with VerifyEnv() as env:
@@ -803,7 +927,9 @@ def test_d5_verify_flow():
         rc, out = env.run()
         assert rc == 1, out
         line = [ln for ln in _lines(out, "FAIL") if "知识库元数据路径" in ln][0]
-        assert "2 个在 DATA_DIR 下找不到文件" in line and "source\\不存在的文章.md" in line and env.data not in line, line
+        assert "2 个在 DATA_DIR 下找不到文件" in line and "source\\不存在的文章.md" in line and env.data not in line, (
+            line
+        )
 
     # 11. 期望值文件读不了：FAIL，但其余检查照做；--no-compare 时不读它
     with VerifyEnv() as env:
@@ -819,7 +945,8 @@ def test_d5_verify_flow():
         rc, out = env.run(
             mysql=RuntimeError(f"Access denied using password {SENT_MYSQL} {long_tail}"),
             neo4j=RuntimeError(f"Unauthorized {SENT_NEO4J} {long_tail}"),
-            milvus=RuntimeError(f"lock held {SENT_NEO4J}"))
+            milvus=RuntimeError(f"lock held {SENT_NEO4J}"),
+        )
         assert rc == 1 and "MySQL: 连接失败" in out and "Neo4j: 连接失败" in out and "Milvus: 打不开" in out, out
         for ln in out.splitlines():
             assert len(ln) < 330, f"一行输出过长（异常信息应截断到 200 字符）: {len(ln)}"
@@ -832,6 +959,7 @@ def test_d5_verify_flow():
 
 
 # ───────────────────────── D6 静态检查 ─────────────────────────
+
 
 def _function_source(path, name):
     src = Path(path).read_text(encoding="utf-8")
@@ -861,16 +989,36 @@ def test_d6_static():
 
     # 2. 重建函数不引用 get_client / MediaDataBuilder(...) / models，也不碰 BM25 与嵌入
     node, text = _function_source(builder_path, "rebuild_graph_from_file")
-    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
-    for banned in ("get_client", "models", "av_bm25_ef", "av_embeddings", "bm25_ef", "client", "insert", "AV_BM25_MODEL_PATH", "BM25_MODEL_PATH"):
+    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} | {
+        n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)
+    }
+    for banned in (
+        "get_client",
+        "models",
+        "av_bm25_ef",
+        "av_embeddings",
+        "bm25_ef",
+        "client",
+        "insert",
+        "AV_BM25_MODEL_PATH",
+        "BM25_MODEL_PATH",
+    ):
         assert banned not in names, f"rebuild_graph_from_file 不该引用 {banned}"
     for n in ast.walk(node):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
             assert n.func.id != "MediaDataBuilder", "不该构造 MediaDataBuilder"
-    doc = node.body[0].value if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) else None
+    doc = (
+        node.body[0].value
+        if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)
+        else None
+    )
     for n in ast.walk(node):
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n is not doc:     # 文档字符串里解释“不碰 Milvus”不算
-            assert "bm25" not in n.value.lower() and "milvus" not in n.value.lower(), f"重建函数里不该出现的字符串: {n.value[:40]!r}"
+        if (
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and n is not doc
+        ):  # 文档字符串里解释“不碰 Milvus”不算
+            assert "bm25" not in n.value.lower() and "milvus" not in n.value.lower(), (
+                f"重建函数里不该出现的字符串: {n.value[:40]!r}"
+            )
 
     # 3. 重建脚本没有清库类选项
     rebuild_text = sources["scripts/rebuild_av_graph.py"]
@@ -880,7 +1028,9 @@ def test_d6_static():
     env = dict(os.environ)
     for k in _PLACEHOLDER_KEYS:
         env[k] = "dummy"
-    env.update({"MODAL_DISABLED": "true", "SCHEDULER_ENABLED": "false", "DEPLOY_MODE": "desktop", "PYTHONIOENCODING": "utf-8"})
+    env.update(
+        {"MODAL_DISABLED": "true", "SCHEDULER_ENABLED": "false", "DEPLOY_MODE": "desktop", "PYTHONIOENCODING": "utf-8"}
+    )
     probe = (
         "import runpy, sys\n"
         "script = sys.argv[1]\n"
@@ -893,17 +1043,35 @@ def test_d6_static():
         "print('HEAVY', heavy)\n"
     )
     for path in (rebuild_path, verify_path):
-        res = subprocess.run([sys.executable, "-c", probe, str(path)], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, "-c", probe, str(path)],
+            env=env,
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
         assert res.returncode == 0, f"{path.name} --help 失败:\n{res.stdout}\n{res.stderr}"
         assert "EXIT 0" in res.stdout and "usage" in res.stdout.lower(), res.stdout
         assert "HEAVY []" in res.stdout, f"{path.name} 的 --help 不该 import 重依赖: {res.stdout}"
-        direct = subprocess.run([sys.executable, str(path), "--help"], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
-        assert direct.returncode == 0 and "usage" in direct.stdout.lower(), f"{path.name} --help 退出码 {direct.returncode}:\n{direct.stderr}"
+        direct = subprocess.run(
+            [sys.executable, str(path), "--help"],
+            env=env,
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert direct.returncode == 0 and "usage" in direct.stdout.lower(), (
+            f"{path.name} --help 退出码 {direct.returncode}:\n{direct.stderr}"
+        )
 
 
 # ───────────────────────── D7 校验脚本的加固（Lite 路径、空知识库、没有可检查的行） ─────────────────────────
 
-_WIN_MANIFEST = json.dumps({"partitions": {"_default": {"data_files": ["data\\data_000001_000165.parquet"], "delta_files": []}}}, indent=2)
+_WIN_MANIFEST = json.dumps(
+    {"partitions": {"_default": {"data_files": ["data\\data_000001_000165.parquet"], "delta_files": []}}}, indent=2
+)
 
 
 def _make_lite_unfixed(env):
@@ -913,7 +1081,11 @@ def _make_lite_unfixed(env):
 
 
 def _tree_bytes(root):
-    return {os.path.relpath(os.path.join(d, f), root): Path(d, f).read_bytes() for d, _dirs, files in os.walk(root) for f in files}
+    return {
+        os.path.relpath(os.path.join(d, f), root): Path(d, f).read_bytes()
+        for d, _dirs, files in os.walk(root)
+        for f in files
+    }
 
 
 def test_d7_verify_hardening():
@@ -931,7 +1103,9 @@ def test_d7_verify_hardening():
         line = fails[0]
         for needle in ("没有打开 Lite", env.names["knowledge"], env.names["av_works"], "fix_lite_paths.py", "5b"):
             assert needle in line, f"FAIL 行里应有 {needle!r}: {line}"
-        assert "systemctl stop gnk48-bot" not in out and "同一时刻只允许一个进程" not in out, "这不是锁的问题，不该提示停 bot"
+        assert "systemctl stop gnk48-bot" not in out and "同一时刻只允许一个进程" not in out, (
+            "这不是锁的问题，不该提示停 bot"
+        )
         assert env.calls["milvus_open"] == 0 and env.calls["milvus_close"] == 0, env.calls
         assert not env.client.events, "没打开就不该有任何 Milvus 调用"
         assert "MySQL works: 99" in out and "Neo4j 节点: 381" in out, "其余检查项要照常运行"
@@ -950,7 +1124,10 @@ def test_d7_verify_hardening():
     # 3. 没有反斜杠路径的 Lite（修好之后）：照常打开
     with VerifyEnv() as env, off_windows():
         for key in ("knowledge", "av_works"):
-            _write(os.path.join(env.lite, "collections", env.names[key], "manifest.json"), _WIN_MANIFEST.replace("\\\\", "/"))
+            _write(
+                os.path.join(env.lite, "collections", env.names[key], "manifest.json"),
+                _WIN_MANIFEST.replace("\\\\", "/"),
+            )
         rc, out = env.run()
         assert rc == 0 and env.calls["milvus_open"] == 1, (rc, out, env.calls)
 
@@ -986,7 +1163,9 @@ def test_d7_verify_hardening():
             env.client.rows = rows
             rc, out = env.run()
             assert rc == 0, out
-            assert not [ln for ln in _lines(out, "PASS") if "知识库元数据路径" in ln], f"没有可检查的行时不该 PASS:\n{out}"
+            assert not [ln for ln in _lines(out, "PASS") if "知识库元数据路径" in ln], (
+                f"没有可检查的行时不该 PASS:\n{out}"
+            )
             assert [ln for ln in _lines(out, "INFO") if "知识库元数据路径" in ln and "没有可检查的行" in ln], out
 
 

@@ -104,9 +104,7 @@ def run_live_tests(include_slow: bool = False):
     test_csv.write_text("id,val\n1,100\n2,200\n", encoding="utf-8")
     try:
         read_code = (
-            "import pandas as pd\n"
-            "df = pd.read_csv('/workspace/live_test_sample.csv')\n"
-            "print('SUM:', df['val'].sum())\n"
+            "import pandas as pd\ndf = pd.read_csv('/workspace/live_test_sample.csv')\nprint('SUM:', df['val'].sum())\n"
         )
         res_read = sb.run_python(read_code)
         assert res_read.exit_code == 0
@@ -116,10 +114,7 @@ def run_live_tests(include_slow: bool = False):
         write_code = "open('/workspace/forbidden.txt', 'w').write('bad')"
         res_write = sb.run_python(write_code)
         assert res_write.exit_code != 0
-        assert (
-            "Read-only file system" in res_write.stderr
-            or "PermissionError" in res_write.stderr
-        )
+        assert "Read-only file system" in res_write.stderr or "PermissionError" in res_write.stderr
         print("  [PASS] 成功读取 /workspace 下 CSV 文件，向工作区写入被系统拦截 (只读生效)")
     finally:
         if test_csv.exists():
@@ -182,10 +177,7 @@ def run_live_tests(include_slow: bool = False):
 
     # 8. 预置 Linux 命令行工具可用性验证 (A5)
     print("\n[Case 8] 验证预置命令行工具 (rg/jq/unzip/zip/file/tree/ps/pkill)...")
-    tools_cmd = (
-        "rg --version && jq --version && unzip -v && zip -v && "
-        "file --version && tree --version && ps --version"
-    )
+    tools_cmd = "rg --version && jq --version && unzip -v && zip -v && file --version && tree --version && ps --version"
     res_tools = sb.execute(tools_cmd)
     assert res_tools.exit_code == 0, f"工具命令执行失败: {res_tools.output}"
     print("  [PASS] rg/jq/unzip/zip/file/tree/procps 预置工具全部正常运行")
@@ -214,7 +206,7 @@ def run_live_tests(include_slow: bool = False):
 
     # 10. execute bash 复杂语法与引号管道 (P0-1)
     print("\n[Case 10] 验证 execute 的 bash 高级语法与引号管道...")
-    bash_script = 'if [[ 2 -gt 1 ]]; then echo {X,Y}_{1,2}; fi && echo "$((5 * 4))" | awk \'{print $1 / 2}\''
+    bash_script = "if [[ 2 -gt 1 ]]; then echo {X,Y}_{1,2}; fi && echo \"$((5 * 4))\" | awk '{print $1 / 2}'"
     res_bash = sb.execute(bash_script)
     assert res_bash.exit_code == 0
     assert "X_1 X_2 Y_1 Y_2" in res_bash.output
@@ -238,10 +230,10 @@ def run_live_tests(include_slow: bool = False):
     # 用 execute 运行一段绘图脚本
     plot_cmd = (
         'python3 -c "'
-        'import matplotlib.pyplot as plt; '
-        'fig, ax = plt.subplots(); '
-        'ax.plot([1, 2], [10, 20]); '
-        'fig.savefig(\'/work/outputs/middleware_chart.png\'); '
+        "import matplotlib.pyplot as plt; "
+        "fig, ax = plt.subplots(); "
+        "ax.plot([1, 2], [10, 20]); "
+        "fig.savefig('/work/outputs/middleware_chart.png'); "
         'plt.close(fig)"'
     )
     sb.execute(plot_cmd)
@@ -266,10 +258,10 @@ def run_live_tests(include_slow: bool = False):
     # 改写图片后再次触发应重新投递
     plot_cmd_v2 = (
         'python3 -c "'
-        'import matplotlib.pyplot as plt; '
-        'fig, ax = plt.subplots(); '
-        'ax.plot([1, 2, 3], [5, 15, 25]); '
-        'fig.savefig(\'/work/outputs/middleware_chart.png\'); '
+        "import matplotlib.pyplot as plt; "
+        "fig, ax = plt.subplots(); "
+        "ax.plot([1, 2, 3], [5, 15, 25]); "
+        "fig.savefig('/work/outputs/middleware_chart.png'); "
         'plt.close(fig)"'
     )
     sb.execute(plot_cmd_v2)
@@ -296,24 +288,57 @@ def run_live_tests(include_slow: bool = False):
 
     # 15. 端到端工作台链路 (ScriptedModel + CodeAgent Runnable)
     print("\n[Case 15] 验证 CodeAgent 端到端工作台链路 (write -> execute -> edit -> execute -> read)...")
+
     class WorkbenchModel:
         def __init__(self):
             self.step = 0
             self.profile = None
+
         def bind_tools(self, tools, **kwargs):
             return self
+
         def invoke(self, messages, **kwargs):
             self.step += 1
             if self.step == 1:
-                return AIMessage(content="", tool_calls=[{"name": "write_file", "args": {"file_path": "/work/task.py", "content": "print('step1_ok')\n"}, "id": "c1"}])
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "write_file",
+                            "args": {"file_path": "/work/task.py", "content": "print('step1_ok')\n"},
+                            "id": "c1",
+                        }
+                    ],
+                )
             elif self.step == 2:
-                return AIMessage(content="", tool_calls=[{"name": "execute", "args": {"command": "python3 /work/task.py"}, "id": "c2"}])
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "execute", "args": {"command": "python3 /work/task.py"}, "id": "c2"}],
+                )
             elif self.step == 3:
-                return AIMessage(content="", tool_calls=[{"name": "edit_file", "args": {"file_path": "/work/task.py", "old_string": "step1_ok", "new_string": "step2_all_passed"}, "id": "c3"}])
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "edit_file",
+                            "args": {
+                                "file_path": "/work/task.py",
+                                "old_string": "step1_ok",
+                                "new_string": "step2_all_passed",
+                            },
+                            "id": "c3",
+                        }
+                    ],
+                )
             elif self.step == 4:
-                return AIMessage(content="", tool_calls=[{"name": "execute", "args": {"command": "python3 /work/task.py"}, "id": "c4"}])
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "execute", "args": {"command": "python3 /work/task.py"}, "id": "c4"}],
+                )
             elif self.step == 5:
-                return AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"file_path": "/work/task.py"}, "id": "c5"}])
+                return AIMessage(
+                    content="", tool_calls=[{"name": "read_file", "args": {"file_path": "/work/task.py"}, "id": "c5"}]
+                )
             else:
                 return AIMessage(content="【内部专家汇报 - 来源：CodeAgent】端到端工作台自动化链路全部顺利完成")
 
@@ -335,6 +360,7 @@ def run_live_tests(include_slow: bool = False):
 
     # 17. 旧镜像校验拦截与指引
     print("\n[Case 17] 验证旧镜像检测与重新构建指引...")
+
     class FakeOldImage:
         labels = {"gnk48.sandbox.version": "1"}
 
@@ -343,6 +369,7 @@ def run_live_tests(include_slow: bool = False):
             self._real = real
             self.images = MagicMock()
             self.images.get.return_value = FakeOldImage()
+
         def __getattr__(self, name):
             return getattr(self._real, name)
 

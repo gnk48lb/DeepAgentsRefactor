@@ -1,9 +1,4 @@
-"""MCP 客户端与生命周期管理服务 (L1)
-
-
-
-
-"""
+"""MCP 客户端与生命周期管理服务 (L1)"""
 
 import asyncio
 import json
@@ -35,11 +30,13 @@ _runners: dict[str, "_ServerRunner"] = {}
 
 # ── 配置加载与占位符替换 ──────────────────────────────────────────────────────
 
+
 def _resolve_placeholder(value: str) -> str:
     """把字符串中的 ${VAR_NAME} 占位符替换为真实值。
 
     查找顺序：config 模块属性 → os.environ → 原样保留（打印警告）。
     """
+
     def _replace(match: re.Match) -> str:
         var_name = match.group(1)
         cfg_val = getattr(config, var_name, None)
@@ -71,10 +68,7 @@ def _resolve_config_node(node):
 def _load_mcp_config() -> dict:
     """读取 mcp_servers.json，完成变量替换，做基础校验后返回。"""
     if not _CONFIG_PATH.exists():
-        raise FileNotFoundError(
-            f"找不到 MCP 配置文件：{_CONFIG_PATH}\n"
-            f"请确保项目根目录中存在 mcp_servers.json。"
-        )
+        raise FileNotFoundError(f"找不到 MCP 配置文件：{_CONFIG_PATH}\n请确保项目根目录中存在 mcp_servers.json。")
 
     with open(_CONFIG_PATH, encoding="utf-8") as f:
         raw: dict = json.load(f)
@@ -83,9 +77,8 @@ def _load_mcp_config() -> dict:
     return resolved
 
 
-
-
 # ── 常驻会话 Runner 与调用路由 ──────────────────────────────────────────────────
+
 
 def _format_exception(e: BaseException) -> str:
     """递归展开 ExceptionGroup 的子异常，生成直观清晰的错误提示。"""
@@ -104,7 +97,7 @@ class _ServerRunner:
         self.tools: dict[str, BaseTool] = {}  # 工具名 -> 绑定在当前活会话上的原始工具
         self.ready = asyncio.Event()
         self.last_error: BaseException | None = None
-        self.generation = 0                   # 每次(重新)连接成功 +1
+        self.generation = 0  # 每次(重新)连接成功 +1
         self._cmd: asyncio.Queue[str] = asyncio.Queue()  # "restart" / "stop"
         self._restart_lock = asyncio.Lock()
         self.task: asyncio.Task | None = None
@@ -123,10 +116,10 @@ class _ServerRunner:
                     self.last_error = None
                     self.generation += 1
                     self.ready.set()
-                    cmd = await self._cmd.get()      # 阻塞到收到 restart / stop
+                    cmd = await self._cmd.get()  # 阻塞到收到 restart / stop
             except asyncio.CancelledError:
                 raise
-            except BaseException as e:               # 连接 / 初始化 / 运行时异常捕获
+            except BaseException as e:  # 连接 / 初始化 / 运行时异常捕获
                 self.tools = {}
                 self.last_error = e
                 self.ready.set()
@@ -138,7 +131,7 @@ class _ServerRunner:
     async def restart(self, seen_generation: int, timeout: float = 60.0) -> bool:
         async with self._restart_lock:
             if self.generation != seen_generation and self.ready.is_set() and self.tools:
-                return True                          # 别的调用方已抢先完成重连
+                return True  # 别的调用方已抢先完成重连
             if self.task is None or self.task.done():
                 return False
             self.ready.clear()
@@ -177,21 +170,20 @@ async def _call_raw_tool(server_name: str, tool_name: str, tool_input: dict):
         try:
             return await asyncio.wait_for(raw.ainvoke(tool_input), timeout)
         except TimeoutError:
-            await runner.restart(gen)        # 回收卡死的进程；本次调用不重试（可能已有副作用）
-            raise RuntimeError(
-                f"MCP 工具 '{tool_name}' 超过 {timeout}s 未返回，已重启 {server_name} 服务"
-            ) from None
+            await runner.restart(gen)  # 回收卡死的进程；本次调用不重试（可能已有副作用）
+            raise RuntimeError(f"MCP 工具 '{tool_name}' 超过 {timeout}s 未返回，已重启 {server_name} 服务") from None
         except (anyio.ClosedResourceError, anyio.BrokenResourceError):
             if attempt == 2:
                 raise
-            await runner.restart(gen)        # 请求根本没发出去：重连后重试一次
+            await runner.restart(gen)  # 请求根本没发出去：重连后重试一次
         except McpError as e:
             if "closed" in str(e).lower():
-                await runner.restart(gen)    # 在途请求遇到连接断开：回收，但不重试
+                await runner.restart(gen)  # 在途请求遇到连接断开：回收，但不重试
             raise
 
 
 # ── 工具包装 ──────────────────────────────────────────────────────────────────
+
 
 def _clean_schema(schema: dict) -> dict:
     """递归删除 Schema 中的 $schema 键，防止 Google Gemini 报错/报警。"""
@@ -224,9 +216,7 @@ def _wrap_tool(t: BaseTool, server_name: str) -> BaseTool:
     if hasattr(t, "args_schema") and t.args_schema:
         # 如果是 Pydantic 类，转为 dict 再清洗；如果是 dict 则直接清洗
         schema_dict = (
-            t.args_schema.model_json_schema()
-            if hasattr(t.args_schema, "model_json_schema")
-            else t.args_schema
+            t.args_schema.model_json_schema() if hasattr(t.args_schema, "model_json_schema") else t.args_schema
         )
         cleaned_args_schema = _clean_schema(schema_dict)
 
@@ -238,8 +228,7 @@ def _wrap_tool(t: BaseTool, server_name: str) -> BaseTool:
             # ── 列表结果展开为文本 ────────────────────────────────────────────
             if isinstance(res, list):
                 res = "\n".join(
-                    item.get("text", str(item)) if isinstance(item, dict)
-                    else getattr(item, "text", str(item))
+                    item.get("text", str(item)) if isinstance(item, dict) else getattr(item, "text", str(item))
                     for item in res
                 )
             else:
@@ -268,6 +257,7 @@ def _wrap_tool(t: BaseTool, server_name: str) -> BaseTool:
 
 
 # ── 初始化与销毁入口 ─────────────────────────────────────────────────────────
+
 
 async def initialize_mcp() -> None:
     """初始化所有 MCP 服务并缓存已打标的工具列表。幂等：重复调用仅执行一次。"""
@@ -351,6 +341,7 @@ async def shutdown_mcp() -> None:
 
 
 # ── 公开 API ──────────────────────────────────────────────────────────────────
+
 
 def get_all_mcp_tools() -> list[BaseTool]:
     """返回所有已加载且已打标的 MCP 工具。须在 initialize_mcp() 完成后调用。"""

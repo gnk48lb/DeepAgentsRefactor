@@ -23,23 +23,71 @@ _IS_WINDOWS = os.name == "nt"
 # ── 环境变量：白名单（绝不整体继承 os.environ）──────────────────────────────────
 # config.py 会把 .env 里的全部内容灌进 os.environ（含 QQ_BOTS 里的 token/secret、各种 API Key、数据库密码），
 # 后缀黑名单（*_KEY / *_TOKEN ...）拦不住 QQ_BOTS 这类名字，所以只放行下面这些。
-_ENV_ALLOW = frozenset({
-    # Windows 运行时必需（缺 SYSTEMROOT 连 Python 都起不来）
-    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP",
-    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
-    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
-    "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "ALLUSERSPROFILE", "PUBLIC",
-    "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE",
-    "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS",
-    "LOGONSERVER", "SESSIONNAME", "PSMODULEPATH", "DRIVERDATA",
-    # POSIX（CI / 开发机）
-    "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
-    # 代理（git / pip / npm 常用）
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-    # 常见工具链安装目录（非敏感）
-    "JAVA_HOME", "GOROOT", "GOPATH", "CARGO_HOME", "RUSTUP_HOME", "DOTNET_ROOT",
-    "NVM_HOME", "NVM_SYMLINK", "PNPM_HOME",
-})
+_ENV_ALLOW = frozenset(
+    {
+        # Windows 运行时必需（缺 SYSTEMROOT 连 Python 都起不来）
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "PATH",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "ALLUSERSPROFILE",
+        "PUBLIC",
+        "USERNAME",
+        "USERDOMAIN",
+        "COMPUTERNAME",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+        "PROCESSOR_LEVEL",
+        "PROCESSOR_REVISION",
+        "NUMBER_OF_PROCESSORS",
+        "LOGONSERVER",
+        "SESSIONNAME",
+        "PSMODULEPATH",
+        "DRIVERDATA",
+        # POSIX（CI / 开发机）
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "TMPDIR",
+        # 代理（git / pip / npm 常用）
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        # 常见工具链安装目录（非敏感）
+        "JAVA_HOME",
+        "GOROOT",
+        "GOPATH",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "DOTNET_ROOT",
+        "NVM_HOME",
+        "NVM_SYMLINK",
+        "PNPM_HOME",
+    }
+)
 
 # 强制注入：让子进程输出稳定、不阻塞在交互提示上
 _ENV_FORCED = {
@@ -69,15 +117,18 @@ def build_safe_env(
 
 # ── 输出解码与截断 ────────────────────────────────────────────────────────────
 
+
 def _fallback_encoding() -> str:
     """非 UTF-8 输出的回退编码：Windows 用 OEM 代码页（控制台程序按它输出），其余平台用本地编码。"""
     if _IS_WINDOWS:
         try:
             import ctypes
+
             return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
         except Exception:
             pass
     import locale
+
     return locale.getpreferredencoding(False) or "utf-8"
 
 
@@ -108,7 +159,7 @@ def _head_tail(text: str, limit: int) -> tuple[str, bool]:
 # ── 免授权判定：整条命令精确匹配 ────────────────────────────────────────────────
 # 不解析 cmd 语法（元字符黑名单永远补不全）。整条命令（空白折叠、忽略大小写）必须与
 # config.HOST_SHELL_AUTO_APPROVE_COMMANDS 里的某一项完全一致才免授权，其余一律走人工授权。
-_UNSAFE_ENTRY_CHARS = frozenset('&|<>^%!;`$()"\'')
+_UNSAFE_ENTRY_CHARS = frozenset("&|<>^%!;`$()\"'")
 
 
 def _normalize_command(command: Any) -> str | None:
@@ -134,6 +185,7 @@ def is_auto_approved_command(command: Any) -> bool:
 
 
 # ── 运行器 ───────────────────────────────────────────────────────────────────
+
 
 @dataclass
 class HostCommandResult:
@@ -161,8 +213,12 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             root = os.environ.get("SystemRoot") or r"C:\Windows"
             subprocess.run(
                 [os.path.join(root, "System32", "taskkill.exe"), "/F", "/T", "/PID", str(proc.pid)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW, timeout=10, check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=10,
+                check=False,
             )
         else:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -179,8 +235,8 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 # run_command 入口快照 _cancel_gen；kill_all_running 把它 +1。登记进程时若发现代际变了，
 # 说明 /stop 恰好落在“进入 run_command”与“登记进程”之间，立刻补杀。
 _active_lock = threading.Lock()
-_active: dict[int, subprocess.Popen] = {}      # id(proc) -> proc
-_killed_by_user: set[int] = set()              # 被 kill_all_running 终止的 id(proc)
+_active: dict[int, subprocess.Popen] = {}  # id(proc) -> proc
+_killed_by_user: set[int] = set()  # 被 kill_all_running 终止的 id(proc)
 _cancel_gen: int = 0
 
 
@@ -199,7 +255,7 @@ def kill_all_running() -> int:
     try:
         with _active_lock:
             _cancel_gen += 1
-            victims = [(k, p) for k, p in _active.items() if p.poll() is None]    # 已自然结束的不算
+            victims = [(k, p) for k, p in _active.items() if p.poll() is None]  # 已自然结束的不算
             for key, _ in victims:
                 _killed_by_user.add(key)
     except Exception:
@@ -216,9 +272,9 @@ def kill_all_running() -> int:
 
 def _spawn(command: str, cwd: str, env: dict[str, str]) -> subprocess.Popen:
     kwargs: dict[str, Any] = dict(
-        stdin=subprocess.DEVNULL,       # 不继承机器人的标准输入（CLI 模式下会抢走控制台输入）
+        stdin=subprocess.DEVNULL,  # 不继承机器人的标准输入（CLI 模式下会抢走控制台输入）
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,       # 合并输出，保持先后顺序
+        stderr=subprocess.STDOUT,  # 合并输出，保持先后顺序
         cwd=cwd,
         env=env,
         bufsize=0,
@@ -263,7 +319,9 @@ def run_command(
     if len(command) > config.HOST_SHELL_MAX_COMMAND_CHARS:
         return HostCommandResult(
             f"Error: 命令长 {len(command)} 字符，超过上限 {config.HOST_SHELL_MAX_COMMAND_CHARS}；"
-            "请先用 write_file 把脚本写成文件，再用短命令运行", 1)
+            "请先用 write_file 把脚本写成文件，再用短命令运行",
+            1,
+        )
     if "\x00" in command:
         return HostCommandResult("Error: 命令包含非法字符 NUL", 1)
     if _IS_WINDOWS and ("\n" in command or "\r" in command):
@@ -321,7 +379,7 @@ def _collect(
                 if not chunk:
                     break
                 room = cap - len(buf)
-                if len(chunk) > room:       # 超过内存硬上限：丢弃多余部分并终止进程，避免输出洪泛撑爆内存
+                if len(chunk) > room:  # 超过内存硬上限：丢弃多余部分并终止进程，避免输出洪泛撑爆内存
                     if room > 0:
                         buf.extend(chunk[:room])
                     overflow.set()
@@ -358,7 +416,7 @@ def _collect(
     with _active_lock:
         user_stopped = key in _killed_by_user
     if user_stopped:
-        timed_out = False       # 被 /stop 终止的不算超时，即便 wait() 恰好同时到期
+        timed_out = False  # 被 /stop 终止的不算超时，即便 wait() 恰好同时到期
     exit_code = 130 if user_stopped else (124 if timed_out else proc.returncode)
 
     notes: list[str] = []

@@ -51,7 +51,7 @@ def _decode_data_uri(source: str, limit: int) -> bytes:
     if m is None:
         raise _invalid_link()
     payload = m.group(1)
-    if len(payload) > limit // 3 * 4 + 8:          # base64 比原始字节长 4/3；先按长度挡掉超大者再解码
+    if len(payload) > limit // 3 * 4 + 8:  # base64 比原始字节长 4/3；先按长度挡掉超大者再解码
         raise _too_large()
     try:
         data = base64.b64decode(payload, validate=True)

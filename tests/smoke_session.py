@@ -7,6 +7,7 @@ tests/smoke_session.py
   G 关闭重开          H 并发 emit   I delete_session
   J session_log.mirror_messages     K session_tools
 """
+
 import json
 import os
 import shutil
@@ -28,7 +29,7 @@ from app.infra.session_store import INBOUND_EVENT_TYPES, SessionStore
 from app.services import session_log
 from app.tools import session_tools
 
-U = "owner"      # 本文件的场景都以 owner 身份操作；跨用户隔离在 smoke_multiuser.py 里测
+U = "owner"  # 本文件的场景都以 owner 身份操作；跨用户隔离在 smoke_multiuser.py 里测
 
 
 class _Env:
@@ -57,20 +58,22 @@ def test_a_sessions_basics():
     with _Env() as env:
         s = env.store
         assert s.count_sessions() == 0
-        sid = s.get_active_session_id(user_id=U)                       # 首次无会话 → 自动建默认会话
+        sid = s.get_active_session_id(user_id=U)  # 首次无会话 → 自动建默认会话
         assert s.count_sessions() == 1 and s.get_session(sid).title == ""
         first = s.get_events(sid)
         assert [e.type for e in first] == ["session_created"], first
-        assert s.get_active_session_id(user_id=U) == sid               # 幂等
+        assert s.get_active_session_id(user_id=U) == sid  # 幂等
 
-        s.emit_event(sid, "user_message", {"text": "帮我查一下台北\n今天的天气", "processed_text": "x", "has_image": False})
+        s.emit_event(
+            sid, "user_message", {"text": "帮我查一下台北\n今天的天气", "processed_text": "x", "has_image": False}
+        )
         assert s.get_session(sid).title == "帮我查一下台北 今天的天气"[: config.SESSION_TITLE_MAX_CHARS]
         s.emit_event(sid, "user_message", {"text": "第二句不应改标题"})
         assert "第二句" not in s.get_session(sid).title
 
         b = s.create_session("手动标题" + "长" * 50, activate=False, user_id=U)
         assert len(b.title) == config.SESSION_TITLE_MAX_CHARS
-        assert s.get_active_session_id(user_id=U) == sid               # activate=False 不动指针
+        assert s.get_active_session_id(user_id=U) == sid  # activate=False 不动指针
         s.set_active_session(b.id, user_id=U)
         assert s.get_active_session_id(user_id=U) == b.id
         try:
@@ -107,10 +110,10 @@ def test_b_events():
             s.emit_event(a, "user_message" if i % 2 == 0 else "assistant_message", {"text": f"a{i}"})
         s.emit_event(b, "user_message", {"text": "b0"})
         ev_a = s.get_events(a, limit=100)
-        assert [e.seq for e in ev_a] == [1, 2, 3, 4, 5, 6], [e.seq for e in ev_a]     # session_created 占 seq 1
-        assert [e.seq for e in s.get_events(b, limit=100)] == [1, 2]                  # 会话间互不影响
+        assert [e.seq for e in ev_a] == [1, 2, 3, 4, 5, 6], [e.seq for e in ev_a]  # session_created 占 seq 1
+        assert [e.seq for e in s.get_events(b, limit=100)] == [1, 2]  # 会话间互不影响
         assert [e.seq for e in s.get_events(a, start_seq=3, limit=2)] == [3, 4]
-        assert [e.seq for e in s.get_last_events(a, limit=3)] == [4, 5, 6]            # 升序返回最新 N 条
+        assert [e.seq for e in s.get_last_events(a, limit=3)] == [4, 5, 6]  # 升序返回最新 N 条
         only_user = s.get_events(a, types=["user_message"], limit=100)
         assert [e.payload["text"] for e in only_user] == ["a0", "a2", "a4"]
         assert [e.seq for e in s.get_last_events(a, limit=1, types=["assistant_message"])] == [5]
@@ -128,9 +131,9 @@ def test_c_idempotent_key():
         assert s.emit_event(sid, "tool_call", {"calls": [1]}, key="msg:1") is None
         assert s.count_events(sid) == n0 + 1
         other = s.create_session("o", user_id=U).id
-        assert s.emit_event(other, "tool_call", {}, key="msg:1") is not None      # key 只在会话内唯一
+        assert s.emit_event(other, "tool_call", {}, key="msg:1") is not None  # key 只在会话内唯一
         assert s.emit_event(sid, "tool_call", {}, key=None) is not None
-        assert s.emit_event(sid, "tool_call", {}, key=None) is not None            # 无 key 不去重
+        assert s.emit_event(sid, "tool_call", {}, key=None) is not None  # 无 key 不去重
 
 
 def test_d_pending_cursor():
@@ -141,17 +144,17 @@ def test_d_pending_cursor():
         assert s.get_pending_events(sid) == [] and s.sessions_with_pending() == []
         s.emit_event(sid, "assistant_message", {"text": "x"})
         s.emit_event(sid, "tool_result", {"text": "x"})
-        assert s.get_pending_events(sid) == []                                       # 非 inbound 不算待处理
+        assert s.get_pending_events(sid) == []  # 非 inbound 不算待处理
         q1 = s.emit_event(sid, "user_message", {"text": "q1"})
         q2 = s.emit_event(sid, "approval", {"answer": "Y"})
         assert [e.seq for e in s.get_pending_events(sid)] == [q1, q2]
         assert s.sessions_with_pending() == [sid]
         s.mark_processed(sid, up_to_seq=q1)
         assert [e.seq for e in s.get_pending_events(sid)] == [q2]
-        s.mark_processed(sid, up_to_seq=1)                                           # 游标只前进不后退
+        s.mark_processed(sid, up_to_seq=1)  # 游标只前进不后退
         assert s.get_session(sid).processed_seq == q1
         env.reopen()
-        assert [e.seq for e in env.store.get_pending_events(sid)] == [q2]            # 关闭重开后游标保持
+        assert [e.seq for e in env.store.get_pending_events(sid)] == [q2]  # 关闭重开后游标保持
         env.store.mark_processed(sid)
         assert env.store.get_pending_events(sid) == [] and env.store.sessions_with_pending() == []
         assert env.store.get_session(sid).processed_seq == env.store.last_seq(sid)
@@ -166,12 +169,12 @@ def test_e_turn_state():
         s.save_turn_state(sid, "原话", big)
         ts = s.load_turn_state(sid)
         assert ts.user_text == "原话" and ts.outbox == big
-        s.save_turn_state(sid, None, [])                                              # 覆盖写
+        s.save_turn_state(sid, None, [])  # 覆盖写
         ts = s.load_turn_state(sid)
         assert ts.user_text is None and ts.outbox == []
         s.save_turn_state(sid, "x", big)
         env.reopen()
-        assert env.store.load_turn_state(sid).outbox == big                           # 重启后仍在
+        assert env.store.load_turn_state(sid).outbox == big  # 重启后仍在
         env.store.clear_turn_state(sid)
         assert env.store.load_turn_state(sid) is None
 
@@ -184,16 +187,16 @@ def test_f_search():
         s.emit_event(a, "expert_report", {"expert": "MapAgent", "task": "天气", "text": "台北今天晴 25度 100% 湿度_低"})
         s.emit_event(b, "user_message", {"text": "查一下台南的菜谱"})
         assert len(s.search_events("查一下", user_id=U)) == 2
-        assert len(s.search_events("查一下 天气", user_id=U)) == 1                               # 多关键词 AND
-        assert len(s.search_events("taipei", user_id=U)) == 1                                   # 大小写不敏感
-        assert len(s.search_events("台北 晴", user_id=U)) == 1                                   # 中文
-        assert len(s.search_events("100%", user_id=U)) == 1 and len(s.search_events("%", user_id=U)) == 1   # % 被转义
+        assert len(s.search_events("查一下 天气", user_id=U)) == 1  # 多关键词 AND
+        assert len(s.search_events("taipei", user_id=U)) == 1  # 大小写不敏感
+        assert len(s.search_events("台北 晴", user_id=U)) == 1  # 中文
+        assert len(s.search_events("100%", user_id=U)) == 1 and len(s.search_events("%", user_id=U)) == 1  # % 被转义
         assert len(s.search_events("湿度_低", user_id=U)) == 1 and len(s.search_events("湿度_高", user_id=U)) == 0
-        assert len(s.search_events("_", user_id=U)) == 1                                         # _ 被转义，不当作通配符
-        assert len(s.search_events("查一下", session_id=b, user_id=U)) == 1                      # 限定会话
+        assert len(s.search_events("_", user_id=U)) == 1  # _ 被转义，不当作通配符
+        assert len(s.search_events("查一下", session_id=b, user_id=U)) == 1  # 限定会话
         assert s.search_events("", session_id=a, user_id=U) == [] and s.search_events("   ", user_id=U) == []
         res = s.search_events("查一下", limit=1, user_id=U)
-        assert len(res) == 1 and res[0].session_id == b                               # 最新优先
+        assert len(res) == 1 and res[0].session_id == b  # 最新优先
         assert len(s.search_events("台北", types=["user_message"], user_id=U)) == 0
 
 
@@ -209,7 +212,7 @@ def test_g_reopen_integrity():
         assert [(e.seq, e.type, e.payload) for e in s2.get_events(sid, limit=100)] == before
         assert s2.get_active_session_id(user_id=U) == sid
         assert s2.emit_event(sid, "user_message", {"text": "继续"}) == len(before) + 1
-        assert s2._conn.execute("PRAGMA user_version").fetchone()[0] == 3       # schema v3（多用户 + 会话归档）
+        assert s2._conn.execute("PRAGMA user_version").fetchone()[0] == 3  # schema v3（多用户 + 会话归档）
         assert s2._conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
 
 
@@ -245,10 +248,10 @@ def test_i_delete_session():
         assert s.delete_session(b) is True
         assert s.get_session(b) is None and s.get_events(b) == [] and s.load_turn_state(b) is None
         assert s.search_events("keep", user_id=U) == []
-        assert s.get_active_session_id(user_id=U) == a                                          # 指针回落
+        assert s.get_active_session_id(user_id=U) == a  # 指针回落
         assert s.delete_session("nope") is False
         s.delete_session(a)
-        new = s.get_active_session_id(user_id=U)                                                # 全删后自动建默认会话
+        new = s.get_active_session_id(user_id=U)  # 全删后自动建默认会话
         assert new not in (a, b) and s.count_sessions() == 1
 
 
@@ -280,10 +283,10 @@ def test_j_mirror_messages():
         types = [e.type for e in evs]
         assert n == len(evs) == 3 and types == ["tool_call", "expert_report", "tool_result"], types
         tc = evs[0].payload["calls"]
-        assert [c["name"] for c in tc] == ["get_current_time"], tc                       # task/write_todos/会话工具被跳过
+        assert [c["name"] for c in tc] == ["get_current_time"], tc  # task/write_todos/会话工具被跳过
         er = evs[1].payload
         assert er["expert"] == "MapAgent" and er["task"] == "查台北天气" and "晴 25度" in er["text"], er
-        assert "[图片已省略]" in er["text"] and "base64" not in er["text"]                # data URI 被清洗
+        assert "[图片已省略]" in er["text"] and "base64" not in er["text"]  # data URI 被清洗
         assert evs[2].payload["name"] == "get_current_time" and evs[2].payload["text"] == "2026-11-07"
         blob = json.dumps([e.payload for e in evs], ensure_ascii=False)
         assert "long_term_memory" not in blob and "台北今天晴" not in blob and "回溯结果" not in blob
@@ -295,7 +298,9 @@ def test_j_mirror_messages():
         sid2 = s.create_session("j2", user_id=U).id
         session_log.mirror_messages(s, sid2, _mk_msgs(big=True))
         rep = [e for e in s.get_events(sid2, limit=100) if e.type == "expert_report"][0].payload
-        assert rep.get("truncated") is True and len(rep["text"]) < config.SESSION_EVENT_TEXT_MAX_CHARS + 100, len(rep["text"])
+        assert rep.get("truncated") is True and len(rep["text"]) < config.SESSION_EVENT_TEXT_MAX_CHARS + 100, len(
+            rep["text"]
+        )
         # tool_call 缺 message.id 时退化为 tool_call id 拼接，仍幂等
         m = AIMessage(content="", tool_calls=[{"name": "foo", "args": {"a": 1}, "id": "zzz"}])
         m.id = None
@@ -314,7 +319,7 @@ def test_k_session_tools():
     with _Env() as env:
         s = env.store
         a = s.create_session("天气会话", user_id=U).id
-        b = s.create_session("菜谱会话", user_id=U).id                                             # 活动会话 = b
+        b = s.create_session("菜谱会话", user_id=U).id  # 活动会话 = b
         for i in range(25):
             s.emit_event(a, "user_message", {"text": f"A消息{i} 台北天气"})
         s.emit_event(b, "user_message", {"text": "B消息 红烧肉怎么做"})
@@ -323,24 +328,26 @@ def test_k_session_tools():
         names = [t.name for t in session_tools.TOOLS]
         assert names == ["get_session_events", "search_session_history"], names
         for t in session_tools.TOOLS:
-            assert "config" not in t.get_input_schema().model_json_schema().get("properties", {}), "config 不应出现在工具 schema"
+            assert "config" not in t.get_input_schema().model_json_schema().get("properties", {}), (
+                "config 不应出现在工具 schema"
+            )
             assert t.description.strip()
 
         g = session_tools.get_session_events
         # 会话解析优先级：参数 > RunnableConfig.thread_id > 活动会话
         assert "A消息" in g.invoke({"session_id": a[:8]}, config=_cfg(b))
         assert "A消息" in g.invoke({}, config=_cfg(a))
-        assert "B消息" in g.invoke({}, config=_cfg())                                  # 只有 user_id → 该用户的活动会话 b
-        out = g.invoke({"session_id": a})                                              # 没有 user_id：拒绝，不回落到活动会话或 owner
+        assert "B消息" in g.invoke({}, config=_cfg())  # 只有 user_id → 该用户的活动会话 b
+        out = g.invoke({"session_id": a})  # 没有 user_id：拒绝，不回落到活动会话或 owner
         assert "无法确定当前用户" in out and "A消息" not in out and "B消息" not in out, out
-        out = g.invoke({}, config={"configurable": {"thread_id": a}})                  # 只有 thread_id 也不行
+        out = g.invoke({}, config={"configurable": {"thread_id": a}})  # 只有 thread_id 也不行
         assert "无法确定当前用户" in out and "A消息" not in out, out
         # start_seq<=0 取最新 N 条；>=1 向后切片
         out = g.invoke({"start_seq": 0, "limit": 3, "session_id": a}, config=_cfg())
         assert "A消息24" in out and "A消息22" in out and "A消息21" not in out, out
         out = g.invoke({"start_seq": 3, "limit": 2, "session_id": a}, config=_cfg())
         assert "#3 " in out and "#4 " in out and "#5 " not in out and "start_seq=5" in out, out
-        assert "A消息1 " in out and "A消息2 " in out and "A消息0" not in out, out      # seq1=session_created, seq3=A消息1
+        assert "A消息1 " in out and "A消息2 " in out and "A消息0" not in out, out  # seq1=session_created, seq3=A消息1
         # limit 上限 20
         out = g.invoke({"start_seq": 1, "limit": 999, "session_id": a}, config=_cfg())
         assert out.count("\n#") + (1 if "\n#" not in out and "#1 " in out else 0) <= 20, out.count("\n#")
@@ -361,7 +368,7 @@ def test_k_session_tools():
         assert len(out) <= config.SESSION_TOOL_OUTPUT_MAX_CHARS + 400, len(out)
         # 异常转文本
         assert "找不到会话" in g.invoke({"session_id": "nope"}, config=_cfg())
-        s.close()                                                                       # 底层故障：不抛，转文本
+        s.close()  # 底层故障：不抛，转文本
         out = g.invoke({"session_id": a}, config=_cfg())
         assert "失败" in out, out
 
@@ -371,22 +378,26 @@ def test_k2_search_tool():
         s = env.store
         a = s.create_session("天气会话", user_id=U).id
         b = s.create_session("菜谱会话", user_id=U).id
-        s.emit_event(a, "expert_report", {"expert": "MapAgent", "task": "天气", "text": "台北今天晴，气温 25 度，适合出门"})
+        s.emit_event(
+            a, "expert_report", {"expert": "MapAgent", "task": "天气", "text": "台北今天晴，气温 25 度，适合出门"}
+        )
         s.emit_event(b, "user_message", {"text": "红烧肉怎么做"})
         f = session_tools.search_session_history
         out = f.invoke({"query": "气温"}, config=_cfg())
         assert a[:8] in out and "天气会话" in out and "MapAgent" in out and "气温" in out, out
         assert b[:8] not in out
-        assert "红烧肉" in f.invoke({"query": "红烧肉"}, config=_cfg())                                 # 默认跨会话
-        assert "没有找到" in f.invoke({"query": "红烧肉", "session_id": a}, config=_cfg())                # 限定会话
+        assert "红烧肉" in f.invoke({"query": "红烧肉"}, config=_cfg())  # 默认跨会话
+        assert "没有找到" in f.invoke({"query": "红烧肉", "session_id": a}, config=_cfg())  # 限定会话
         assert "红烧肉" in f.invoke({"query": "红烧肉", "session_id": b[:8]}, config=_cfg())
-        assert "没有找到" in f.invoke({"query": "火星基地"}, config=_cfg()) and "换个关键词" in f.invoke({"query": "火星基地"}, config=_cfg())
-        ov = f.invoke({"query": ""}, config=_cfg())                                                     # 空 query → 概览
+        assert "没有找到" in f.invoke({"query": "火星基地"}, config=_cfg()) and "换个关键词" in f.invoke(
+            {"query": "火星基地"}, config=_cfg()
+        )
+        ov = f.invoke({"query": ""}, config=_cfg())  # 空 query → 概览
         assert "天气会话" in ov and "菜谱会话" in ov and "轮" in ov, ov
         out = f.invoke({"query": "台北 晴", "limit": 99}, config=_cfg())
         assert a[:8] in out
         assert "找不到会话" in f.invoke({"query": "x", "session_id": "nope"}, config=_cfg())
-        out = f.invoke({"query": "气温"})                                              # 没有 user_id：拒绝，不搜任何会话
+        out = f.invoke({"query": "气温"})  # 没有 user_id：拒绝，不搜任何会话
         assert "无法确定当前用户" in out and "气温" not in out, out
         assert "无法确定当前用户" in f.invoke({"query": ""})
 

@@ -17,7 +17,7 @@ from app.utils import schedule_time
 from app.utils.identity import OWNER_USER_ID, Identity
 
 DISABLED_TEXT = "定时任务功能未启用。"
-ADMIN_ONLY_TEXT = "该命令仅管理员可用"          # 与 chat_service 里管理员命令的固定回复一致
+ADMIN_ONLY_TEXT = "该命令仅管理员可用"  # 与 chat_service 里管理员命令的固定回复一致
 LIST_MAX_ROWS = 50
 _ERROR_TEXT = "定时任务功能暂时出错，请稍后再试。"
 
@@ -100,8 +100,11 @@ def _list_all(store) -> str:
         lines.append(schedule_time.format_job_line(i, job, who=who))
     if len(jobs) > LIST_MAX_ROWS:
         lines.append(f"（另有 {len(jobs) - LIST_MAX_ROWS} 个任务没有显示）")
-    return ("所有用户的定时任务（共 %d 个）：\n" % len(jobs)) + "\n".join(lines) \
+    return (
+        ("所有用户的定时任务（共 %d 个）：\n" % len(jobs))
+        + "\n".join(lines)
         + "\n对别人的任务请用编号前缀：/tasks rm <编号前缀>、/tasks pause <编号前缀>、/tasks resume <编号前缀>。"
+    )
 
 
 def _need_ref(sub: str, rest: str) -> str:

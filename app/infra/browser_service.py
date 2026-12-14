@@ -22,6 +22,7 @@ def _redact_key(text: str, key: str) -> str:
         return text.replace(key, "***")
     return text
 
+
 async def init_browser():
     """
     初始化浏览器实例并保留上下文
@@ -43,7 +44,7 @@ async def init_browser():
             _browser = Browser(
                 headless=False,  # 强制可见模式
                 user_data_dir=user_data_dir,
-                args=["--disable-blink-features=AutomationControlled"]
+                args=["--disable-blink-features=AutomationControlled"],
             )
             # 显式启动浏览器进程
             await _browser.start()
@@ -69,6 +70,7 @@ async def close_browser() -> None:
         finally:
             _browser = None
 
+
 # browser_service.py
 
 BROWSER_ACTION_RULES = (
@@ -80,11 +82,13 @@ BROWSER_ACTION_RULES = (
     "3. 【处理弹窗】：上传完封面或勾选协议时，网页常会弹出“确认/确定”的蒙版遮罩弹窗。你必须优先寻找并点击该弹窗中的“确定”按钮（若点击失效，用 JS evaluate 强行清除或点击），直到弹窗彻底消失，才能去操作底部的后续按钮（如“提交稿件”）。"
 )
 
+
 def _build_browser_llm():
     """按显式 provider 构造 browser_use 自己的模型客户端（非 LangChain 接口）。"""
     provider = config.BROWSER_VLM_PROVIDER
     if provider == "magpie":
         from browser_use.llm.anthropic.chat import ChatAnthropic
+
         return ChatAnthropic(
             model=config.BROWSER_VLM_MODEL,
             api_key=config.MAGPIE_API_KEY,
@@ -95,6 +99,7 @@ def _build_browser_llm():
         )
     if provider == "gemini":
         from browser_use.llm.google.chat import ChatGoogle
+
         return ChatGoogle(
             model=config.BROWSER_VLM_MODEL,
             api_key=config.GEMINI_API_KEY,
@@ -135,6 +140,7 @@ async def run_browser_task(task_description: str) -> str:
 
         # ── 🛡️ 路径绝对化与安全白名单升级 ──
         import re
+
         workspace_raw = config.WORKSPACE_DIR
         workspace_abs = await asyncio.to_thread(os.path.abspath, workspace_raw)
 
@@ -153,7 +159,7 @@ async def run_browser_task(task_description: str) -> str:
         cleaned_paths = []
         for p in set(available_paths):
             if isinstance(p, str):
-                cleaned_paths.extend([p, p.replace('/', '\\'), p.replace('\\', '/')])
+                cleaned_paths.extend([p, p.replace("/", "\\"), p.replace("\\", "/")])
 
         final_whitelist = list(set(cleaned_paths))
 
@@ -174,9 +180,11 @@ async def run_browser_task(task_description: str) -> str:
         return "Browser task completed, but no specific text was returned."
     except Exception as e:
         import traceback
+
         error_msg = f"BrowserAgent 执行失败: {str(e)}"
         print(f"\n[BrowserAgent Error]\n{traceback.format_exc()}")
         return error_msg
+
 
 async def fetch_generic_webpage_content(url: str) -> str:
     """使用 Tavily Extract API 云端提取网页 Markdown 内容 (L1)"""
@@ -253,5 +261,3 @@ async def fetch_generic_webpage_content(url: str) -> str:
     except Exception as e:
         safe_err = _redact_key(str(e), api_key)
         return f"Error: 网页内容提取请求异常: {safe_err}"
-
-

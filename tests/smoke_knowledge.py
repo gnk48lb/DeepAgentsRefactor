@@ -10,6 +10,7 @@ tests/smoke_knowledge.py
   F reranker 阈值过滤与不可用降级
 所有数据写入临时目录:通过改写 config 属性重定向路径,同时验证"路径只来自 config 常量"。
 """
+
 import hashlib
 import os
 import random
@@ -54,7 +55,7 @@ from app.infra.milvus_client import get_client  # noqa: E402
 from app.knowledge import knowledge_base, search  # noqa: E402
 from app.memory import store  # noqa: E402
 
-models._cache["embeddings"] = _FakeEmbeddings()   # 绕过惰性工厂,不触发任何网络请求
+models._cache["embeddings"] = _FakeEmbeddings()  # 绕过惰性工厂,不触发任何网络请求
 
 
 def _count(collection: str) -> int:
@@ -71,10 +72,11 @@ _STATE = {}
 
 
 def test_a_build():
-    _write(os.path.join(config.SOURCE_DIR, "recipe.md"),
-           "# 红烧肉\n## 食材\n五花肉 冰糖 生抽 老抽 八角\n## 做法\n先焯水再炒糖色，小火慢炖一个小时。\n")
-    _write(os.path.join(config.SOURCE_DIR, "game.md"),
-           "# 艾尔登法环\n## Boss\n女武神玛莲妮亚 弹反 水鸟乱舞 需要躲避\n")
+    _write(
+        os.path.join(config.SOURCE_DIR, "recipe.md"),
+        "# 红烧肉\n## 食材\n五花肉 冰糖 生抽 老抽 八角\n## 做法\n先焯水再炒糖色，小火慢炖一个小时。\n",
+    )
+    _write(os.path.join(config.SOURCE_DIR, "game.md"), "# 艾尔登法环\n## Boss\n女武神玛莲妮亚 弹反 水鸟乱舞 需要躲避\n")
     knowledge_base.init_knowledge_base()
     n = _count(config.KNOWLEDGE_COLLECTION_NAME)
     assert n >= 2, f"入库片段数异常: {n}"
@@ -83,7 +85,10 @@ def test_a_build():
 
 
 def test_b_incremental():
-    _write(os.path.join(config.PENDING_DIR, "extra.md"), "# 增量文档\n这是一篇通过 pending 目录增量入库的文章，讲述量子纠缠。\n")
+    _write(
+        os.path.join(config.PENDING_DIR, "extra.md"),
+        "# 增量文档\n这是一篇通过 pending 目录增量入库的文章，讲述量子纠缠。\n",
+    )
     knowledge_base.process_incremental_knowledge()
     assert _count(config.KNOWLEDGE_COLLECTION_NAME) > _STATE["n"], "增量文档未入库"
     assert not os.listdir(config.PENDING_DIR), "pending 目录应已清空"
@@ -104,7 +109,9 @@ def test_d_memory():
     store.init_memory_collection()
     coll = store.collection_name("owner")
     store.add_memory("用户家住在台北市信义区市府路1号", evidence="台北市信义区市府路1号", user_id="owner")
-    store.add_memory("用户家住在台北市信义区市府路1号", evidence="台北市信义区市府路1号", user_id="owner")          # 相同文本:幂等检查跳过,不重复写入
+    store.add_memory(
+        "用户家住在台北市信义区市府路1号", evidence="台北市信义区市府路1号", user_id="owner"
+    )  # 相同文本:幂等检查跳过,不重复写入
     assert _count(coll) == 1, "相同文本不重复写入失败"
     store.add_memory("用户对海鲜严重过敏", evidence="海鲜严重过敏", user_id="owner")
     assert _count(coll) == 2
@@ -119,6 +126,7 @@ def test_e_idempotent():
 
 def test_f_reranker_threshold_and_fallback():
     from app.tools.knowledge_tools import is_below_threshold, rag
+
     orig_reranker = models._cache.get("reranker")
     orig_threshold = config.RAG_MIN_RERANK_SCORE
     try:
@@ -137,7 +145,9 @@ def test_f_reranker_threshold_and_fallback():
 
         models._cache["reranker"] = LowScoreReranker()
         res_low = rag.invoke({"query": "女武神"})
-        assert res_low == "No relevant information found in the knowledge base.", f"低于阈值应返回无相关提示，实际: {res_low}"
+        assert res_low == "No relevant information found in the knowledge base.", (
+            f"低于阈值应返回无相关提示，实际: {res_low}"
+        )
 
         # 3. 注入高于阈值的假 reranker
         class HighScoreReranker:
@@ -146,7 +156,9 @@ def test_f_reranker_threshold_and_fallback():
 
         models._cache["reranker"] = HighScoreReranker()
         res_high = rag.invoke({"query": "女武神"})
-        assert "女武神" in str(res_high) and res_high != "No relevant information found in the knowledge base.", f"高于阈值应返回上下文，实际: {res_high}"
+        assert "女武神" in str(res_high) and res_high != "No relevant information found in the knowledge base.", (
+            f"高于阈值应返回上下文，实际: {res_high}"
+        )
 
         # 4. 注入抛出 RerankerUnavailable 的假 reranker
         class UnavailableReranker:
@@ -155,7 +167,9 @@ def test_f_reranker_threshold_and_fallback():
 
         models._cache["reranker"] = UnavailableReranker()
         res_unavail = rag.invoke({"query": "女武神"})
-        assert "女武神" in str(res_unavail) and res_unavail != "No relevant information found in the knowledge base.", f"Reranker不可用时应退回输入顺序且不被误判为无相关，实际: {res_unavail}"
+        assert "女武神" in str(res_unavail) and res_unavail != "No relevant information found in the knowledge base.", (
+            f"Reranker不可用时应退回输入顺序且不被误判为无相关，实际: {res_unavail}"
+        )
 
     finally:
         config.RAG_MIN_RERANK_SCORE = orig_threshold
@@ -169,11 +183,13 @@ def _cleanup():
     """关闭 Milvus 客户端并释放本地 Lite 服务端句柄后再删临时目录，供旧入口与 pytest 共用。"""
     try:
         from app.infra import milvus_client
+
         milvus_client.close_client()
     except Exception:
         pass
     try:
         from milvus_lite.server_manager import server_manager_instance
+
         server_manager_instance.release_server(config.MILVUS_DB_PATH)
     except Exception:
         pass

@@ -27,9 +27,7 @@ class RequestContext:
     is_scheduled: bool = False
 
 
-_current: contextvars.ContextVar[RequestContext | None] = contextvars.ContextVar(
-    "request_context", default=None
-)
+_current: contextvars.ContextVar[RequestContext | None] = contextvars.ContextVar("request_context", default=None)
 
 
 def set_request_context(ctx: RequestContext) -> contextvars.Token:

@@ -7,7 +7,10 @@
 import contextvars
 
 _outbox: contextvars.ContextVar[list | None] = contextvars.ContextVar("image_outbox", default=None)
-_file_outbox: contextvars.ContextVar[dict | None] = contextvars.ContextVar("file_outbox", default=None)   # name -> {"name", "data", "mime"}
+_file_outbox: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "file_outbox", default=None
+)  # name -> {"name", "data", "mime"}
+
 
 def begin() -> list:
     """处理每条用户消息前调用，返回本轮的图片收集列表（文件发件箱同时清空）。"""
@@ -16,11 +19,13 @@ def begin() -> list:
     _file_outbox.set({})
     return lst
 
+
 def push(item: dict) -> None:
     """没有调用过 begin() 的上下文（旧入口、单元测试）里是空操作。"""
     lst = _outbox.get()
     if lst is not None:
         lst.append(item)
+
 
 def resume(lst: list) -> None:
     """同一条用户请求跨越 HITL 中断时，要把之前的发件箱重新绑定回当前上下文。
@@ -29,10 +34,12 @@ def resume(lst: list) -> None:
     if _file_outbox.get() is None:
         _file_outbox.set({})
 
+
 def current() -> list:
     """返回当前上下文的发件箱列表，没有则返回 []。"""
     lst = _outbox.get()
     return lst if lst is not None else []
+
 
 def push_file(item: dict) -> None:
     """推一个待交付文件；同名先删后插（后者覆盖，并移到末尾）。没有调用过 begin() 的上下文里是空操作。"""
@@ -40,6 +47,7 @@ def push_file(item: dict) -> None:
     if box is not None:
         box.pop(item["name"], None)
         box[item["name"]] = item
+
 
 def current_files() -> list[dict]:
     """本轮待交付的文件（按推入顺序），没有则返回 []。"""

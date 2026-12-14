@@ -88,6 +88,7 @@ def routed():
 
 def case(number: int, description: str):
     """装饰器：运行一个步骤，打印 PASS / FAIL，失败不中断其余步骤。"""
+
     def deco(fn):
         def run():
             print(f"\n[Case {number}] {description}")
@@ -103,8 +104,10 @@ def case(number: int, description: str):
                 if os.environ.get("LIVE_MODAL_TRACE"):
                     traceback.print_exc()
                 results.append((number, description, False, detail))
+
         run.number = number
         return run
+
     return deco
 
 
@@ -120,8 +123,11 @@ def raw_sandbox(modal, tag_role: str):
     """直接探 SDK 用的“原始沙箱”：同样的镜像与资源护栏，timeout=300、idle_timeout=60，带 svc=gnk48 标签（漏了也能被管理脚本看到）。"""
     app = modal.App.lookup(config.MODAL_APP_NAME, create_if_missing=True)
     return modal.Sandbox.create(
-        "sleep", "infinity",
-        **modal_sandbox.sandbox_create_kwargs(modal, app, tags={"svc": "gnk48", "role": tag_role}, timeout=300, idle_timeout=60),
+        "sleep",
+        "infinity",
+        **modal_sandbox.sandbox_create_kwargs(
+            modal, app, tags={"svc": "gnk48", "role": tag_role}, timeout=300, idle_timeout=60
+        ),
     ), app
 
 
@@ -155,7 +161,13 @@ def run_steps(include_slow: bool) -> None:
     @case(3, "环境核对（Python / root / 目录 / 没有任何凭证类环境变量）")
     def c3():
         with _Ctx(sessions["main"]):
-            out = routed().execute("python --version; id -u; pwd; echo $HOME; touch /work/outputs/.w && rm /work/outputs/.w && echo writable").output
+            out = (
+                routed()
+                .execute(
+                    "python --version; id -u; pwd; echo $HOME; touch /work/outputs/.w && rm /work/outputs/.w && echo writable"
+                )
+                .output
+            )
             assert "Python 3.13" in out and "\n0\n" in out and "/work" in out and "writable" in out, out
             names = routed().execute("env | cut -d= -f1").output.split()
             print(f"  环境变量名: {', '.join(sorted(names))}")
@@ -219,7 +231,11 @@ def run_steps(include_slow: bool) -> None:
         )
         with _Ctx(sessions["main"]):
             res = routed().run_python(code)
-            assert res.exit_code == 0 and len(res.images) == 1 and res.images[0].name == "a.png", (res.exit_code, res.stderr[-200:], res.notes)
+            assert res.exit_code == 0 and len(res.images) == 1 and res.images[0].name == "a.png", (
+                res.exit_code,
+                res.stderr[-200:],
+                res.notes,
+            )
             assert res.images[0].data[:8] == b"\x89PNG\r\n\x1a\n"
             assert routed().collect_new_outputs().images == []
 
@@ -228,7 +244,9 @@ def run_steps(include_slow: bool) -> None:
         mb = int(config.MODAL_MEMORY_MB_LIMIT * 1.5)
         with _Ctx(sessions["main"]):
             routed().execute("echo marker > /work/oom_marker.txt")
-            res = routed().run_python(f"buf = bytearray({mb} * 1024 * 1024)\nfor i in range(0, len(buf), 4096):\n    buf[i] = 1\nprint('allocated')")
+            res = routed().run_python(
+                f"buf = bytearray({mb} * 1024 * 1024)\nfor i in range(0, len(buf), 4096):\n    buf[i] = 1\nprint('allocated')"
+            )
             measure("oom_exit_code", res.exit_code)
             print(f"  notes: {res.notes}")
             after = routed().execute("echo alive; cat /work/oom_marker.txt")
@@ -236,7 +254,10 @@ def run_steps(include_slow: bool) -> None:
             measure("oom_sandbox_survives", survives)
             measure("oom_work_survives", "marker" in after.output)
 
-    @case(8, "软杀实测：中断耗时、被中断命令的结果、之后 exec 通道是否正常（连续 3 轮）；terminate 模式与重建耗时；terminate 后读流的行为")
+    @case(
+        8,
+        "软杀实测：中断耗时、被中断命令的结果、之后 exec 通道是否正常（连续 3 轮）；terminate 模式与重建耗时；terminate 后读流的行为",
+    )
     def c8():
         uid = _Ctx(sessions["main"]).user_id
         results_soft = []
@@ -307,9 +328,14 @@ def run_steps(include_slow: bool) -> None:
     @case(9, "网络（与 MODAL_BLOCK_NETWORK 对照）与 pip")
     def c9():
         with _Ctx(sessions["main"]):
-            r = routed().execute("python -c \"import urllib.request; print(urllib.request.urlopen('https://pypi.org', timeout=10).status)\"")
+            r = routed().execute(
+                "python -c \"import urllib.request; print(urllib.request.urlopen('https://pypi.org', timeout=10).status)\""
+            )
             reachable = r.exit_code == 0 and "200" in r.output
-            measure("network", f"{'reachable' if reachable else 'blocked_or_failed'};MODAL_BLOCK_NETWORK={config.MODAL_BLOCK_NETWORK}")
+            measure(
+                "network",
+                f"{'reachable' if reachable else 'blocked_or_failed'};MODAL_BLOCK_NETWORK={config.MODAL_BLOCK_NETWORK}",
+            )
             assert routed().execute("pip --version").exit_code == 0
 
     @case(10, "池护栏：同一用户开 3 个会话（上限 2）→ 驱逐最久空闲的")
@@ -332,11 +358,14 @@ def run_steps(include_slow: bool) -> None:
         records = [json.loads(line) for line in text.splitlines() if line.strip()]
         assert records and all({"ts", "event", "u", "s"} <= set(r) for r in records)
         user_id = _Ctx("x").user_id
-        assert user_id not in text and "live-main" not in text and "live-e1" not in text, "审计日志里不得出现明文用户 / 会话 ID"
+        assert user_id not in text and "live-main" not in text and "live-e1" not in text, (
+            "审计日志里不得出现明文用户 / 会话 ID"
+        )
         assert not _TOKEN_SHAPE.search(text), "审计日志里不得出现令牌形状"
         print(f"  {len(records)} 条记录，事件: {sorted({r['event'] for r in records})}")
 
     if include_slow:
+
         @case(12, "（--slow）空闲回收：等 MODAL_IDLE_TIMEOUT_SECONDS + 30 秒后再执行")
         def c12():
             with _Ctx("live-idle"):

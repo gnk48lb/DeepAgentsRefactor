@@ -64,11 +64,11 @@ class MediaGraphRetriever:
 
         merged_candidates = {}
         for c in graph_candidates:
-            if c['code'] not in merged_candidates:
-                merged_candidates[c['code']] = c
+            if c["code"] not in merged_candidates:
+                merged_candidates[c["code"]] = c
         for c in vector_candidates:
-            if c['code'] not in merged_candidates:
-                merged_candidates[c['code']] = c
+            if c["code"] not in merged_candidates:
+                merged_candidates[c["code"]] = c
 
         candidate_list = list(merged_candidates.values())
         logger.info(f"Merged candidate pool size: {len(candidate_list)}")
@@ -76,21 +76,21 @@ class MediaGraphRetriever:
         if not candidate_list:
             return "未能检索到相关作品。"
 
-        texts_for_rerank = [c['text'] for c in candidate_list]
+        texts_for_rerank = [c["text"] for c in candidate_list]
         top_k = 10
         best_hits = rerank_candidates(query, texts_for_rerank, candidate_list, top_k=top_k)
 
         output = []
         for _score, hit in best_hits:
-            actresses = hit.get('actresses', '')
-            actors = hit.get('actors', '')
+            actresses = hit.get("actresses", "")
+            actors = hit.get("actors", "")
             people = actresses
             if actors:
                 people += f", {actors}" if people else actors
 
-            code = hit.get('code', '未知')
-            title = hit.get('title', '未知')
-            tags = hit.get('tags', '')
+            code = hit.get("code", "未知")
+            title = hit.get("title", "未知")
+            tags = hit.get("tags", "")
 
             output.append(f"- **{code}**: {title} | 主要演员: {people} | 标签: {tags}")
 
@@ -126,7 +126,7 @@ class MediaGraphRetriever:
                     res = self.client.query(
                         collection_name=self.collection_name,
                         filter=expr,
-                        output_fields=["code", "title", "actresses", "actors", "tags", "text"]
+                        output_fields=["code", "title", "actresses", "actors", "tags", "text"],
                     )
                     for r in res:
                         candidates.append(r)
@@ -140,20 +140,22 @@ class MediaGraphRetriever:
             bm25_model=models.av_bm25_ef,
             output_fields=["code", "title", "actresses", "actors", "tags", "text"],
             limit=15,
-            embeddings_impl=models.av_embeddings
+            embeddings_impl=models.av_embeddings,
         )
 
         candidates = []
         for hit in results:
-            entity = hit.get('entity', {}) if isinstance(hit, dict) else hit.entity
-            candidates.append({
-                "code": entity.get("code", ""),
-                "title": entity.get("title", ""),
-                "actresses": entity.get("actresses", ""),
-                "actors": entity.get("actors", ""),
-                "tags": entity.get("tags", ""),
-                "text": entity.get("text", "")
-            })
+            entity = hit.get("entity", {}) if isinstance(hit, dict) else hit.entity
+            candidates.append(
+                {
+                    "code": entity.get("code", ""),
+                    "title": entity.get("title", ""),
+                    "actresses": entity.get("actresses", ""),
+                    "actors": entity.get("actors", ""),
+                    "tags": entity.get("tags", ""),
+                    "text": entity.get("text", ""),
+                }
+            )
         return candidates
 
 
@@ -180,6 +182,3 @@ def get_media_retriever() -> MediaGraphRetriever:
         else:
             retriever.close()
         return retriever
-
-
-

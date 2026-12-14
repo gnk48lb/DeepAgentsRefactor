@@ -9,6 +9,7 @@ tests/smoke_multiuser.py
 记忆隔离在 smoke_memory.py（10~12）、双图编排与 member 提示词在 smoke_orchestrator.py（E~H）、
 chat_service 并发与命令在 smoke_chat_service.py、SQL 加固在 smoke_units.py。
 """
+
 import asyncio
 import dataclasses
 import json
@@ -70,7 +71,7 @@ from app.utils.identity import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-OPENID = "A1B2C3D4E5F60718"        # 16 位，贴近真实 user_openid 的形状
+OPENID = "A1B2C3D4E5F60718"  # 16 位，贴近真实 user_openid 的形状
 OPENID_2 = "ZZ99YY88XX77WW66"
 
 
@@ -102,6 +103,7 @@ class _OwnerIds:
 # 组 1：身份与请求上下文
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_1_resolve_platform_user():
     """1.1 格式校验与 owner 映射。"""
     with _OwnerIds({OPENID}):
@@ -113,11 +115,26 @@ def test_1_resolve_platform_user():
         assert not resolve_platform_user(OPENID).is_owner, "OWNER_USER_IDS 为空时没有任何平台用户是 owner"
 
     bad = [
-        "", "a" * 7, "a" * 65, "abc-defgh1", "abc defgh1", " " + "a" * 8, "a" * 8 + " ",
-        "a" * 8 + "\n", "\n" + "a" * 8, "a" * 8 + "\r\n",           # re.match + $ 会放过末尾换行，必须用 fullmatch
-        'abc"defgh', "abc'defgh1", "abc;defgh1", "owner", "cli-alt12345",
-        "１２３４５６７８", "中文用户标识符号啊啊",                       # 全角数字 / 非 ASCII
-        None, 12345678, b"abcdefgh",
+        "",
+        "a" * 7,
+        "a" * 65,
+        "abc-defgh1",
+        "abc defgh1",
+        " " + "a" * 8,
+        "a" * 8 + " ",
+        "a" * 8 + "\n",
+        "\n" + "a" * 8,
+        "a" * 8 + "\r\n",  # re.match + $ 会放过末尾换行，必须用 fullmatch
+        'abc"defgh',
+        "abc'defgh1",
+        "abc;defgh1",
+        "owner",
+        "cli-alt12345",
+        "１２３４５６７８",
+        "中文用户标识符号啊啊",  # 全角数字 / 非 ASCII
+        None,
+        12345678,
+        b"abcdefgh",
     ]
     for raw in bad:
         _raises(ValueError, resolve_platform_user, raw)
@@ -145,11 +162,34 @@ def test_3_validate_user_id():
     for ok in ("owner", OPENID, "a" * 8, "a" * 64, "cli-alt1", "cli-A_b_9", "cli-" + "x" * 32, "ownerxyz1"):
         assert validate_user_id(ok) == ok
     bad = [
-        "", "Owner", "OWNER", "owner ", " owner", "owner\n", "owner\x00",
-        'abc"defgh', "abc'defgh1", "a b c d e f g h", "abcdefg", "a" * 65, "a" * 8 + "\n",
-        "cli-", "cli-a b", "cli-" + "x" * 33, "CLI-alt1", "cli--alt1", "cli-alt1\n", "cli-alt-1",
-        "x;DROP", "id == 1 or 1==1", "owner' or '1'=='1", "user_memory_v2_u_",
-        None, 1, b"owner", ["owner"],
+        "",
+        "Owner",
+        "OWNER",
+        "owner ",
+        " owner",
+        "owner\n",
+        "owner\x00",
+        'abc"defgh',
+        "abc'defgh1",
+        "a b c d e f g h",
+        "abcdefg",
+        "a" * 65,
+        "a" * 8 + "\n",
+        "cli-",
+        "cli-a b",
+        "cli-" + "x" * 33,
+        "CLI-alt1",
+        "cli--alt1",
+        "cli-alt1\n",
+        "cli-alt-1",
+        "x;DROP",
+        "id == 1 or 1==1",
+        "owner' or '1'=='1",
+        "user_memory_v2_u_",
+        None,
+        1,
+        b"owner",
+        ["owner"],
     ]
     for raw in bad:
         _raises(ValueError, validate_user_id, raw)
@@ -170,7 +210,7 @@ def test_5_request_context():
     """1.5 require_request_context / require_owner：失败即关闭，嵌套与异常路径都能还原。"""
     assert get_request_context() is None
     _raises(RuntimeError, require_request_context)
-    _raises(RuntimeError, require_owner)            # 没有上下文是 RuntimeError，不是 PermissionError（后者会被当成“是 member”）
+    _raises(RuntimeError, require_owner)  # 没有上下文是 RuntimeError，不是 PermissionError（后者会被当成“是 member”）
 
     with owner_context("s1") as c:
         assert get_request_context() is c and c.user_id == "owner" and c.is_owner and c.session_id == "s1"
@@ -178,7 +218,7 @@ def test_5_request_context():
         with member_context("member001", "s2") as m:
             assert get_request_context() is m and require_request_context() is m
             _raises(PermissionError, require_owner)
-        assert get_request_context() is c            # 内层退出后还原外层
+        assert get_request_context() is c  # 内层退出后还原外层
     assert get_request_context() is None
 
     try:
@@ -235,7 +275,7 @@ def _config_probe(env_extra: dict) -> list:
         [sys.executable, "-c", code], env=env, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8"
     )
     assert res.returncode == 0, res.stderr
-    return res.stdout.splitlines()          # 不能 strip：第一行（OWNER_USER_IDS）可能是空串
+    return res.stdout.splitlines()  # 不能 strip：第一行（OWNER_USER_IDS）可能是空串
 
 
 def test_7_config_parsing():
@@ -243,7 +283,9 @@ def test_7_config_parsing():
     assert config._parse_id_set("") == frozenset() and config._parse_id_set(None) == frozenset()
     assert config._parse_id_set(" A1 , ,B2,, A1 ") == frozenset({"A1", "B2"})
 
-    out = _config_probe({"OWNER_USER_IDS": " A1B2C3D4 , ,E5F6G7H8 ", "MAX_CONCURRENT_MEMBER_TURNS": "0", "MEMBER_WELCOME_TEXT": ""})
+    out = _config_probe(
+        {"OWNER_USER_IDS": " A1B2C3D4 , ,E5F6G7H8 ", "MAX_CONCURRENT_MEMBER_TURNS": "0", "MEMBER_WELCOME_TEXT": ""}
+    )
     assert out[0] == "A1B2C3D4,E5F6G7H8" and out[1] == "1" and out[2].strip(), out
     out = _config_probe({"OWNER_USER_IDS": "", "MAX_CONCURRENT_MEMBER_TURNS": "5", "MEMBER_WELCOME_TEXT": "你好呀"})
     assert out == ["", "5", "你好呀"], out
@@ -326,7 +368,14 @@ def _make_v1_db(path: str, sessions=("s1", "s2"), active="s2", with_turn_state=T
         )
         conn.execute(
             "INSERT INTO events(session_id, seq, ts, type, payload, search_text) VALUES (?,?,?,?,?,?)",
-            (sid, 1, 100.0 + i, "user_message", json.dumps({"text": f"旧消息{i} 北京"}, ensure_ascii=False), f"旧消息{i} 北京"),
+            (
+                sid,
+                1,
+                100.0 + i,
+                "user_message",
+                json.dumps({"text": f"旧消息{i} 北京"}, ensure_ascii=False),
+                f"旧消息{i} 北京",
+            ),
         )
         conn.execute(
             "INSERT INTO events(session_id, seq, ts, type, payload, search_text) VALUES (?,?,?,?,?,?)",
@@ -426,9 +475,15 @@ def test_10_migrate_edge_cases():
         def shape(p):
             return (
                 [(r[1], r[2], r[3], r[4]) for r in _raw(p, "PRAGMA table_info(sessions)")],
-                sorted(r[0] for r in _raw(p, "SELECT name FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%'")),
+                sorted(
+                    r[0]
+                    for r in _raw(
+                        p, "SELECT name FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%'"
+                    )
+                ),
                 _raw(p, "PRAGMA user_version")[0][0],
             )
+
         assert shape(fresh) == shape(old), (shape(fresh), shape(old))
 
         # 版本号高于代码支持的版本：仍拒绝打开
@@ -449,7 +504,7 @@ def test_11_migration_is_atomic():
     with _Dir() as d:
         path = os.path.join(d.path, "sessions.db")
         _make_v1_db(path)
-        orig = SessionStore.__dict__["_set_meta_locked"]       # staticmethod 对象本身，恢复时才不会丢掉 staticmethod
+        orig = SessionStore.__dict__["_set_meta_locked"]  # staticmethod 对象本身，恢复时才不会丢掉 staticmethod
 
         def boom(c, key, value):
             raise RuntimeError("模拟迁移中途失败")
@@ -490,7 +545,11 @@ def test_12_user_isolation():
             # 列表与计数
             assert {i.id for i in s.list_sessions(10, user_id=A_USER)} == {a1.id, a2.id}
             assert [i.id for i in s.list_sessions(10, user_id=B_USER)] == [b1.id]
-            assert s.count_sessions(user_id=A_USER) == 2 and s.count_sessions(user_id=B_USER) == 1 and s.count_sessions() == 4
+            assert (
+                s.count_sessions(user_id=A_USER) == 2
+                and s.count_sessions(user_id=B_USER) == 1
+                and s.count_sessions() == 4
+            )
 
             # get_session：传了 user_id 而不属于该用户 -> None；不传（内部归属查询）才能看到
             assert s.get_session(b1.id, user_id=A_USER) is None
@@ -522,13 +581,21 @@ def test_12_user_isolation():
             assert s.resolve_session(b1.id[:8], user_id=A_USER) is None
             assert s.resolve_session(b1.id.upper(), user_id=A_USER) is None
             assert s.resolve_session(b1.id[:8], user_id=B_USER).id == b1.id
-            assert s.resolve_session(a1.id, user_id=U) is None, "owner 也只在自己的会话里解析（运维走 resolve_session_any）"
+            assert s.resolve_session(a1.id, user_id=U) is None, (
+                "owner 也只在自己的会话里解析（运维走 resolve_session_any）"
+            )
             assert s.resolve_session_any(b1.id).id == b1.id and s.resolve_session_any(a1.id[:10]).id == a1.id
 
             # 多义判断只算自己的：给 A 与 B 各造一个同前缀 id，各自只看到自己的那个
             with s._tx() as c:
-                c.execute("INSERT INTO sessions(id,title,created_at,updated_at,user_id) VALUES ('ffff0001','',1,1,?)", (A_USER,))
-                c.execute("INSERT INTO sessions(id,title,created_at,updated_at,user_id) VALUES ('ffff0002','',1,1,?)", (B_USER,))
+                c.execute(
+                    "INSERT INTO sessions(id,title,created_at,updated_at,user_id) VALUES ('ffff0001','',1,1,?)",
+                    (A_USER,),
+                )
+                c.execute(
+                    "INSERT INTO sessions(id,title,created_at,updated_at,user_id) VALUES ('ffff0002','',1,1,?)",
+                    (B_USER,),
+                )
             assert s.resolve_session("ffff", user_id=A_USER).id == "ffff0001", "前缀只命中自己的一个，不算多义"
             assert s.resolve_session("ffff", user_id=B_USER).id == "ffff0002"
             _raises(ValueError, s.resolve_session_any, "ffff")
@@ -549,9 +616,15 @@ def test_12_user_isolation():
                 _raises(ValueError, s.create_session, "x", user_id=bad)
                 _raises(ValueError, s.search_events, "x", user_id=bad)
             # user_id 是必填的关键字参数：不给就是 TypeError，没有默认值
-            for fn, args in ((s.create_session, ("t",)), (s.list_sessions, (5,)), (s.get_active_session_id, ()),
-                             (s.resolve_session, ("abc",)), (s.search_events, ("x",)), (s.rename_session, (a1.id, "x")),
-                             (s.set_active_session, (a1.id,))):
+            for fn, args in (
+                (s.create_session, ("t",)),
+                (s.list_sessions, (5,)),
+                (s.get_active_session_id, ()),
+                (s.resolve_session, ("abc",)),
+                (s.search_events, ("x",)),
+                (s.rename_session, (a1.id, "x")),
+                (s.set_active_session, (a1.id,)),
+            ):
                 _raises(TypeError, fn, *args)
 
             # 删除会话清理的是它所属用户的活动指针，不碰别人的
@@ -577,7 +650,7 @@ def test_13_users_table():
             assert created and a.first_seen >= u.first_seen
             s.touch_user(B_USER)
             assert [x.user_id for x in s.list_users()] == [U, A_USER, B_USER], "按首次出现排序，序号稳定"
-            s.touch_user(U)                                                # 刷新 last_seen 不改变顺序
+            s.touch_user(U)  # 刷新 last_seen 不改变顺序
             assert [x.user_id for x in s.list_users()] == [U, A_USER, B_USER]
             assert s.get_user(A_USER).user_id == A_USER and s.get_user("memberzzz9") is None
             for bad in ("", "x", "a b", None):
@@ -605,8 +678,8 @@ def test_13_users_table():
             assert s.resolve_user("MEMBERA").user_id == A_USER
             assert s.resolve_user("owner").user_id == U
             assert s.resolve_user("zzz") is None and s.resolve_user("") is None and s.resolve_user("   ") is None
-            _raises(ValueError, s.resolve_user, "member")                  # memberaaa1 / memberbbb2 都以 member 开头
-            s.touch_user("ownerxyz1")                                       # owner 是 ownerxyz1 的前缀：完整匹配优先，不算多义
+            _raises(ValueError, s.resolve_user, "member")  # memberaaa1 / memberbbb2 都以 member 开头
+            s.touch_user("ownerxyz1")  # owner 是 ownerxyz1 的前缀：完整匹配优先，不算多义
             assert s.resolve_user("owner").user_id == U
         finally:
             s.close()
@@ -622,13 +695,25 @@ def test_14_static_session_insert_is_explicit():
             hits.append((f.name, m.group(1)))
     assert hits, "没有找到 INSERT INTO sessions：这条静态检查失效了"
     for name, cols in hits:
-        assert "user_id" in [c.strip() for c in cols.split(",")], f"{name} 里的 INSERT INTO sessions 没有显式写 user_id: {cols}"
+        assert "user_id" in [c.strip() for c in cols.split(",")], (
+            f"{name} 里的 INSERT INTO sessions 没有显式写 user_id: {cols}"
+        )
 
     bad = re.compile(r"""(?:\buser_id|\bidentity|\bdefault)\s*(?::[^=\n]+)?=\s*['"]owner['"]""")
     # 自检：这条正则不能是空转的
-    for sample in ('def f(user_id="owner"):', "user_id: str = 'owner'", 'identity="owner"', "default='owner'", 'default = "owner"'):
+    for sample in (
+        'def f(user_id="owner"):',
+        "user_id: str = 'owner'",
+        'identity="owner"',
+        "default='owner'",
+        'default = "owner"',
+    ):
         assert bad.search(sample), sample
-    for fine in ("OWNER_USER_ID = 'owner'", "user_id == 'owner'", "ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'owner'"):
+    for fine in (
+        "OWNER_USER_ID = 'owner'",
+        "user_id == 'owner'",
+        "ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'owner'",
+    ):
         assert not bad.search(fine), fine
     for d in ("app", "plugins", "scripts"):
         for f in (ROOT / d).rglob("*.py"):
@@ -641,6 +726,7 @@ def test_14_static_session_insert_is_explicit():
 # ══════════════════════════════════════════════════════════════════════════════
 # 组 3：会话回溯工具只读自己的会话
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _cfg(user_id=None, thread_id=None):
     configurable = {}
@@ -672,7 +758,7 @@ def test_15_session_tools_isolation():
                 g.invoke({"session_id": a.id}, config=_cfg(B_USER)),
                 g.invoke({"session_id": a.id[:8]}, config=_cfg(B_USER)),
                 g.invoke({"session_id": a.id, "start_seq": 1, "limit": 5}, config=_cfg(B_USER)),
-                g.invoke({}, config=_cfg(B_USER, a.id)),                                  # 别人的 thread_id：拒绝，不回落
+                g.invoke({}, config=_cfg(B_USER, a.id)),  # 别人的 thread_id：拒绝，不回落
                 g.invoke({"session_id": a.id}, config=_cfg(B_USER, b.id)),
             ):
                 assert "8888" not in out and "银行卡" not in out and "找不到" in out, out
@@ -691,8 +777,16 @@ def test_15_session_tools_isolation():
             assert "A的会话" in f.invoke({"query": ""}, config=_cfg(A_USER))
 
             # 缺 user_id / user_id 非法：只给文字错误，不回落到活动会话或 owner
-            for cfg in (None, {}, {"configurable": {}}, {"configurable": {"thread_id": a.id}},
-                        _cfg("", a.id), _cfg("owner' OR 1=1", a.id), _cfg("x", a.id), {"configurable": {"user_id": 123}}):
+            for cfg in (
+                None,
+                {},
+                {"configurable": {}},
+                {"configurable": {"thread_id": a.id}},
+                _cfg("", a.id),
+                _cfg("owner' OR 1=1", a.id),
+                _cfg("x", a.id),
+                {"configurable": {"user_id": 123}},
+            ):
                 kw = {} if cfg is None else {"config": cfg}
                 for out in (
                     g.invoke({"session_id": a.id}, **kw),
@@ -719,7 +813,8 @@ register_harness_profile(
 
 class ReactiveModel(BaseChatModel):
     """无状态假模型：按输入消息决定回复（不靠调用次数），同一张图被多个用户并发使用时也不会串。"""
-    role: str      # "main"（主管）| "sub"（声明式子专家）
+
+    role: str  # "main"（主管）| "sub"（声明式子专家）
 
     @property
     def _llm_type(self) -> str:
@@ -733,20 +828,26 @@ class ReactiveModel(BaseChatModel):
         if self.role == "main":
             if has_tool_result:
                 msg = AIMessage(content="主任务完成")
-            else:   # 主管自己的探针 + 委派给子专家，并行发出
-                msg = AIMessage(content="", tool_calls=[
-                    {"name": "sup_probe", "args": {}, "id": "m_sup"},
-                    {"name": "task", "args": {"subagent_type": "Probe", "description": "d"}, "id": "m_task"},
-                ])
+            else:  # 主管自己的探针 + 委派给子专家，并行发出
+                msg = AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "sup_probe", "args": {}, "id": "m_sup"},
+                        {"name": "task", "args": {"subagent_type": "Probe", "description": "d"}, "id": "m_task"},
+                    ],
+                )
         else:
             if has_tool_result:
                 msg = AIMessage(content="【内部专家汇报 - 来源：Probe】探针完成")
-            else:   # 三种执行路径的探针并行发出：async 工具 / 同步工具（线程池）/ async 工具里再 to_thread
-                msg = AIMessage(content="", tool_calls=[
-                    {"name": "probe_async", "args": {}, "id": "s1"},
-                    {"name": "probe_sync", "args": {}, "id": "s2"},
-                    {"name": "probe_to_thread", "args": {}, "id": "s3"},
-                ])
+            else:  # 三种执行路径的探针并行发出：async 工具 / 同步工具（线程池）/ async 工具里再 to_thread
+                msg = AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "probe_async", "args": {}, "id": "s1"},
+                        {"name": "probe_sync", "args": {}, "id": "s2"},
+                        {"name": "probe_to_thread", "args": {}, "id": "s3"},
+                    ],
+                )
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -755,14 +856,16 @@ _probe_log: list = []
 
 def _snap(name: str, config_: RunnableConfig) -> None:
     ctx = get_request_context()
-    _probe_log.append({
-        "tool": name,
-        "user": ctx.user_id if ctx else None,
-        "session": ctx.session_id if ctx else None,
-        "is_owner": ctx.is_owner if ctx else None,
-        "cfg_user": ((config_ or {}).get("configurable") or {}).get("user_id"),
-        "thread": threading.get_ident(),
-    })
+    _probe_log.append(
+        {
+            "tool": name,
+            "user": ctx.user_id if ctx else None,
+            "session": ctx.session_id if ctx else None,
+            "is_owner": ctx.is_owner if ctx else None,
+            "cfg_user": ((config_ or {}).get("configurable") or {}).get("user_id"),
+            "thread": threading.get_ident(),
+        }
+    )
 
 
 @tool
@@ -803,13 +906,15 @@ def test_16_context_propagation_concurrent():
     agent = create_deep_agent(
         model=ReactiveModel(role="main"),
         tools=[sup_probe],
-        subagents=[{
-            "name": "Probe",
-            "description": "探针专家",
-            "system_prompt": "你是 Probe，用于测试。",
-            "tools": [probe_async, probe_sync, probe_to_thread],
-            "model": ReactiveModel(role="sub"),
-        }],
+        subagents=[
+            {
+                "name": "Probe",
+                "description": "探针专家",
+                "system_prompt": "你是 Probe，用于测试。",
+                "tools": [probe_async, probe_sync, probe_to_thread],
+                "model": ReactiveModel(role="sub"),
+            }
+        ],
         checkpointer=MemorySaver(),
     )
     main_thread = threading.get_ident()
@@ -864,6 +969,7 @@ def test_16_context_propagation_concurrent():
 # 组 8：纵深防御——宿主机相关工具在 member / 无请求上下文时一律拒绝（member 的图里本来就没有它们，这是第二道保险）
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_17_run_host_command_requires_owner():
     """8.1 run_host_command：无上下文 / member 被拒且命令根本不执行；owner 放行。同步工具经线程池路径也一样。"""
     from app.agents.experts import file_agent
@@ -877,7 +983,7 @@ def test_17_run_host_command_requires_owner():
         with tempfile.TemporaryDirectory() as td:
             tool_ = {t.name: t for t in file_agent.make_workspace_tools(td)}["run_host_command"]
 
-            out = tool_.invoke({"command": "echo hi"})                                   # 没有请求上下文
+            out = tool_.invoke({"command": "echo hi"})  # 没有请求上下文
             assert "仅管理员可用" in out and out.startswith("Error:") and calls == [], (out, calls)
             with member_context():
                 out = tool_.invoke({"command": "echo hi"})
@@ -885,7 +991,7 @@ def test_17_run_host_command_requires_owner():
 
             async def via_thread_pool(ctx_factory):
                 with ctx_factory():
-                    return await tool_.ainvoke({"command": "echo hi"})        # 同步工具由 LangChain 放进线程池执行
+                    return await tool_.ainvoke({"command": "echo hi"})  # 同步工具由 LangChain 放进线程池执行
 
             assert "仅管理员可用" in asyncio.run(via_thread_pool(member_context)) and calls == []
             with owner_context():
@@ -937,6 +1043,7 @@ def test_19_browser_action_requires_owner():
     orig = browser_tools.run_browser_task
     browser_tools.run_browser_task = fake_run
     try:
+
         async def call():
             return await browser_tools.execute_complex_browser_action.ainvoke({"instruction": "点一下登录"})
 
@@ -964,7 +1071,9 @@ class _DesktopProbeModel(BaseChatModel):
         if any(isinstance(m, ToolMessage) for m in messages):
             msg = AIMessage(content="点击已处理")
         else:
-            msg = AIMessage(content="", tool_calls=[{"name": "click_grid_center", "args": {"grid_id": "A1"}, "id": "d1"}])
+            msg = AIMessage(
+                content="", tool_calls=[{"name": "click_grid_center", "args": {"grid_id": "A1"}, "id": "d1"}]
+            )
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -985,16 +1094,22 @@ def test_20_desktop_node_requires_owner():
     )
 
     def run():
-        return asyncio.run(graph.ainvoke({"messages": [HumanMessage(content="点击 A1")]}, config={"recursion_limit": 100}))
+        return asyncio.run(
+            graph.ainvoke({"messages": [HumanMessage(content="点击 A1")]}, config={"recursion_limit": 100})
+        )
 
     def tool_results(res):
         return [m for m in res["messages"] if isinstance(m, ToolMessage)]
 
-    res = run()                                                      # 没有请求上下文
-    assert clicks == [] and tool_results(res) and all("仅管理员可用" in str(m.content) for m in tool_results(res)), res["messages"]
+    res = run()  # 没有请求上下文
+    assert clicks == [] and tool_results(res) and all("仅管理员可用" in str(m.content) for m in tool_results(res)), res[
+        "messages"
+    ]
     with member_context():
         res = run()
-    assert clicks == [] and tool_results(res) and all("仅管理员可用" in str(m.content) for m in tool_results(res)), res["messages"]
+    assert clicks == [] and tool_results(res) and all("仅管理员可用" in str(m.content) for m in tool_results(res)), res[
+        "messages"
+    ]
     with owner_context():
         res = run()
     assert clicks == ["A1"] and [str(m.content) for m in tool_results(res)] == ["clicked A1"], (clicks, res["messages"])
@@ -1009,16 +1124,20 @@ def test_21_guard_call_sites_and_layer():
         "app/tools/browser_tools.py": "execute_complex_browser_action",
     }
     import ast
+
     for rel, func in expected.items():
         tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
         fns = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == func]
         assert fns, f"{rel} 里找不到 {func}"
         calls_guard = any(
             isinstance(c, ast.Call) and getattr(c.func, "id", None) == "require_owner"
-            for fn in fns for c in ast.walk(fn)
+            for fn in fns
+            for c in ast.walk(fn)
         )
         assert calls_guard, f"{rel}:{func} 里没有调用 require_owner()"
-    assert "require_owner" not in (ROOT / "app/infra/host_shell.py").read_text(encoding="utf-8"), "守卫不要加在 L1 的 host_shell 里"
+    assert "require_owner" not in (ROOT / "app/infra/host_shell.py").read_text(encoding="utf-8"), (
+        "守卫不要加在 L1 的 host_shell 里"
+    )
 
 
 def test_22_metrics_record_carries_user():
@@ -1028,13 +1147,15 @@ def test_22_metrics_record_carries_user():
     agent = create_deep_agent(
         model=ReactiveModel(role="main"),
         tools=[sup_probe],
-        subagents=[{
-            "name": "Probe",
-            "description": "探针专家",
-            "system_prompt": "你是 Probe，用于测试。",
-            "tools": [probe_async, probe_sync, probe_to_thread],
-            "model": ReactiveModel(role="sub"),
-        }],
+        subagents=[
+            {
+                "name": "Probe",
+                "description": "探针专家",
+                "system_prompt": "你是 Probe，用于测试。",
+                "tools": [probe_async, probe_sync, probe_to_thread],
+                "model": ReactiveModel(role="sub"),
+            }
+        ],
         checkpointer=MemorySaver(),
     )
     old_path, old_debug, old_metrics = config.LLM_METRICS_PATH, config.CLI_DEBUG, config.CLI_METRICS
@@ -1042,6 +1163,7 @@ def test_22_metrics_record_carries_user():
         config.LLM_METRICS_PATH = os.path.join(td, "llm_metrics.jsonl")
         config.CLI_DEBUG, config.CLI_METRICS = "0", "1"
         try:
+
             def run(thread_id, user_id):
                 # 与 chat_service._run_config 的形状一致（那边有单测）：user_id 同时在 configurable 与 metadata 里
                 cfg = {
@@ -1054,7 +1176,7 @@ def test_22_metrics_record_carries_user():
 
             run("t-a", "memberaaa1")
             run("t-b", "owner")
-            run("t-c", "")                                           # 没有 user_id：记空串
+            run("t-c", "")  # 没有 user_id：记空串
             with open(config.LLM_METRICS_PATH, encoding="utf-8") as f:
                 records = [json.loads(line) for line in f if line.strip()]
         finally:
@@ -1068,12 +1190,15 @@ def test_22_metrics_record_carries_user():
     assert {r["user"] for r in by_thread["t-b"]} == {"owner"}
     assert {r["user"] for r in by_thread["t-c"]} == {""}
     # 主管（单层命名空间）与子专家（含 '|' 的嵌套命名空间）的调用都带上了 user
-    assert any("|" not in r["ns"] for r in by_thread["t-a"]) and any("|" in r["ns"] for r in by_thread["t-a"]), by_thread["t-a"]
+    assert any("|" not in r["ns"] for r in by_thread["t-a"]) and any("|" in r["ns"] for r in by_thread["t-a"]), (
+        by_thread["t-a"]
+    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 组 8（续）：QQ 插件只处理好友私聊（C2C），身份来自 user_openid
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def _load_chat_plugin():
     """不启动 NoneBot：把 on_message / get_driver 换成桩后，按文件路径加载 plugins/chat.py，拿到真实的 handle_chat。"""
@@ -1160,6 +1285,7 @@ def test_23_qq_plugin_c2c_only_and_identity():
     mod.chat_service.process_message = fake_process
     mod.chat_service.is_initialized = lambda: True
     try:
+
         async def scenario():
             # 1. 普通好友：member，原文与 openid 都原样交给 process_message
             matcher, finished, _ = await run(c2c("MEMBERAAA0001", "帮我查天气"))
@@ -1186,7 +1312,10 @@ def test_23_qq_plugin_c2c_only_and_identity():
             assert len(calls) == n_before, "非 C2C 事件绝不能进入 process_message"
             lines = [ln for ln in total_out.splitlines() if "忽略" in ln]
             assert len(lines) == 3, f"3 类事件各打一行（同类限频），实际 {lines}"
-            assert all(name in total_out for name in ("GroupAtMessageCreateEvent", "DirectMessageCreateEvent", "MessageCreateEvent"))
+            assert all(
+                name in total_out
+                for name in ("GroupAtMessageCreateEvent", "DirectMessageCreateEvent", "MessageCreateEvent")
+            )
 
             # 4. openid 格式不合法：忽略，不泄露原始值到日志（只记长度），同样限频
             mod._last_ignored_log.clear()
@@ -1230,7 +1359,9 @@ def test_24_qq_push_error_mapping():
 
     class FakeQQBot(QQBot):
         async def send_to_c2c(self, openid, message, msg_id=None, msg_seq=None, event_id=None):
-            sent.append({"openid": openid, "message": message, "msg_id": msg_id, "msg_seq": msg_seq, "event_id": event_id})
+            sent.append(
+                {"openid": openid, "message": message, "msg_id": msg_id, "msg_seq": msg_seq, "event_id": event_id}
+            )
             if state["raises"] is not None:
                 raise state["raises"]
 
@@ -1265,19 +1396,28 @@ def test_24_qq_push_error_mapping():
         await push("详情见 https://example.com/a 和 www.example.org 这里")
         assert len(sent) == 1 and sent[0]["openid"] == openid
         assert sent[0]["msg_id"] is None and sent[0]["msg_seq"] is None and sent[0]["event_id"] is None
-        assert "https://" not in sent[0]["message"] and "www." not in sent[0]["message"] and "（链接已省略）" in sent[0]["message"], sent[0]
+        assert (
+            "https://" not in sent[0]["message"]
+            and "www." not in sent[0]["message"]
+            and "（链接已省略）" in sent[0]["message"]
+        ), sent[0]
         # 错误码表
         table = {
-            40034105: "permanent", 40054013: "permanent",
-            40034100: "transient", 50055001: "transient", 40054016: "transient",
-            40054005: "dedupe", 40054007: "too_long", 40054010: "url_rejected",
+            40034105: "permanent",
+            40054013: "permanent",
+            40034100: "transient",
+            50055001: "transient",
+            40054016: "transient",
+            40054005: "dedupe",
+            40054007: "too_long",
+            40054010: "url_rejected",
             12345678: "transient",
         }
         assert {k: v for k, v in mod._PUSH_CODE_KINDS.items()} == {k: v for k, v in table.items() if k != 12345678}
         for code, kind in table.items():
             err, _ = await push_error(failed(403, code, "msg"))
             assert (err.kind, err.code) == (kind, code), (code, err)
-        err, _ = await push_error(failed(500, None, None))                        # 没有响应体
+        err, _ = await push_error(failed(500, None, None))  # 没有响应体
         assert err.kind == "transient" and err.code is None
         # 其余异常
         err, _ = await push_error(failed(429, 40034100, "limited", cls=qq_exc.RateLimitException))
@@ -1364,7 +1504,7 @@ def test_25_plugin_scheduler_hooks():
 
     def run(coro_fn):
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):     # 插件会 print_exc，别刷屏
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):  # 插件会 print_exc，别刷屏
             asyncio.run(coro_fn())
         return buf.getvalue()
 
@@ -1377,7 +1517,9 @@ def test_25_plugin_scheduler_hooks():
         run(mod.init_system)
         assert calls[0] == "init" and calls[1][0] == "start", calls
         kwargs = calls[1][1]
-        assert kwargs["run_turn"] is cs.run_scheduled_turn and kwargs["push"] is mod._qq_push and kwargs["cli"] is False, kwargs
+        assert (
+            kwargs["run_turn"] is cs.run_scheduled_turn and kwargs["push"] is mod._qq_push and kwargs["cli"] is False
+        ), kwargs
         calls.clear()
         run(mod.shutdown_system)
         assert calls == ["stop", "shutdown_service"], calls

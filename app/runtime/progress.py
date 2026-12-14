@@ -50,7 +50,9 @@ _MD_INLINE = re.compile(r"\*\*|__|`")
 # 拒绝而不修补：像文件名 / 域名、沙箱路径、内部专家名 / 工具名
 _FILELIKE = re.compile(r"\w\.[A-Za-z]{2,5}\b")
 _PATHLIKE = re.compile(r"(?:^|[\s(（])/(?:work|skills|_artifacts|tmp|home|mnt)\b")
-_INTERNAL = re.compile(r"(?:Knowledge|Map|Media|Code|File|Desktop|Browser|SQL)Agent|sub-?agent|task\s*工具|调用\s*task", re.IGNORECASE)
+_INTERNAL = re.compile(
+    r"(?:Knowledge|Map|Media|Code|File|Desktop|Browser|SQL)Agent|sub-?agent|task\s*工具|调用\s*task", re.IGNORECASE
+)
 
 
 def sanitize(text: str, max_chars: int) -> str | None:
@@ -115,7 +117,7 @@ class ProgressChannel:
         self.session_id = session_id
         self.drain_timeout, self.sink_timeout = drain_timeout, sink_timeout
         self.clock, self.sleep = clock, sleep
-        self.sent = 0                                   # 已发（含在途 / 失败）条数，保守计数
+        self.sent = 0  # 已发（含在途 / 失败）条数，保守计数
         self.last_text = ""
         self.last_sent_at: float | None = None
         self._pending: tuple[str, str] | None = None  # (text, source)
@@ -125,7 +127,7 @@ class ProgressChannel:
         self._closed = False
         self._broken = False
         self._lock = asyncio.Lock()
-        self._delegating = asyncio.Event()              # 置位 = 主管正在等 task 返回，此时才允许真的发
+        self._delegating = asyncio.Event()  # 置位 = 主管正在等 task 返回，此时才允许真的发
 
     # ── 排期 ──────────────────────────────────────────────
 
@@ -170,7 +172,7 @@ class ProgressChannel:
         wait = self._due - self.clock()
         if wait > 0:
             await self.sleep(wait)
-        await self._delegating.wait()                    # 门控：主管在写下一步 / 最终回答时不发，等下一次委派开始（或被撤销）
+        await self._delegating.wait()  # 门控：主管在写下一步 / 最终回答时不发，等下一次委派开始（或被撤销）
         async with self._lock:
             pending, self._pending = self._pending, None
             if pending is None or self._closed or self._broken:
@@ -181,10 +183,14 @@ class ProgressChannel:
             self.last_text, self.last_sent_at = text, self.clock()
             try:
                 await asyncio.wait_for(self.sink(text), timeout=self.sink_timeout)
-                print(f"📣 [progress] 已发送第 {self.sent} 条进度（来源={source}，{len(text)} 字，会话 {self.session_id[:8]}）")
-            except Exception as e:                       # CancelledError 是 BaseException，不吞：/stop 照常生效
+                print(
+                    f"📣 [progress] 已发送第 {self.sent} 条进度（来源={source}，{len(text)} 字，会话 {self.session_id[:8]}）"
+                )
+            except Exception as e:  # CancelledError 是 BaseException，不吞：/stop 照常生效
                 self._broken = True
-                kind = getattr(e, "kind", None)           # scheduler_service.PushError.kind：permanent 多半是用户关了“允许主动发送消息”
+                kind = getattr(
+                    e, "kind", None
+                )  # scheduler_service.PushError.kind：permanent 多半是用户关了“允许主动发送消息”
                 reason = f"{type(e).__name__}/{kind}" if kind else type(e).__name__
                 print(f"⚠️ [progress] 进度推送失败（非致命，本轮不再尝试）: {reason}（会话 {self.session_id[:8]}）")
             finally:
@@ -208,7 +214,7 @@ class ProgressChannel:
             return
         try:
             done, _ = await asyncio.wait({inflight}, timeout=self.drain_timeout)
-        except BaseException:                            # drain 期间调用方被 /stop 取消：别留下孤儿推送
+        except BaseException:  # drain 期间调用方被 /stop 取消：别留下孤儿推送
             inflight.cancel()
             raise
         if not done:
@@ -229,7 +235,7 @@ def bind_sink(sink: ProgressSink) -> contextvars.Token:
 def reset_sink(token: contextvars.Token) -> None:
     try:
         _sink.reset(token)
-    except (ValueError, RuntimeError):                   # 不在创建 token 的上下文里：退而求其次，只把当前上下文清空
+    except (ValueError, RuntimeError):  # 不在创建 token 的上下文里：退而求其次，只把当前上下文清空
         _sink.set(None)
 
 
@@ -269,11 +275,12 @@ def current() -> ProgressChannel | None:
 
 # ── 中间件 ────────────────────────────────────────────────
 
+
 def _last_ai(response: Any) -> AIMessage | None:
     """awrap_model_call 的返回值可能是 ModelResponse / ExtendedModelResponse / 直接一条 AIMessage。"""
     if isinstance(response, AIMessage):
         return response
-    inner = getattr(response, "model_response", response)       # ExtendedModelResponse 包了一层
+    inner = getattr(response, "model_response", response)  # ExtendedModelResponse 包了一层
     for m in reversed(getattr(inner, "result", None) or []):
         if isinstance(m, AIMessage):
             return m
@@ -285,18 +292,18 @@ def _observe(channel: ProgressChannel, response: Any) -> None:
     if ai is None:
         return
     calls = list(getattr(ai, "tool_calls", None) or [])
-    if not calls:                                         # 最终回答：这一轮要收尾了，扣着的进度没必要再发
+    if not calls:  # 最终回答：这一轮要收尾了，扣着的进度没必要再发
         channel.cancel_pending()
         return
     task_calls = [tc for tc in calls if tc.get("name") == TRIGGER_TOOL]
-    if not task_calls:                                    # 只调了本地快工具（时间、回溯……）：既不排期，也不改变委派状态
+    if not task_calls:  # 只调了本地快工具（时间、回溯……）：既不排期，也不改变委派状态
         return
     text, source = sanitize(extract_text(ai.content), channel.max_chars), "model"
     if text is None and config.PROGRESS_FALLBACK_ENABLED:
         text, source = fallback_text(task_calls), "fallback"
     if text:
         channel.offer(text, source=source)
-    else:                                                 # 没有新文案：待发槽里的旧文案描述的是上一次委派，不能拿来冒充这一次
+    else:  # 没有新文案：待发槽里的旧文案描述的是上一次委派，不能拿来冒充这一次
         channel.cancel_pending()
     channel.set_delegating(True)
 
@@ -309,11 +316,11 @@ class ProgressMiddleware(AgentMiddleware):
         channel = current()
         if channel is None:
             return await handler(request)
-        channel.set_delegating(False)                     # 主管开始（继续）思考 / 写回答：此时不发进度
+        channel.set_delegating(False)  # 主管开始（继续）思考 / 写回答：此时不发进度
         response = await handler(request)
         try:
             _observe(channel, response)
-        except Exception as e:                            # 进度永远不能影响图
+        except Exception as e:  # 进度永远不能影响图
             print(f"⚠️ [progress] 解析模型响应失败（非致命）: {type(e).__name__}")
         return response
 

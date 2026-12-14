@@ -2,6 +2,7 @@
 
 这些脚本都是直接 `python tests/smoke_xxx.py` 运行的，此时 tests/ 在 sys.path 里，可以 `from _support import ...`。
 """
+
 from app.utils.context import RequestContext, request_context
 
 

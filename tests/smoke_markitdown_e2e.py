@@ -49,7 +49,7 @@ async def main():
 
         # 4. 执行虚拟路径转换调用
         print("正在调用包装后的 convert_to_markdown 转换 /workspace/test_sample.html ...")
-        with owner_context():           # convert_to_markdown 有 require_owner() 门控
+        with owner_context():  # convert_to_markdown 有 require_owner() 门控
             res = await tool.ainvoke({"uri": "/workspace/test_sample.html"})
         print("转换结果:")
         print("-" * 50)

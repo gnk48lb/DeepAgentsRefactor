@@ -24,10 +24,10 @@ from cronsim import CronSim, CronSimError
 
 from app import config
 
-MAX_IN_MINUTES = 525600                 # 一年
-RUN_AT_MIN_LEAD_SECONDS = 10            # run_at 必须比现在晚至少这么多秒
-HORIZON_SECONDS = 366 * 86400           # 一次性任务最远 / cron 至少要在这个范围内触发一次
-_PROBE_MAX_FIRES = 400                  # 校验 cron 最小间隔时最多取多少次触发（一年内触发不到 400 次的表达式会被完整检查）
+MAX_IN_MINUTES = 525600  # 一年
+RUN_AT_MIN_LEAD_SECONDS = 10  # run_at 必须比现在晚至少这么多秒
+HORIZON_SECONDS = 366 * 86400  # 一次性任务最远 / cron 至少要在这个范围内触发一次
+_PROBE_MAX_FIRES = 400  # 校验 cron 最小间隔时最多取多少次触发（一年内触发不到 400 次的表达式会被完整检查）
 
 _WEEKDAY_FULL = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 _WEEKDAY_SHORT = ("一", "二", "三", "四", "五", "六", "日")
@@ -52,11 +52,11 @@ class ScheduleError(ValueError):
 
 @dataclass(frozen=True)
 class ScheduleSpec:
-    kind: str                 # "once" | "cron"
-    cron: str | None       # kind == "cron" 时的规范化 5 段表达式（单空格、大写）
-    next_run_at: float        # 第一次触发的 epoch 秒
-    timezone: str             # 任务自己的时区名（创建时的 DEFAULT_TIMEZONE）
-    key: str                  # 去重用的规格键：in:30 / at:<epoch> / cron:<表达式>
+    kind: str  # "once" | "cron"
+    cron: str | None  # kind == "cron" 时的规范化 5 段表达式（单空格、大写）
+    next_run_at: float  # 第一次触发的 epoch 秒
+    timezone: str  # 任务自己的时区名（创建时的 DEFAULT_TIMEZONE）
+    key: str  # 去重用的规格键：in:30 / at:<epoch> / cron:<表达式>
 
 
 # ── 时区 ───────────────────────────────────────────────────
@@ -74,7 +74,7 @@ def get_tz(name: str | None = None) -> tzinfo:
             return tz
         try:
             tz = ZoneInfo(key)
-        except Exception:   # ZoneInfoNotFoundError / 非法 key 的 ValueError / 缺 tzdata 的 OSError
+        except Exception:  # ZoneInfoNotFoundError / 非法 key 的 ValueError / 缺 tzdata 的 OSError
             tz = datetime.now().astimezone().tzinfo or UTC
             print(f"[WARN] schedule_time: 时区 {key[:60]!r} 不可用（名字无效或缺少 tzdata），回落到系统本地时区")
         _tz_cache[key] = tz
@@ -109,6 +109,7 @@ def fmt_now(now: float, tz_name: str | None = None) -> str:
 
 
 # ── 解析 ───────────────────────────────────────────────────
+
 
 def _err(message: str, now: float, tz_name: str | None) -> ScheduleError:
     return ScheduleError(f"{message}（{fmt_now(now, tz_name)}）")
@@ -222,7 +223,9 @@ def _parse_cron(value, now: float, tz_name: str | None) -> tuple[str, float]:
     except (ValueError, OverflowError, OSError):
         raise _err("cron 表达式无法计算触发时间。" + format_hint, now, tz_name) from None
     if not fires:
-        raise _err("这个 cron 在未来 366 天内一次都不会触发（比如日期不存在，或要等很多年）。" + format_hint, now, tz_name)
+        raise _err(
+            "这个 cron 在未来 366 天内一次都不会触发（比如日期不存在，或要等很多年）。" + format_hint, now, tz_name
+        )
 
     limit_minutes = config.SCHEDULER_MIN_INTERVAL_MINUTES
     if len(fires) >= 2:
@@ -231,7 +234,8 @@ def _parse_cron(value, now: float, tz_name: str | None) -> tuple[str, float]:
             raise _err(
                 f"重复任务相邻两次触发至少要隔 {limit_minutes} 分钟，这个 cron 最短只隔 {max(1, int(shortest // 60))} 分钟。"
                 + _cron_hint(limit_minutes),
-                now, tz_name,
+                now,
+                tz_name,
             )
     return expr, fires[0]
 
@@ -255,7 +259,8 @@ def parse_spec(
     if not given:
         raise _err(
             "没有给出时间：in_minutes（N 分钟后）、run_at（本地时间 YYYY-MM-DD HH:MM）、cron（5 段表达式）三选一",
-            now, tz_name,
+            now,
+            tz_name,
         )
     if len(given) > 1:
         raise _err(f"in_minutes、run_at、cron 只能填一个，你同时填了 {' 和 '.join(given)}", now, tz_name)
@@ -272,11 +277,12 @@ def parse_spec(
 
 # ── 计算 ───────────────────────────────────────────────────
 
+
 def next_fire(cron: str, after: float, tz_name: str | None = None) -> float | None:
     """cron 在 after（epoch 秒）之后的下一次触发，严格晚于 after；没有下一次或表达式不合法返回 None。"""
     try:
         it = CronSim(cron, _at(after, tz_name))
-        for _ in range(4):      # 防御：即便夏令时让它吐出不晚于 after 的值，也最多多看几个
+        for _ in range(4):  # 防御：即便夏令时让它吐出不晚于 after 的值，也最多多看几个
             ts = next(it).timestamp()
             if ts > after:
                 return ts
@@ -286,6 +292,7 @@ def next_fire(cron: str, after: float, tz_name: str | None = None) -> float | No
 
 
 # ── 描述 ───────────────────────────────────────────────────
+
 
 def _int_list(field: str, low: int, high: int) -> list[int] | None:
     """只含十进制整数、逗号分隔、都在 [low, high] 里 -> 升序去重列表；否则 None。"""
@@ -304,7 +311,7 @@ def _dow_days(field: str) -> list[int] | None:
             return None
         numbers = []
         for position, b in enumerate(bounds):
-            if b == "SUN":      # 范围的起点按 0（SUN-TUE），其余按 7（FRI-SUN、单独的 SUN）
+            if b == "SUN":  # 范围的起点按 0（SUN-TUE），其余按 7（FRI-SUN、单独的 SUN）
                 numbers.append(0 if len(bounds) == 2 and position == 0 else 7)
             elif b in _DOW_NAMES:
                 numbers.append(_DOW_NAMES[b])

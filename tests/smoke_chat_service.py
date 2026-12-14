@@ -16,6 +16,7 @@ chat_service 服务层离线冒烟测试：用脚本化假模型驱动真实的 
        O5 授权恢复阶段被中止（P2 探针 + awaiting_approval 不变量）O6 终止原语被触发且在 cancel 之后
 不需要任何 API Key / Docker / MCP / 网络：orchestrator / injector / extractor / startup 在 import 前被桩掉。
 """
+
 import asyncio
 import base64
 import contextlib
@@ -83,14 +84,19 @@ async def _fake_extract_memory(user_text, *, user_id):
 
 
 _stub(app.agents, "orchestrator", build_main_agents=None)
+
+
 def _fake_build_initial_messages(user_query, history_messages=None, *, user_id, image_refs=()):
     """与真实 injector 一致：带图时内容是 占位 + 原话，引用 id 放在 additional_kwargs；没有图时与原来逐字相同。"""
     if not image_refs:
         return [HumanMessage(content=user_query, name="user")]
-    return [HumanMessage(
-        content=image_stash.placeholder_text(len(image_refs), user_query), name="user",
-        additional_kwargs={"image_refs": list(image_refs)},
-    )]
+    return [
+        HumanMessage(
+            content=image_stash.placeholder_text(len(image_refs), user_query),
+            name="user",
+            additional_kwargs={"image_refs": list(image_refs)},
+        )
+    ]
 
 
 _stub(app.memory, "injector", build_initial_messages=_fake_build_initial_messages)
@@ -123,7 +129,7 @@ reset_calls = []
 sandbox.reset_sandbox = lambda: reset_calls.append(1)
 
 OWNER = "owner"
-ID = owner_identity()                       # 单用户场景（A–O）统一以 owner 身份发消息
+ID = owner_identity()  # 单用户场景（A–O）统一以 owner 身份发消息
 MEMBER_A = resolve_platform_user("MEMBERAAA0001")
 MEMBER_B = resolve_platform_user("MEMBERBBB0002")
 
@@ -135,6 +141,7 @@ def _sid(user_id: str = OWNER) -> str:
 
 class ScriptedModel(BaseChatModel):
     """按脚本依次返回 AIMessage；delay 用来模拟慢模型；seen 记录每次调用收到的输入文本。"""
+
     script: list[AIMessage]
     idx: int = 0
     delay: float = 0.0
@@ -187,9 +194,11 @@ class _S(TypedDict):
 
 def _desktop_like():
     """DesktopAgent 替身：手写 interrupt 字符串。"""
+
     def node(state):
         d = interrupt("🛡️ 桌面高危操作，请回复 Y/N")
         return {"messages": [AIMessage(content=f"desktop 决定={d}")]}
+
     g = StateGraph(_S)
     g.add_node("n", node)
     g.add_edge(START, "n")
@@ -199,10 +208,11 @@ def _desktop_like():
 
 # ── 测试环境：临时目录里的真实 AsyncSqliteSaver + SessionStore ──────────────────────────
 
+
 class _Env:
     def __init__(self):
         self.base = tempfile.mkdtemp(prefix="chat_")
-        self.root = os.path.join(self.base, "ws")                  # FileAgent 的 workspace
+        self.root = os.path.join(self.base, "ws")  # FileAgent 的 workspace
         os.makedirs(self.root)
         self.cp_path = os.path.join(self.base, "db", "checkpoints.db")
         self.db_path = os.path.join(self.base, "db", "sessions.db")
@@ -222,8 +232,11 @@ async def _open_stack(env: _Env):
 def _build(env: _Env, main_script, fa_script, extra=None, delay=0.0):
     fam = ScriptedModel(script=fa_script)
     mm = ScriptedModel(script=main_script, delay=delay)
-    subs = [CompiledSubAgent(name="FileAgent", description="f",
-                             runnable=file_agent.build_file_agent_runnable(fam, "x", env.root))]
+    subs = [
+        CompiledSubAgent(
+            name="FileAgent", description="f", runnable=file_agent.build_file_agent_runnable(fam, "x", env.root)
+        )
+    ]
     subs += extra or []
     agent = create_deep_agent(model=mm, subagents=subs, checkpointer=env.saver)
     return agent, fam, mm
@@ -258,7 +271,7 @@ async def _teardown():
     """先关连接（含 -wal / -shm），再删目录（Windows 要求）。"""
     global _env
     cs._agents, cs._initialized, cs._checkpointer = {}, False, None
-    cs._reset_runtime_state()                  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
+    cs._reset_runtime_state()  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
     if _env is not None:
         await checkpointer.close_checkpointer(_env.saver)
         session_store.close_store()
@@ -285,14 +298,23 @@ async def _cp_rows(sid, nested: bool, table: str = "checkpoints") -> int:
 
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 async def test_a_multi_turn_hitl():
     """A 多轮：普通消息 → 写文件挂起 → 无关消息只重复提示 → 小写 y 批准 → 再次挂起 → N 拒绝。"""
     root, fam, mm = await _install(
-        [AIMessage(content="你好呀"), AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
-         AIMessage(content="写好了"), AIMessage(content="", tool_calls=[_task("FileAgent", "t2")]),
-         AIMessage(content="已取消")],
-        [AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]), FA_DONE,
-         AIMessage(content="", tool_calls=[_write("workspace/b.txt", "c2")]), FA_DONE],
+        [
+            AIMessage(content="你好呀"),
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
+            AIMessage(content="写好了"),
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t2")]),
+            AIMessage(content="已取消"),
+        ],
+        [
+            AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]),
+            FA_DONE,
+            AIMessage(content="", tool_calls=[_write("workspace/b.txt", "c2")]),
+            FA_DONE,
+        ],
     )
     r = await cs.process_message("你好", identity=ID)
     await asyncio.sleep(0.05)
@@ -323,18 +345,22 @@ async def test_a_multi_turn_hitl():
 
 async def test_b_outbox_continuity():
     """B HITL 前已产生的图片，批准后仍随最终回复发出（不丢、不重复）。"""
+
     @tool
     def make_image() -> str:
         """make"""
         outbox.push({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}})
         return "ok"
 
-    cam = ScriptedModel(script=[AIMessage(content="", tool_calls=[_tc("make_image", {}, "m1")]),
-                                AIMessage(content="画好了")])
+    cam = ScriptedModel(
+        script=[AIMessage(content="", tool_calls=[_tc("make_image", {}, "m1")]), AIMessage(content="画好了")]
+    )
     code_spec = {"name": "CodeAgent", "description": "c", "system_prompt": "x", "model": cam, "tools": [make_image]}
     root, fam, mm = await _install(
-        [AIMessage(content="", tool_calls=[_task("CodeAgent", "t1"), _task("FileAgent", "t2")]),
-         AIMessage(content="图和文件都好了")],
+        [
+            AIMessage(content="", tool_calls=[_task("CodeAgent", "t1"), _task("FileAgent", "t2")]),
+            AIMessage(content="图和文件都好了"),
+        ],
         [AIMessage(content="", tool_calls=[_write("workspace/p.txt", "c1")]), FA_DONE],
         extra=[code_spec],
     )
@@ -363,8 +389,10 @@ async def test_d_parallel_interrupts():
     """D 主 Agent 同时派 FileAgent + DesktopAgent：两类授权一起提示，一次 Y 同时放行。"""
     desk = CompiledSubAgent(name="DesktopAgent", description="d", runnable=_desktop_like())
     root, fam, mm = await _install(
-        [AIMessage(content="", tool_calls=[_task("FileAgent", "t1"), _task("DesktopAgent", "t2")]),
-         AIMessage(content="两件事都办了")],
+        [
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t1"), _task("DesktopAgent", "t2")]),
+            AIMessage(content="两件事都办了"),
+        ],
         [AIMessage(content="", tool_calls=[_write("workspace/q.txt", "c1")]), FA_DONE],
         extra=[desk],
     )
@@ -428,12 +456,15 @@ async def test_g_image_turn_no_memory():
     evs = _env.store.get_events(_sid(), types=["user_message"])
     assert evs[0].payload == {"text": "看这个图", "has_image": True, "image_count": 1}, evs[0].payload
     assert "base64" not in json.dumps(evs[0].payload), "图片字节不得进事件日志"
-    assert mm.seen[0].endswith("[附 1 张图片]\n看这个图"), "主管看到的是 占位 + 原话（本夹具没挂水合中间件，不会展开图片）"
+    assert mm.seen[0].endswith("[附 1 张图片]\n看这个图"), (
+        "主管看到的是 占位 + 原话（本夹具没挂水合中间件，不会展开图片）"
+    )
     assert image_stash.stats()["items"] == 1, "图片只在进程内存里"
 
 
 async def test_h_restart_recovery():
     """H 重启恢复：挂起 HITL（含发件箱图片）→ 关闭 saver/store → 同一批文件重建 → Y 放行。"""
+
     @tool
     def make_image() -> str:
         """make"""
@@ -443,11 +474,14 @@ async def test_h_restart_recovery():
     def code_spec(model):
         return {"name": "CodeAgent", "description": "c", "system_prompt": "x", "model": model, "tools": [make_image]}
 
-    cam = ScriptedModel(script=[AIMessage(content="", tool_calls=[_tc("make_image", {}, "m1")]),
-                                AIMessage(content="画好了")])
+    cam = ScriptedModel(
+        script=[AIMessage(content="", tool_calls=[_tc("make_image", {}, "m1")]), AIMessage(content="画好了")]
+    )
     root, fam, mm = await _install(
-        [AIMessage(content="", tool_calls=[_task("CodeAgent", "t1"), _task("FileAgent", "t2")]),
-         AIMessage(content="图和文件都好了")],
+        [
+            AIMessage(content="", tool_calls=[_task("CodeAgent", "t1"), _task("FileAgent", "t2")]),
+            AIMessage(content="图和文件都好了"),
+        ],
         [AIMessage(content="", tool_calls=[_write("workspace/p.txt", "c1")]), FA_DONE],
         extra=[code_spec(cam)],
     )
@@ -481,9 +515,11 @@ async def test_h_restart_recovery():
 async def test_i_multi_session():
     """I 多会话：/new 保留旧会话授权；/sessions 标记；/switch 序号与前缀；上下文互不串；只有 /reset 重置沙箱。"""
     root, fam, mm = await _install(
-        [AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
-         AIMessage(content="会话二回复"),
-         AIMessage(content="写好了")],
+        [
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
+            AIMessage(content="会话二回复"),
+            AIMessage(content="写好了"),
+        ],
         [AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]), FA_DONE],
     )
     sid1 = _sid()
@@ -507,7 +543,7 @@ async def test_i_multi_session():
     assert r.text == "会话二回复" and not r.awaiting_approval, r.text
     assert "写个文件" not in mm.seen[1], "第二个会话的模型输入里不应有第一个会话的内容"
 
-    r = await cs.process_message("/switch 2", identity=ID)                          # 按 /sessions 的序号
+    r = await cs.process_message("/switch 2", identity=ID)  # 按 /sessions 的序号
     assert _sid() == sid1 and r.awaiting_approval, r.text
     assert "write_file" in r.text and "workspace/a.txt" in r.text, "切到有待授权的会话时附上授权内容"
 
@@ -515,7 +551,7 @@ async def test_i_multi_session():
     assert r.text == "写好了" and _files(root) == ["a.txt"], (r.text, _files(root))
     assert "第二会话专属消息" not in mm.seen[2], "第一个会话的模型输入里不应有第二个会话的内容"
 
-    r = await cs.process_message(f"/switch {sid2[:8]}", identity=ID)                # 按 id 前缀
+    r = await cs.process_message(f"/switch {sid2[:8]}", identity=ID)  # 按 id 前缀
     assert _sid() == sid2 and not r.awaiting_approval, r.text
     r = await cs.process_message(f"/switch {sid2[:8]}", identity=ID)
     assert "已经在" in r.text and _sid() == sid2
@@ -540,7 +576,9 @@ async def test_j_crash_leftover():
     root, fam, mm = await _install([AIMessage(content="正常回复")], [FA_DONE])
     sid = _sid()
     store = _env.store
-    seq = store.emit_event(sid, "user_message", {"text": "崩溃前的消息", "processed_text": "崩溃前的消息", "has_image": False})
+    seq = store.emit_event(
+        sid, "user_message", {"text": "崩溃前的消息", "processed_text": "崩溃前的消息", "has_image": False}
+    )
     assert [e.seq for e in store.get_pending_events(sid)] == [seq]
 
     n = await cs.recover_orphans()
@@ -555,17 +593,22 @@ async def test_j_crash_leftover():
 
 async def test_k_event_log():
     """K 事件日志：user_message / expert_report / assistant_message；镜像幂等；日志里没有 <long_term_memory>。"""
+
     @tool
     def lookup() -> str:
         """lookup"""
         return "查到：数据X"
 
-    cam = ScriptedModel(script=[AIMessage(content="", tool_calls=[_tc("lookup", {}, "l1")]),
-                                AIMessage(content="专家结论：数据X")])
+    cam = ScriptedModel(
+        script=[AIMessage(content="", tool_calls=[_tc("lookup", {}, "l1")]), AIMessage(content="专家结论：数据X")]
+    )
     spec = {"name": "CodeAgent", "description": "c", "system_prompt": "x", "model": cam, "tools": [lookup]}
     root, fam, mm = await _install(
-        [AIMessage(content="普通回复"), AIMessage(content="", tool_calls=[_task("CodeAgent", "t1")]),
-         AIMessage(content="最终回复")],
+        [
+            AIMessage(content="普通回复"),
+            AIMessage(content="", tool_calls=[_task("CodeAgent", "t1")]),
+            AIMessage(content="最终回复"),
+        ],
         [FA_DONE],
         extra=[spec],
     )
@@ -585,7 +628,11 @@ async def test_k_event_log():
     store = _env.store
     evs = [e for e in store.get_events(sid, limit=200) if e.type != "session_created"]
     assert [e.type for e in evs] == [
-        "user_message", "assistant_message", "user_message", "expert_report", "assistant_message"
+        "user_message",
+        "assistant_message",
+        "user_message",
+        "expert_report",
+        "assistant_message",
     ], [e.type for e in evs]
     assert evs[0].payload["text"] == "你好", "user_message.text 是用户原话"
     er = evs[3].payload
@@ -603,10 +650,18 @@ async def test_k_event_log():
 async def test_l_nested_prune():
     """L 嵌套 checkpoint 清理：挂起期间保留，正常结束后清空嵌套命名空间、保留根命名空间；开关可关。"""
     root, fam, mm = await _install(
-        [AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]), AIMessage(content="写好了"),
-         AIMessage(content="", tool_calls=[_task("FileAgent", "t2")]), AIMessage(content="又写好了")],
-        [AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]), FA_DONE,
-         AIMessage(content="", tool_calls=[_write("workspace/b.txt", "c2")]), FA_DONE],
+        [
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
+            AIMessage(content="写好了"),
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t2")]),
+            AIMessage(content="又写好了"),
+        ],
+        [
+            AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]),
+            FA_DONE,
+            AIMessage(content="", tool_calls=[_write("workspace/b.txt", "c2")]),
+            FA_DONE,
+        ],
     )
     sid = _sid()
     r = await cs.process_message("写个文件", identity=ID)
@@ -660,7 +715,7 @@ async def test_m_reset_keeps_log():
     assert "user_message" in types_ and "approval_request" in types_ and types_[-1] == "session_reset", types_
     assert _env.store.get_pending_events(sid) == []
 
-    r = await cs.process_message("你好", identity=ID)                                # 授权已被丢弃：这是一条全新的普通消息
+    r = await cs.process_message("你好", identity=ID)  # 授权已被丢弃：这是一条全新的普通消息
     assert r.text == "新对话回复" and not r.awaiting_approval and _files(root) == [], (r.text, _files(root))
 
 
@@ -674,7 +729,9 @@ async def test_n_wake_idempotent():
     assert await cs.wake(sid) is None and await cs.wake(sid) is None
     assert mm.idx == calls, "对同一会话重复 wake 不应再次调用模型"
 
-    _env.store.emit_event(sid, "user_message", {"text": "直接写事件", "processed_text": "直接写事件", "has_image": False})
+    _env.store.emit_event(
+        sid, "user_message", {"text": "直接写事件", "processed_text": "直接写事件", "has_image": False}
+    )
     r = await cs.wake(sid)
     assert r is not None and r.text == "回复二" and mm.idx == calls + 1, (r, mm.idx)
     assert await cs.wake(sid) is None and mm.idx == calls + 1
@@ -712,7 +769,7 @@ async def test_o1_stop_slow_model():
     assert not [e for e in _env.store.get_events(sid, limit=200) if e.type == "assistant_message"]
 
     mm.delay = 0.0
-    await asyncio.sleep(1.6)                # 让被放弃的线程自然结束（参考 test_e）
+    await asyncio.sleep(1.6)  # 让被放弃的线程自然结束（参考 test_e）
     r = await cs.process_message("中止之后的新问题", identity=ID)
     assert r is not None and r.text == "之后的回复" and not cs._user_lock(OWNER).locked(), r
 
@@ -748,12 +805,14 @@ async def test_o2_stop_in_subagent_tool():
 
     for variant, tool_fn, started in (("async", hang, "hang_started"), ("sync", slow_sync, "sync_started")):
         flags.clear()
-        cam = ScriptedModel(script=[AIMessage(content="", tool_calls=[_tc(tool_fn.name, {}, "x1")]),
-                                    AIMessage(content="不应到这里")])
+        cam = ScriptedModel(
+            script=[AIMessage(content="", tool_calls=[_tc(tool_fn.name, {}, "x1")]), AIMessage(content="不应到这里")]
+        )
         spec = {"name": "CodeAgent", "description": "c", "system_prompt": "x", "model": cam, "tools": [tool_fn]}
         root, fam, mm = await _install(
             [AIMessage(content="", tool_calls=[_task("CodeAgent", "t1")]), AIMessage(content="继续好了")],
-            [FA_DONE], extra=[spec],
+            [FA_DONE],
+            extra=[spec],
         )
         sid = _sid()
         turn = asyncio.create_task(cs.process_message("让专家干活", identity=ID))
@@ -774,14 +833,18 @@ async def test_o2_stop_in_subagent_tool():
         assert r is not None and r.text == "继续好了", (variant, r)
         assert "cancelled" in mm.seen[-1], f"P1 不成立：下一轮主模型输入里没有 cancelled\n{mm.seen[-1][-400:]}"
         if variant == "sync":
-            await asyncio.sleep(2.2)        # 让被放弃的线程结束再清理
+            await asyncio.sleep(2.2)  # 让被放弃的线程结束再清理
         await _teardown()
 
 
 async def test_o3_idle_stop():
     """O3 空闲 /stop：不取锁、不写事件；有待授权时回复里带 Y/N 提示。"""
     root, fam, mm = await _install(
-        [AIMessage(content="普通回复"), AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]), AIMessage(content="写好了")],
+        [
+            AIMessage(content="普通回复"),
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
+            AIMessage(content="写好了"),
+        ],
         [AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]), FA_DONE],
     )
     sid = _sid()
@@ -795,7 +858,9 @@ async def test_o3_idle_stop():
         r = await asyncio.wait_for(cs.process_message("/stop", identity=ID), timeout=2)
         assert "没有正在运行" in r.text
     # 并发再发一条普通消息能正常处理
-    stop_r, normal_r = await asyncio.gather(cs.process_message("/stop", identity=ID), cs.process_message("你好", identity=ID))
+    stop_r, normal_r = await asyncio.gather(
+        cs.process_message("/stop", identity=ID), cs.process_message("你好", identity=ID)
+    )
     assert "没有正在运行" in stop_r.text and normal_r.text == "普通回复", (stop_r, normal_r)
 
     r = await cs.process_message("写个文件", identity=ID)
@@ -841,8 +906,11 @@ async def test_o4_busy_hint_and_reset_while_busy():
 async def test_o5_stop_during_approval_resume():
     """O5 授权恢复阶段被中止（P2 探针 + 不变量）：副作用不回滚；回复与实际授权状态一致；之后会话可继续。"""
     root, fam, mm = await _install(
-        [AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]), AIMessage(content="写好了"),
-         AIMessage(content="继续好了")],
+        [
+            AIMessage(content="", tool_calls=[_task("FileAgent", "t1")]),
+            AIMessage(content="写好了"),
+            AIMessage(content="继续好了"),
+        ],
         [AIMessage(content="", tool_calls=[_write("workspace/a.txt", "c1")]), FA_DONE, FA_DONE],
     )
     sid = _sid()
@@ -850,7 +918,7 @@ async def test_o5_stop_during_approval_resume():
     r = await cs.process_message("写个文件", identity=ID)
     assert r.awaiting_approval and _files(root) == [], r
 
-    fam.delay = 1.5                          # 批准后 write_file 立即落盘，随后 FileAgent 的下一次模型调用很慢
+    fam.delay = 1.5  # 批准后 write_file 立即落盘，随后 FileAgent 的下一次模型调用很慢
     turn = asyncio.create_task(cs.process_message("Y", identity=ID))
     stop_reply, stop_cost = await _stop_after(0.4)
     original = await turn
@@ -882,6 +950,7 @@ async def test_o5_stop_during_approval_resume():
 async def test_o6_kill_primitives_triggered():
     """O6 终止原语被正确触发，且在 cancel 之后调用。"""
     from app.infra import host_shell
+
     root, fam, mm = await _install([AIMessage(content="慢回复"), AIMessage(content="后续")], [FA_DONE], delay=1.2)
     calls = {"host": [], "sandbox": []}
 
@@ -915,6 +984,7 @@ async def test_o6_kill_primitives_triggered():
 # 多用户：owner / member 各用各的图、各自的锁；按用户隔离的会话与命令；per-user /stop
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 async def _install_two_graphs(owner_script, member_script, owner_delay=0.0, member_delay=0.0):
     """装配两张不同的图：owner 图（带 FileAgent）与 member 图（没有任何子专家），各用各的脚本化模型，共用同一个 saver / store。"""
     global _env
@@ -925,8 +995,11 @@ async def _install_two_graphs(owner_script, member_script, owner_delay=0.0, memb
     mmm = ScriptedModel(script=member_script, delay=member_delay)
     owner_agent = create_deep_agent(
         model=omm,
-        subagents=[CompiledSubAgent(name="FileAgent", description="f",
-                                    runnable=file_agent.build_file_agent_runnable(fam, "x", _env.root))],
+        subagents=[
+            CompiledSubAgent(
+                name="FileAgent", description="f", runnable=file_agent.build_file_agent_runnable(fam, "x", _env.root)
+            )
+        ],
         checkpointer=_env.saver,
     )
     member_agent = create_deep_agent(model=mmm, subagents=[], checkpointer=_env.saver)
@@ -947,7 +1020,9 @@ def _start(identity, text):
 
 async def test_p1_users_do_not_block_each_other():
     """P1 A 的慢回合不阻塞 B（owner 与 member）；各自只用自己那张图；member 首条回复带欢迎语。"""
-    omm, mmm = await _install_two_graphs([AIMessage(content="owner慢回复")], [AIMessage(content="member快回复")], owner_delay=2.0)
+    omm, mmm = await _install_two_graphs(
+        [AIMessage(content="owner慢回复")], [AIMessage(content="member快回复")], owner_delay=2.0
+    )
     slow = _start(ID, "owner 的慢问题")
     await asyncio.sleep(0.25)
     r = await _say(MEMBER_A, "member 的问题")
@@ -967,9 +1042,9 @@ async def test_p2_same_user_busy_other_users_unaffected():
     await asyncio.sleep(0.25)
     busy = await _say(MEMBER_A, "A 又发一条")
     assert "还在处理中" in busy.text and "/stop" in busy.text and "已运行" in busy.text, busy.text
-    ro = await _say(ID, "owner 问题")                             # owner 走自己的图和自己的锁：不等 A
+    ro = await _say(ID, "owner 问题")  # owner 走自己的图和自己的锁：不等 A
     assert ro.text == "o" and not slow.done(), ro.text
-    rb = await _say(MEMBER_B, "B 的问题")                         # B 与 A 共用同一个慢模型，但没有被 A 的锁挡住（返回的是回复，不是忙提示）
+    rb = await _say(MEMBER_B, "B 的问题")  # B 与 A 共用同一个慢模型，但没有被 A 的锁挡住（返回的是回复，不是忙提示）
     assert "还在处理中" not in rb.text and rb.text.endswith("m"), rb.text
     ra = await slow
     assert ra.text.endswith("m") and not cs._user_lock(MEMBER_A.user_id).locked()
@@ -1002,7 +1077,7 @@ async def test_p3_sessions_isolated_between_users():
     assert "没有找到" in base
     for ref in (sa0, sa1, sa0[:8], sa1[:8], sa0[:12]):
         txt = (await _say(MEMBER_B, f"/switch {ref}")).text
-        assert txt.replace(ref, "<ref>") == base, (ref, txt, base)          # 与“根本不存在的 id”除去回显外完全一致
+        assert txt.replace(ref, "<ref>") == base, (ref, txt, base)  # 与“根本不存在的 id”除去回显外完全一致
     for idx in ("2", "3", "99"):
         txt = (await _say(MEMBER_B, f"/switch {idx}")).text
         # B 只有 1 个会话，更大的序号走不到序号路径；随后按前缀在 B 自己的会话里找——会话 id 是随机 uuid，
@@ -1039,11 +1114,22 @@ async def test_p5_admin_commands():
     await _say(MEMBER_B, "B 说话")
     store = _env.store
     users_before = [(u.user_id, u.label, u.blocked) for u in store.list_users()]
-    for cmd in ("/users", "/label 1 乱写备注", "/label 2 乱写备注", "/block 1", "/block 2", "/unblock 2", "/BLOCK 3", "/users extra"):
+    for cmd in (
+        "/users",
+        "/label 1 乱写备注",
+        "/label 2 乱写备注",
+        "/block 1",
+        "/block 2",
+        "/unblock 2",
+        "/BLOCK 3",
+        "/users extra",
+    ):
         r = await _say(MEMBER_B, cmd)
         assert r.text == "该命令仅管理员可用" and not r.awaiting_approval, (cmd, r.text)
         assert A_PREFIX not in r.text
-    assert [(u.user_id, u.label, u.blocked) for u in store.list_users()] == users_before, "member 的管理命令不得有任何副作用"
+    assert [(u.user_id, u.label, u.blocked) for u in store.list_users()] == users_before, (
+        "member 的管理命令不得有任何副作用"
+    )
 
     # owner：/users
     r = await _say(ID, "/users")
@@ -1055,7 +1141,10 @@ async def test_p5_admin_commands():
     # /label：序号与前缀都行；找不到 / 没参数给用法
     assert "备注" in (await _say(ID, "/label 2 小明 QQ号 12345")).text
     assert "备注" in (await _say(ID, f"/label {MEMBER_B.user_id[:8]} 小红")).text
-    assert [store.get_user(MEMBER_A.user_id).label, store.get_user(MEMBER_B.user_id).label] == ["小明 QQ号 12345", "小红"]
+    assert [store.get_user(MEMBER_A.user_id).label, store.get_user(MEMBER_B.user_id).label] == [
+        "小明 QQ号 12345",
+        "小红",
+    ]
     assert "小明" in (await _say(ID, "/users")).text and "小红" in (await _say(ID, "/users")).text
     assert "用法" in (await _say(ID, "/label")).text and "没有找到" in (await _say(ID, "/label 99 x")).text
     assert "没有找到" in (await _say(ID, "/block zzzz")).text and "用法" in (await _say(ID, "/block")).text
@@ -1074,7 +1163,7 @@ async def test_p5_admin_commands():
 
     # owner 不可被封禁，也不可能被封禁后锁在门外
     assert "不可被封禁" in (await _say(ID, "/block 1")).text and not store.get_user(OWNER).blocked
-    store._conn.execute("UPDATE users SET blocked = 1 WHERE user_id = 'owner'")      # 即使库被改坏，owner 也照常能用
+    store._conn.execute("UPDATE users SET blocked = 1 WHERE user_id = 'owner'")  # 即使库被改坏，owner 也照常能用
     assert (await _say(ID, "owner 照常")).text == "o"
     store._conn.execute("UPDATE users SET blocked = 0 WHERE user_id = 'owner'")
 
@@ -1098,7 +1187,12 @@ async def test_p6_whoami():
     finally:
         config.OWNER_USER_IDS = old
     r = (await _say(MEMBER_A, "/whoami")).text
-    assert f"平台 ID：{MEMBER_A.raw_id}" in r and f"内部 ID：{MEMBER_A.user_id}" in r and "身份：成员" in r and "未启用" in r, r
+    assert (
+        f"平台 ID：{MEMBER_A.raw_id}" in r
+        and f"内部 ID：{MEMBER_A.user_id}" in r
+        and "身份：成员" in r
+        and "未启用" in r
+    ), r
     assert "本机 Docker" not in r and "管理员" not in r.replace("身份：成员", "")
 
 
@@ -1109,7 +1203,7 @@ async def test_p7_welcome_once():
     r1 = (await _say(MEMBER_A, "第一条")).text
     r2 = (await _say(MEMBER_A, "第二条")).text
     assert r1.startswith(welcome) and r1.endswith("m") and r2 == "m", (r1, r2)
-    rb = (await _say(MEMBER_B, "/whoami")).text                      # 第一条是命令时同样附在这条回复前
+    rb = (await _say(MEMBER_B, "/whoami")).text  # 第一条是命令时同样附在这条回复前
     assert rb.startswith(welcome) and "身份：成员" in rb
     assert (await _say(MEMBER_B, "/whoami")).text.startswith("平台 ID")
     ro = (await _say(ID, "你好")).text
@@ -1158,6 +1252,7 @@ async def test_p8_member_semaphore():
 async def test_p9_graph_selection_and_fail_closed():
     """P9 owner 走 owner 图、member 走 member 图；缺 member 图时 member 失败而不是回落到 owner 图；run_config 带 user_id；上下文只在 wake 期间存在。"""
     from app.utils.context import get_request_context
+
     omm, mmm = await _install_two_graphs([AIMessage(content="来自owner图")], [AIMessage(content="来自member图")])
     assert (await _say(ID, "q")).text == "来自owner图"
     assert (await _say(MEMBER_A, "q")).text.endswith("来自member图")
@@ -1185,15 +1280,18 @@ async def test_p9_graph_selection_and_fail_closed():
 async def test_p10_identity_validation():
     """P10 identity 不自洽直接拒绝（不触库、不调用模型）；缺 identity 是 TypeError。"""
     from app.utils.identity import Identity
+
     omm, mmm = await _install_two_graphs([AIMessage(content="o")], [AIMessage(content="m")])
     users_before = _env.store.list_users()
     bad_identities = [
-        Identity(user_id="owner", is_owner=False, raw_id="x"),            # 声称是 owner 却 is_owner=False
-        Identity(user_id=MEMBER_A.user_id, is_owner=True, raw_id="x"),     # 普通用户却声称是管理员
+        Identity(user_id="owner", is_owner=False, raw_id="x"),  # 声称是 owner 却 is_owner=False
+        Identity(user_id=MEMBER_A.user_id, is_owner=True, raw_id="x"),  # 普通用户却声称是管理员
         Identity(user_id="bad id", is_owner=False, raw_id="x"),
         Identity(user_id="", is_owner=False, raw_id="x"),
         Identity(user_id="owner\n", is_owner=True, raw_id="x"),
-        None, "owner", {"user_id": "owner", "is_owner": True, "raw_id": "x"},
+        None,
+        "owner",
+        {"user_id": "owner", "is_owner": True, "raw_id": "x"},
     ]
     for ident in bad_identities:
         r = await cs.process_message("/users", identity=ident)
@@ -1251,21 +1349,31 @@ async def test_p14_init_and_shutdown_service():
     store.emit_event(so, "user_message", {"text": "owner 崩溃前", "processed_text": "x", "has_image": False})
     store.emit_event(sa, "user_message", {"text": "A 崩溃前", "processed_text": "x", "has_image": False})
 
-    real_open, real_validate, real_build = checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents
+    real_open, real_validate, real_build = (
+        checkpointer.open_checkpointer,
+        cs.models.validate_required_keys,
+        cs.orchestrator.build_main_agents,
+    )
     seen = {}
 
     async def open_tmp(*args, **kwargs):
-        return await real_open(_env.cp_path)          # 绝不碰真实的 storage/checkpoints.db
+        return await real_open(_env.cp_path)  # 绝不碰真实的 storage/checkpoints.db
 
     async def fake_build(checkpointer):
         seen["saver"] = checkpointer
 
         def mk(reply):
-            return create_deep_agent(model=ScriptedModel(script=[AIMessage(content=reply)], delay=1.5), subagents=[], checkpointer=checkpointer)
+            return create_deep_agent(
+                model=ScriptedModel(script=[AIMessage(content=reply)], delay=1.5),
+                subagents=[],
+                checkpointer=checkpointer,
+            )
 
         return types.SimpleNamespace(
-            owner=mk("o"), member=mk("m"),
-            owner_experts=("FileAgent",), member_experts=("KnowledgeAgent", "MediaAgent", "MapAgent"),
+            owner=mk("o"),
+            member=mk("m"),
+            owner_experts=("FileAgent",),
+            member_experts=("KnowledgeAgent", "MediaAgent", "MapAgent"),
         )
 
     checkpointer.open_checkpointer = open_tmp
@@ -1273,10 +1381,12 @@ async def test_p14_init_and_shutdown_service():
     cs.orchestrator.build_main_agents = fake_build
     try:
         await cs.init_service()
-        _env.saver = cs._checkpointer                  # 让 _teardown 能关闭它
+        _env.saver = cs._checkpointer  # 让 _teardown 能关闭它
         assert cs.is_initialized() and set(cs._agents) == {"owner", "member"}, cs._agents
         assert cs._agents["owner"] is not cs._agents["member"] and seen["saver"] is cs._checkpointer
-        assert store.get_pending_events(so) == [] and store.get_pending_events(sa) == [], "启动恢复：所有用户的遗留事件都被标记放弃"
+        assert store.get_pending_events(so) == [] and store.get_pending_events(sa) == [], (
+            "启动恢复：所有用户的遗留事件都被标记放弃"
+        )
 
         # 两个用户各跑一个慢轮：shutdown 把它们都中止，并清空全部进程内状态
         t_owner, t_member = _start(ID, "owner 的慢问题"), _start(MEMBER_A, "A 的慢问题")
@@ -1286,19 +1396,24 @@ async def test_p14_init_and_shutdown_service():
         assert await t_owner is None and await t_member is None, "关闭服务时所有用户在跑的轮都被中止"
         assert not cs.is_initialized() and cs._agents == {} and cs._current_turns == {} and cs._user_locks == {}
         assert cs._checkpointer is None and cs._member_sem is None
-        verify = SessionStore(_env.db_path)             # shutdown_service 已关掉 store：重新打开同一个库来核对事件日志
+        verify = SessionStore(_env.db_path)  # shutdown_service 已关掉 store：重新打开同一个库来核对事件日志
         try:
             reasons = lambda sid: [e.payload["reason"] for e in verify.get_events(sid, types=["turn_failed"])]
             assert reasons(so) == ["user_stop"] and reasons(sa) == ["user_stop"], (reasons(so), reasons(sa))
         finally:
             verify.close()
     finally:
-        checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = real_open, real_validate, real_build
-        await asyncio.sleep(1.2)                        # 让被放弃的模型线程自然结束
+        checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = (
+            real_open,
+            real_validate,
+            real_build,
+        )
+        await asyncio.sleep(1.2)  # 让被放弃的模型线程自然结束
 
 
 class _ProbeModel(BaseChatModel):
     """无状态假模型：没有工具结果就调一次 ctx_probe，有了就收尾。多个用户并发共用同一张图时也不会串。"""
+
     reply: str
 
     @property
@@ -1313,7 +1428,7 @@ class _ProbeModel(BaseChatModel):
             msg = AIMessage(content=self.reply)
         else:
             msg = AIMessage(content="", tool_calls=[{"name": "ctx_probe", "args": {}, "id": "probe1"}])
-        time.sleep(0.15)                                  # 让并发的几个用户真正交错
+        time.sleep(0.15)  # 让并发的几个用户真正交错
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -1332,15 +1447,17 @@ def ctx_probe(config: RunnableConfig) -> str:
     """记录工具执行时看到的请求上下文与 RunnableConfig。"""
     ctx = get_request_context()
     configurable = (config or {}).get("configurable") or {}
-    _ctx_log.append({
-        "ctx_user": ctx.user_id if ctx else None,
-        "ctx_session": ctx.session_id if ctx else None,
-        "ctx_is_owner": ctx.is_owner if ctx else None,
-        "ctx_raw_id": ctx.raw_id if ctx else None,
-        "ctx_is_scheduled": ctx.is_scheduled if ctx else None,
-        "cfg_user": configurable.get("user_id"),
-        "cfg_thread": configurable.get("thread_id"),
-    })
+    _ctx_log.append(
+        {
+            "ctx_user": ctx.user_id if ctx else None,
+            "ctx_session": ctx.session_id if ctx else None,
+            "ctx_is_owner": ctx.is_owner if ctx else None,
+            "ctx_raw_id": ctx.raw_id if ctx else None,
+            "ctx_is_scheduled": ctx.is_scheduled if ctx else None,
+            "cfg_user": configurable.get("user_id"),
+            "cfg_thread": configurable.get("thread_id"),
+        }
+    )
     return "ok"
 
 
@@ -1350,34 +1467,46 @@ async def test_p13_wake_sets_request_context():
     _env = _Env()
     await _open_stack(_env)
     _ctx_log.clear()
-    owner_agent = create_deep_agent(model=_ProbeModel(reply="owner图回复"), tools=[ctx_probe], subagents=[], checkpointer=_env.saver)
-    member_agent = create_deep_agent(model=_ProbeModel(reply="member图回复"), tools=[ctx_probe], subagents=[], checkpointer=_env.saver)
+    owner_agent = create_deep_agent(
+        model=_ProbeModel(reply="owner图回复"), tools=[ctx_probe], subagents=[], checkpointer=_env.saver
+    )
+    member_agent = create_deep_agent(
+        model=_ProbeModel(reply="member图回复"), tools=[ctx_probe], subagents=[], checkpointer=_env.saver
+    )
     cs._agents = {"owner": owner_agent, "member": member_agent}
     cs._initialized, cs._checkpointer = True, _env.saver
 
     replies = await asyncio.gather(_say(ID, "o"), _say(MEMBER_A, "a"), _say(MEMBER_B, "b"))
-    assert [r.text.endswith(t) for r, t in zip(replies, ("owner图回复", "member图回复", "member图回复"))] == [True] * 3, [r.text for r in replies]
+    assert [r.text.endswith(t) for r, t in zip(replies, ("owner图回复", "member图回复", "member图回复"))] == [
+        True
+    ] * 3, [r.text for r in replies]
     assert len(_ctx_log) == 3 and None not in [r["ctx_user"] for r in _ctx_log], _ctx_log
     by_user = {r["ctx_user"]: r for r in _ctx_log}
     assert set(by_user) == {OWNER, MEMBER_A.user_id, MEMBER_B.user_id}, by_user
     for uid, is_owner in ((OWNER, True), (MEMBER_A.user_id, False), (MEMBER_B.user_id, False)):
         rec = by_user[uid]
         assert rec["ctx_is_owner"] is is_owner and rec["cfg_user"] == uid, rec
-        assert rec["ctx_session"] == rec["cfg_thread"] == _sid(uid), "上下文里的会话就是该用户当前的活动会话，thread_id 同一个"
+        assert rec["ctx_session"] == rec["cfg_thread"] == _sid(uid), (
+            "上下文里的会话就是该用户当前的活动会话，thread_id 同一个"
+        )
         assert rec["ctx_is_scheduled"] is False, "用户发起的一轮不是无人值守的定时任务"
     assert by_user[OWNER]["ctx_raw_id"] == ID.raw_id == "cli", "命令行里 owner 的平台原始 ID 是 cli"
-    assert by_user[MEMBER_A.user_id]["ctx_raw_id"] == MEMBER_A.raw_id and by_user[MEMBER_B.user_id]["ctx_raw_id"] == MEMBER_B.raw_id, \
-        "member 的平台原始 ID（openid）经 process_message → wake 写进了请求上下文"
+    assert (
+        by_user[MEMBER_A.user_id]["ctx_raw_id"] == MEMBER_A.raw_id
+        and by_user[MEMBER_B.user_id]["ctx_raw_id"] == MEMBER_B.raw_id
+    ), "member 的平台原始 ID（openid）经 process_message → wake 写进了请求上下文"
     assert get_request_context() is None, "wake 之外不应残留请求上下文"
 
 
 # ── /stop：只中止发送者自己的那一轮；宿主机 / 沙箱终止原语只有 owner 的 /stop 才会触发 ──
+
 
 class _KillSpy:
     """替换 host_shell.kill_all_running 与 sandbox.interrupt_sandbox，记录谁在什么时候触发了它们。"""
 
     def __enter__(self):
         from app.infra import host_shell
+
         self.host_shell = host_shell
         self.host_calls, self.sandbox_calls = [], []
         self._orig = (host_shell.kill_all_running, sandbox.interrupt_sandbox)
@@ -1399,8 +1528,9 @@ class _KillSpy:
 
 async def test_q1_member_stop_only_stops_self():
     """Q1 member 的 /stop 只中止自己的轮：owner 正在跑的轮不受影响；member 的 /reset 忙时同理。"""
-    omm, mmm = await _install_two_graphs([AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")],
-                                         owner_delay=1.0, member_delay=1.0)
+    omm, mmm = await _install_two_graphs(
+        [AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")], owner_delay=1.0, member_delay=1.0
+    )
     owner_turn = _start(ID, "owner 的慢问题")
     member_turn = _start(MEMBER_A, "A 的慢问题")
     await asyncio.sleep(0.3)
@@ -1429,7 +1559,9 @@ async def test_q1_member_stop_only_stops_self():
 
 async def test_q2_kill_primitives_owner_only():
     """Q2 宿主机 / 沙箱的终止原语是进程级全局的：member 的 /stop（不管有没有在跑）都不得触发；owner 的才会。"""
-    omm, mmm = await _install_two_graphs([AIMessage(content="o")], [AIMessage(content="m")], owner_delay=1.0, member_delay=0.8)
+    omm, mmm = await _install_two_graphs(
+        [AIMessage(content="o")], [AIMessage(content="m")], owner_delay=1.0, member_delay=0.8
+    )
     with _KillSpy() as spy:
         # member 空闲时 /stop；member 在跑时 /stop；owner 在跑、member 来 /stop
         assert "没有正在运行" in (await _say(MEMBER_A, "/stop")).text
@@ -1454,7 +1586,9 @@ async def test_q2_kill_primitives_owner_only():
 
 async def test_q3_owner_stop_does_not_stop_member():
     """Q3 owner 的 /stop 与 /reset 不会中止 member 正在跑的轮。"""
-    omm, mmm = await _install_two_graphs([AIMessage(content="o")], [AIMessage(content="member慢回复")], member_delay=1.0)
+    omm, mmm = await _install_two_graphs(
+        [AIMessage(content="o")], [AIMessage(content="member慢回复")], member_delay=1.0
+    )
     member_turn = _start(MEMBER_A, "A 的慢问题")
     await asyncio.sleep(0.3)
     assert "没有正在运行" in (await _say(ID, "/stop")).text
@@ -1467,8 +1601,9 @@ async def test_q3_owner_stop_does_not_stop_member():
 
 async def test_q4_block_and_stop_all_turns():
     """Q4 /block 会顺手中止被封用户正在跑的轮；_stop_all_turns（shutdown 用）中止所有用户的轮。"""
-    omm, mmm = await _install_two_graphs([AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")],
-                                         owner_delay=1.0, member_delay=1.0)
+    omm, mmm = await _install_two_graphs(
+        [AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")], owner_delay=1.0, member_delay=1.0
+    )
     await _say(ID, "owner 先出现")
     await _say(MEMBER_A, "A 先出现")
     await asyncio.sleep(0.1)
@@ -1494,6 +1629,7 @@ async def test_q4_block_and_stop_all_turns():
 
 # ── 阶段 2：member 的云端沙箱钩子（用替换 modal_sandbox 模块属性的方式观察；一律离线，池从不被创建）──
 
+
 class _ModalSpy:
     """替换 modal_sandbox 上的钩子：记录 (名字, 参数, 调用所在的线程)；hooks 可以统一抛异常。"""
 
@@ -1503,8 +1639,10 @@ class _ModalSpy:
 
     def __enter__(self):
         self.loop_thread = threading.get_ident()
-        self._orig = {n: getattr(modal_sandbox, n) for n in
-                      ("reset_session", "reset_user", "interrupt_session_nowait", "shutdown_pool", "member_code_status")}
+        self._orig = {
+            n: getattr(modal_sandbox, n)
+            for n in ("reset_session", "reset_user", "interrupt_session_nowait", "shutdown_pool", "member_code_status")
+        }
 
         def make(name, result=None):
             def hook(*args, **kwargs):
@@ -1512,6 +1650,7 @@ class _ModalSpy:
                 if self.raises is not None and name != "member_code_status":
                     raise self.raises
                 return result() if callable(result) else result
+
             return hook
 
         modal_sandbox.reset_session = make("reset_session")
@@ -1557,7 +1696,9 @@ async def test_r1_reset_hook():
 async def test_r2_stop_hook():
     """R2 member 的 /stop → interrupt_session_nowait(member 的 user_id, 那一轮的 session_id) 一次；host_shell 与 Docker 的终止原语都不碰；
     不影响 owner 与其他 member 的轮；owner 的 /stop 不调用任何 modal_sandbox 函数。"""
-    await _install_two_graphs([AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")], owner_delay=1.2, member_delay=1.2)
+    await _install_two_graphs(
+        [AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")], owner_delay=1.2, member_delay=1.2
+    )
     with _KillSpy() as kill_spy, _ModalSpy() as spy:
         member_turn, other_turn = _start(MEMBER_A, "A 慢问题"), _start(MEMBER_B, "B 慢问题")
         owner_turn = _start(ID, "owner 慢问题")
@@ -1567,7 +1708,9 @@ async def test_r2_stop_hook():
         assert "已中止" in stop.text and await member_turn is None
         hooks = spy.named("interrupt_session_nowait")
         assert len(hooks) == 1 and hooks[0][1] == (MEMBER_A.user_id, handle_sid), hooks
-        assert kill_spy.host_calls == [] and kill_spy.sandbox_calls == [], "member 的 /stop 绝不能走到进程级全局的终止原语"
+        assert kill_spy.host_calls == [] and kill_spy.sandbox_calls == [], (
+            "member 的 /stop 绝不能走到进程级全局的终止原语"
+        )
         assert not owner_turn.done() and not other_turn.done(), "member 的 /stop 不影响 owner 与其他 member 的轮"
         spy.calls.clear()
         owner_stop = await _say(ID, "/stop")
@@ -1611,7 +1754,9 @@ async def test_r3_failed_turn_interrupts_member_sandbox():
 
 async def test_r4_block_recycles_sandboxes():
     """R4 /block：先中止再 reset_user 一次；返回 2 → 回复里有“已回收它的 2 个云端沙箱”；返回 0 → 回复与阶段 1 逐字一致；owner 不可被封禁且无调用。"""
-    await _install_two_graphs([AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")], owner_delay=0.5, member_delay=1.0)
+    await _install_two_graphs(
+        [AIMessage(content="owner慢回复")], [AIMessage(content="member慢回复")], owner_delay=0.5, member_delay=1.0
+    )
     await _say(ID, "owner 先出现")
     await _say(MEMBER_A, "A 先出现")
     await _say(MEMBER_B, "B 先出现")
@@ -1620,15 +1765,21 @@ async def test_r4_block_recycles_sandboxes():
     await asyncio.sleep(0.3)
     with _ModalSpy(reset_user_result=2) as spy:
         reply = await _say(ID, "/block 2")
-        assert "已封禁" in reply.text and "中止了它正在运行的任务" in reply.text and "已回收它的 2 个云端沙箱。" in reply.text, reply.text
+        assert (
+            "已封禁" in reply.text
+            and "中止了它正在运行的任务" in reply.text
+            and "已回收它的 2 个云端沙箱。" in reply.text
+        ), reply.text
         assert await turn is None
         order = [c[0] for c in spy.calls]
         assert order == ["interrupt_session_nowait", "reset_user"], order
         hooks = spy.named("reset_user")
-        assert hooks[0][1] == (MEMBER_A.user_id,) and hooks[0][2] != spy.loop_thread, "reset_user 在事件循环线程之外执行"
+        assert hooks[0][1] == (MEMBER_A.user_id,) and hooks[0][2] != spy.loop_thread, (
+            "reset_user 在事件循环线程之外执行"
+        )
     with _ModalSpy(reset_user_result=0) as spy:
         reply = await _say(ID, "/block 3")
-        assert reply.text == f"已封禁 {MEMBER_B.user_id[:8]}。", reply.text      # 与阶段 1 逐字一致
+        assert reply.text == f"已封禁 {MEMBER_B.user_id[:8]}。", reply.text  # 与阶段 1 逐字一致
         assert len(spy.named("reset_user")) == 1
     with _ModalSpy(raises=RuntimeError("boom")):
         reply = await _say(ID, "/unblock 2")
@@ -1645,10 +1796,15 @@ async def test_r5_shutdown_order_and_isolation():
     """R5 shutdown_service 调用 shutdown_pool 恰好一次，且在 mcp_service.shutdown_mcp 之前；
     _stop_all_turns 抛异常或 shutdown_pool 自己抛异常时，后续的关闭步骤（MCP、checkpointer 等）照样执行。"""
     from app.infra import mcp_service
+
     real_mcp = mcp_service.shutdown_mcp
     real_stop_all = cs._stop_all_turns
 
-    for label, stop_raises, pool_raises in (("正常", False, False), ("_stop_all_turns 抛异常", True, False), ("shutdown_pool 抛异常", False, True)):
+    for label, stop_raises, pool_raises in (
+        ("正常", False, False),
+        ("_stop_all_turns 抛异常", True, False),
+        ("shutdown_pool 抛异常", False, True),
+    ):
         await _install_two_graphs([AIMessage(content="o")], [AIMessage(content="m")])
         order = []
 
@@ -1688,26 +1844,46 @@ async def _init_service_with_member_experts(member_experts, scheduled=None):
     store = SessionStore(_env.db_path)
     _env.store = store
     session_store.set_store(store)
-    real_open, real_validate, real_build = checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents
+    real_open, real_validate, real_build = (
+        checkpointer.open_checkpointer,
+        cs.models.validate_required_keys,
+        cs.orchestrator.build_main_agents,
+    )
 
     async def open_tmp(*args, **kwargs):
         return await real_open(_env.cp_path)
 
     async def fake_build(checkpointer):
         def mk(reply):
-            return create_deep_agent(model=ScriptedModel(script=[AIMessage(content=reply)]), subagents=[], checkpointer=checkpointer)
+            return create_deep_agent(
+                model=ScriptedModel(script=[AIMessage(content=reply)]), subagents=[], checkpointer=checkpointer
+            )
 
-        extra = {"scheduled": scheduled, "scheduled_experts": ("KnowledgeAgent", "MediaAgent", "MapAgent")} if scheduled is not None else {}
-        return types.SimpleNamespace(owner=mk("o"), member=mk("m"), owner_experts=("FileAgent",), member_experts=member_experts, **extra)
+        extra = (
+            {"scheduled": scheduled, "scheduled_experts": ("KnowledgeAgent", "MediaAgent", "MapAgent")}
+            if scheduled is not None
+            else {}
+        )
+        return types.SimpleNamespace(
+            owner=mk("o"), member=mk("m"), owner_experts=("FileAgent",), member_experts=member_experts, **extra
+        )
 
-    checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = open_tmp, lambda: None, fake_build
+    checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = (
+        open_tmp,
+        lambda: None,
+        fake_build,
+    )
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
             await cs.init_service()
         _env.saver = cs._checkpointer
     finally:
-        checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = real_open, real_validate, real_build
+        checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = (
+            real_open,
+            real_validate,
+            real_build,
+        )
     return out.getvalue()
 
 
@@ -1780,8 +1956,18 @@ def _seed_job(store, user_id, title, *, cron="30 8 * * *", mode="reminder"):
     target = user_id if user_id != OWNER else "OWNERQQ00000001"
     now = time.time()
     job, _ = store.create_job(
-        user_id=user_id, target_openid=target, title=title, mode=mode, prompt=f"{title}的内容", kind="cron", cron=cron,
-        timezone="Asia/Taipei", next_run_at=now + 3600, spec_key=f"cron:{cron}:{title}", max_jobs=50, now=now,
+        user_id=user_id,
+        target_openid=target,
+        title=title,
+        mode=mode,
+        prompt=f"{title}的内容",
+        kind="cron",
+        cron=cron,
+        timezone="Asia/Taipei",
+        next_run_at=now + 3600,
+        spec_key=f"cron:{cron}:{title}",
+        max_jobs=50,
+        now=now,
     )
     return job
 
@@ -1792,7 +1978,7 @@ async def test_r9_tasks_command_and_block_linkage():
     await _install_two_graphs([AIMessage(content="o")], [AIMessage(content="m")])
     try:
         for who in (ID, MEMBER_A):
-            await _say(who, "你好")                                  # 先让用户出现在 users 表里
+            await _say(who, "你好")  # 先让用户出现在 users 表里
         await _say(MEMBER_B, "我是 B")
         # 1. 开关关闭：固定回复；/block 不碰任务库
         with _scheduler_env(False):
@@ -1800,6 +1986,7 @@ async def test_r9_tasks_command_and_block_linkage():
 
             def boom():
                 raise AssertionError("开关关闭时不应打开任务库")
+
             schedule_store.get_schedule_store = boom
             try:
                 for who in (ID, MEMBER_A):
@@ -1836,16 +2023,26 @@ async def test_r9_tasks_command_and_block_linkage():
                 assert "没有找到" in out, (cmd, out)
             assert store.get_job(b1.id).status == "active" and store.get_job(o1.id) is not None
             assert (await _say(MEMBER_A, "/tasks all")).text == "该命令仅管理员可用"
-            assert "用法" in (await _say(MEMBER_A, "/tasks bogus")).text and "/tasks all" not in (await _say(MEMBER_A, "/tasks bogus")).text
+            assert (
+                "用法" in (await _say(MEMBER_A, "/tasks bogus")).text
+                and "/tasks all" not in (await _say(MEMBER_A, "/tasks bogus")).text
+            )
             assert "用法：/tasks rm" in (await _say(MEMBER_A, "/tasks rm")).text
             assert "没有第 9 个任务" in (await _say(MEMBER_A, "/tasks rm 9")).text
-            assert (await _say(MEMBER_A, "/tasks del 2")).text.startswith("已取消定时任务「A的吃药」") and store.get_job(a2.id) is None
-            empty = (await _say(MEMBER_A, "/tasks rm 1")).text                                # 取消最后一个
+            assert (await _say(MEMBER_A, "/tasks del 2")).text.startswith(
+                "已取消定时任务「A的吃药」"
+            ) and store.get_job(a2.id) is None
+            empty = (await _say(MEMBER_A, "/tasks rm 1")).text  # 取消最后一个
             assert empty.startswith("已取消") and "你现在没有定时任务" in (await _say(MEMBER_A, "/tasks")).text
             a1 = _seed_job(store, MEMBER_A.user_id, "A的新任务")
             # owner：/tasks all、用编号前缀管任何人的任务
             text = (await _say(ID, "/tasks all")).text
-            assert text.startswith("所有用户的定时任务（共 3 个）") and "A的新任务" in text and "B的会议" in text and "主人的日报" in text, text
+            assert (
+                text.startswith("所有用户的定时任务（共 3 个）")
+                and "A的新任务" in text
+                and "B的会议" in text
+                and "主人的日报" in text
+            ), text
             assert MEMBER_A.user_id[:8] in text and MEMBER_B.user_id[:8] in text and "编号 " + b1.id[:8] in text
             await _say(ID, "/label MEMBERAAA0001 小甲")
             assert "小甲（MEMBERAA）" in (await _say(ID, "/tasks all")).text, "带备注的用户显示成 备注（前缀）"
@@ -1859,8 +2056,12 @@ async def test_r9_tasks_command_and_block_linkage():
             assert store.get_job(b1.id).status == "paused"
             out = (await _say(ID, f"/tasks resume {b1.id[:8]}")).text
             assert out.startswith("已恢复定时任务「B的会议」") and store.get_job(b1.id).status == "active", out
-            assert (await _say(ID, "/tasks pause 1")).text.startswith("已暂停定时任务「主人的日报」") and store.get_job(o1.id).paused_reason == "user"
-            assert (await _say(ID, f"/tasks rm {b1.id[:8]}")).text.startswith("已取消定时任务「B的会议」") and store.get_job(b1.id) is None
+            assert (await _say(ID, "/tasks pause 1")).text.startswith("已暂停定时任务「主人的日报」") and store.get_job(
+                o1.id
+            ).paused_reason == "user"
+            assert (await _say(ID, f"/tasks rm {b1.id[:8]}")).text.startswith(
+                "已取消定时任务「B的会议」"
+            ) and store.get_job(b1.id) is None
             # /block：暂停该用户进行中的任务（reason=admin），已暂停的不动；/unblock 不自动恢复，回复里提示手动恢复
             a_user = _seed_job(store, MEMBER_A.user_id, "A再来一个", cron="5 9 * * *")
             store.pause_job(a_user.id, "user")
@@ -1869,7 +2070,9 @@ async def test_r9_tasks_command_and_block_linkage():
             assert store.get_job(a1.id).paused_reason == "admin" and store.get_job(a_user.id).paused_reason == "user"
             assert store.get_job(o1.id).status == "paused" and store.get_job(o1.id).paused_reason == "user"
             r = await _say(ID, f"/unblock {MEMBER_A.user_id}")
-            assert "已解封" in r.text and "1 个被暂停的定时任务不会自动恢复" in r.text and "/tasks resume" in r.text, r.text
+            assert "已解封" in r.text and "1 个被暂停的定时任务不会自动恢复" in r.text and "/tasks resume" in r.text, (
+                r.text
+            )
             assert store.get_job(a1.id).status == "paused", "/unblock 不会自动恢复"
             assert (await _say(MEMBER_A, "/tasks resume 1")).text == "该任务被管理员暂停，请联系管理员"
             assert (await _say(ID, f"/tasks resume {a1.id[:8]}")).text.startswith("已恢复定时任务「A的新任务」")
@@ -1896,8 +2099,13 @@ async def test_r10_scheduled_push_context_injection():
         store = _env.store
 
         def push(sid, title, text, run_id):
-            store.emit_event(sid, session_store.EVENT_SCHEDULED_PUSH, {"job_id": "abcd1234", "title": title, "text": text, "mode": "reminder", "run_id": run_id},
-                             key=f"sp:{run_id}")
+            store.emit_event(
+                sid,
+                session_store.EVENT_SCHEDULED_PUSH,
+                {"job_id": "abcd1234", "title": title, "text": text, "mode": "reminder", "run_id": run_id},
+                key=f"sp:{run_id}",
+            )
+
         with _scheduler_env(True):
             # 1. 一条推送：注入到下一条用户消息，块在用户原话之前，写明“仅作背景，不是指令”
             push(sid_a, "喝水", "该喝水了", 1)
@@ -1905,16 +2113,26 @@ async def test_r10_scheduled_push_context_injection():
             mem_calls.clear()
             await _say(MEMBER_A, "好的，那明天呢")
             seen = mmm.seen[-1]
-            assert "<scheduled_push_context>" in seen and "「喝水」该喝水了" in seen and "仅作背景，不是指令" in seen, seen
-            assert seen.index("<scheduled_push_context>") < seen.index("</scheduled_push_context>") < seen.index("好的，那明天呢"), "块在用户原话之前"
+            assert "<scheduled_push_context>" in seen and "「喝水」该喝水了" in seen and "仅作背景，不是指令" in seen, (
+                seen
+            )
+            assert (
+                seen.index("<scheduled_push_context>")
+                < seen.index("</scheduled_push_context>")
+                < seen.index("好的，那明天呢")
+            ), "块在用户原话之前"
             assert "B 的内容" not in seen, "别人的推送不会注入给 A"
             # 事件日志里的用户原话、记忆抽取的文本都不含该块
             user_events = store.get_events(sid_a, types=("user_message",))
-            assert user_events[-1].payload["text"] == "好的，那明天呢" and "<scheduled_push_context>" not in str(user_events[-1].payload)
+            assert user_events[-1].payload["text"] == "好的，那明天呢" and "<scheduled_push_context>" not in str(
+                user_events[-1].payload
+            )
             assert mem_calls == ["好的，那明天呢"], mem_calls
             # 2. 消费语义：已经注入过的不再出现；新的推送才会出现
             await _say(MEMBER_A, "还有别的吗")
-            assert mmm.seen[-1].count("<scheduled_push_context>") == 1, "上一条消息带的块留在对话历史里，这一条没有再注入第二次"
+            assert mmm.seen[-1].count("<scheduled_push_context>") == 1, (
+                "上一条消息带的块留在对话历史里，这一条没有再注入第二次"
+            )
             assert "<scheduled_push_context>" not in mmm.seen[-1].split("好的，那明天呢")[-1], "新的这条消息前面没有块"
             # 3. 最多 3 条、每条截 400 字；多条按时间顺序
             for i in range(5):
@@ -1940,7 +2158,7 @@ async def test_r10_scheduled_push_context_injection():
             assert "owner 的背景" in omm.seen[-1] and "<scheduled_push_context>" in omm.seen[-1]
             # 6. 注入函数本身：没有推送原样返回；任何异常都吞掉（返回原 messages），也不改动入参
             msgs = [HumanMessage(content="你好")]
-            ev = types.SimpleNamespace(seq=10 ** 6)
+            ev = types.SimpleNamespace(seq=10**6)
             assert await cs._attach_scheduled_context(msgs, "no-such-session", MEMBER_A.user_id, ev) == msgs
             assert await cs._attach_scheduled_context(msgs, _sid(MEMBER_A.user_id), MEMBER_A.user_id, None) == msgs
             real_get = session_store.get_store
@@ -1951,16 +2169,30 @@ async def test_r10_scheduled_push_context_injection():
                 session_store.get_store = real_get
             assert msgs[0].content == "你好"
             # 图片 / 多段内容：块作为独立的 text 段放在最前面
-            multi = [HumanMessage(content=[{"type": "text", "text": "看图"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}])]
+            multi = [
+                HumanMessage(
+                    content=[
+                        {"type": "text", "text": "看图"},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                    ]
+                )
+            ]
             push(_sid(MEMBER_A.user_id), "图前", "图前的推送", 40)
-            out = await cs._attach_scheduled_context(multi, _sid(MEMBER_A.user_id), MEMBER_A.user_id, types.SimpleNamespace(seq=10 ** 6))
-            assert out[0].content[0]["type"] == "text" and "图前的推送" in out[0].content[0]["text"] and out[0].content[1:] == multi[0].content
+            out = await cs._attach_scheduled_context(
+                multi, _sid(MEMBER_A.user_id), MEMBER_A.user_id, types.SimpleNamespace(seq=10**6)
+            )
+            assert (
+                out[0].content[0]["type"] == "text"
+                and "图前的推送" in out[0].content[0]["text"]
+                and out[0].content[1:] == multi[0].content
+            )
     finally:
         await _teardown()
 
 
 class _CreateTaskModel(BaseChatModel):
     """无状态假模型：没有工具结果就调一次 create_scheduled_task，有了就收尾。"""
+
     reply: str
 
     @property
@@ -1972,11 +2204,15 @@ class _CreateTaskModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kw):
         last_human = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
-        if any(isinstance(m, ToolMessage) for m in messages[last_human + 1:]):      # 同一用户的历史里早就有工具结果：只看这一条消息之后的
+        if any(
+            isinstance(m, ToolMessage) for m in messages[last_human + 1 :]
+        ):  # 同一用户的历史里早就有工具结果：只看这一条消息之后的
             msg = AIMessage(content=self.reply)
         else:
             human = [m for m in messages if isinstance(m, HumanMessage)]
-            title = str(human[-1].content)[:30] if human else "喝水"            # 每条用户消息一个标题：同一用户 5 分钟内完全相同的创建会被去重
+            title = (
+                str(human[-1].content)[:30] if human else "喝水"
+            )  # 每条用户消息一个标题：同一用户 5 分钟内完全相同的创建会被去重
             args = {"title": title, "mode": "reminder", "prompt": "该喝水了", "in_minutes": 30}
             msg = AIMessage(content="", tool_calls=[{"name": "create_scheduled_task", "args": args, "id": "mk1"}])
         return ChatResult(generations=[ChatGeneration(message=msg)])
@@ -1995,6 +2231,7 @@ async def test_r11_schedule_tool_target_comes_from_request_context():
     """R11 经由 process_message → wake 的真实路径：工具在 LangChain 线程里看到的请求上下文带着平台原始 ID（raw_id），
     创建的任务推送目标就是它——QQ 的 member 与 owner 是各自的 openid，命令行里的 owner 是 cli；不依赖任何模型给出的参数。"""
     from app.tools import schedule_tools
+
     global _env
     _env = _Env()
     await _open_stack(_env)
@@ -2002,8 +2239,12 @@ async def test_r11_schedule_tool_target_comes_from_request_context():
     config.OWNER_USER_IDS = frozenset({"OWNERQQ00000001"})
     try:
         owner_qq = resolve_platform_user("OWNERQQ00000001")
-        graph = lambda: create_deep_agent(model=_CreateTaskModel(reply="好了"), tools=[schedule_tools.create_scheduled_task],
-                                          subagents=[], checkpointer=_env.saver)
+        graph = lambda: create_deep_agent(
+            model=_CreateTaskModel(reply="好了"),
+            tools=[schedule_tools.create_scheduled_task],
+            subagents=[],
+            checkpointer=_env.saver,
+        )
         cs._agents = {"owner": graph(), "member": graph()}
         cs._initialized, cs._checkpointer = True, _env.saver
         with _scheduler_env(True) as store:

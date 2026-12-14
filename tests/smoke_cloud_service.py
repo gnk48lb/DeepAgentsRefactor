@@ -11,6 +11,7 @@ cloud 下 owner 与 member 走同一条云端沙箱路径：文件直传 Modal�
   S6 静态检查：没有模块级的 is_cloud_mode()、没有把它的结果存进模块变量、cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器
 自成一体：夹具照抄自 smoke_qq_files.py 与 smoke_chat_service.py，不 import 它们（它们在 import 时会改 sys.modules）。
 """
+
 import ast
 import asyncio
 import contextlib
@@ -30,8 +31,15 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-for _k in ("GEMINI_API_KEY", "SILICON_FLOW_API_KEY", "HUGGINGFACEHUB_API_TOKEN", "AMAP_API_KEY", "MAGPIE_API_KEY", "TAVILY_API_KEY"):
-    os.environ[_k] = "dummy"   # 占位值:本测试绝不应使用真实 key
+for _k in (
+    "GEMINI_API_KEY",
+    "SILICON_FLOW_API_KEY",
+    "HUGGINGFACEHUB_API_TOKEN",
+    "AMAP_API_KEY",
+    "MAGPIE_API_KEY",
+    "TAVILY_API_KEY",
+):
+    os.environ[_k] = "dummy"  # 占位值:本测试绝不应使用真实 key
 # 本机 .env 里可能有真实的 Modal 令牌 / 定时任务开关 / DEPLOY_MODE=cloud：load_dotenv 不覆盖已有的环境变量，所以下面几行能压过它。
 # 云端场景用上下文管理器临时 monkeypatch config.DEPLOY_MODE；Modal 用 FakeModal 或钩子替身，Docker / host_shell / browser_service 的入口换成绊线。
 os.environ["MODAL_DISABLED"] = "true"
@@ -92,7 +100,7 @@ from app.utils.identity import Identity, owner_identity, resolve_platform_user  
 
 ROOT = Path(__file__).resolve().parent.parent
 MB = 1024 * 1024
-UID = "member001"                      # 合法的 openid 形状
+UID = "member001"  # 合法的 openid 形状
 OWNER = owner_identity()
 MEMBER = Identity(user_id=UID, is_owner=False, raw_id=UID)
 MEMBER_B = resolve_platform_user("MEMBERBBB0002")
@@ -161,7 +169,9 @@ class _Trips:
         for name, module, attr, is_async, ret, passthrough, strict_in_cloud in _TRIP_SPECS:
             original = getattr(module, attr)
             self._orig.append((module, attr, original))
-            setattr(module, attr, self._make(name, original, is_async, ret, passthrough, self.strict and strict_in_cloud))
+            setattr(
+                module, attr, self._make(name, original, is_async, ret, passthrough, self.strict and strict_in_cloud)
+            )
         return self
 
     def __exit__(self, *exc):
@@ -173,6 +183,7 @@ class _Trips:
         log = self.log
 
         if is_async:
+
             async def fn(*args, **kwargs):
                 log.append((name, args))
                 if strict:
@@ -181,6 +192,7 @@ class _Trips:
                     return await original(*args, **kwargs)
                 return ret
         else:
+
             def fn(*args, **kwargs):
                 log.append((name, args))
                 if strict:
@@ -188,11 +200,13 @@ class _Trips:
                 if passthrough:
                     return original(*args, **kwargs)
                 return ret
+
         return fn
 
 
 class _ModalSpy:
     """替换 modal_sandbox 上的钩子并记进共享的 log（同 smoke_chat_service 的 _ModalSpy）。"""
+
     NAMES = ("reset_session", "reset_user", "interrupt_session_nowait", "shutdown_pool", "member_code_status")
 
     def __init__(self, log: list, status=(False, "测试里没有配置 Modal")):
@@ -205,6 +219,7 @@ class _ModalSpy:
             def hook(*args, **kwargs):
                 self.log.append((f"modal.{name}", args))
                 return result() if callable(result) else result
+
             return hook
 
         modal_sandbox.reset_session = make("reset_session")
@@ -238,7 +253,7 @@ class _ModalEnv:
         try:
             self.pool.shutdown(deadline_s=2.0)
         finally:
-            modal_sandbox.set_modal_module(None)             # 同时清空池单例、关闭审计 handler（Windows 上不关就删不掉临时目录）
+            modal_sandbox.set_modal_module(None)  # 同时清空池单例、关闭审计 handler（Windows 上不关就删不掉临时目录）
             config.MODAL_AUDIT_LOG = self._saved_audit
             shutil.rmtree(self.tmp, ignore_errors=True)
         return False
@@ -287,8 +302,12 @@ class _Env:
         self.ws = os.path.join(self.tmp, "ws")
         os.makedirs(self.ws)
         overrides = {
-            "WORKSPACE_DIR": self.ws, "QQ_FILE_ENABLED": True, "QQ_FILE_MEMBER_ENABLED": True, "QQ_FILE_SAFE_NAMES": True,
-            "DEPLOY_MODE": "cloud" if self.cloud else "desktop", **self.cfg,
+            "WORKSPACE_DIR": self.ws,
+            "QQ_FILE_ENABLED": True,
+            "QQ_FILE_MEMBER_ENABLED": True,
+            "QQ_FILE_SAFE_NAMES": True,
+            "DEPLOY_MODE": "cloud" if self.cloud else "desktop",
+            **self.cfg,
         }
         self._saved = {k: getattr(config, k) for k in overrides}
         for k, v in overrides.items():
@@ -369,6 +388,7 @@ def _quiet():
 # 改动前的实现（照抄自提交 61a7c66），用来证明 desktop 下输出逐字不变
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def _old_gate(identity, *, member_code_enabled):
     if not config.QQ_FILE_ENABLED:
         return False, "当前未开启文件接收功能。"
@@ -388,9 +408,7 @@ def _old_format_receipts(outcome, *, is_owner, approval_pending=False):
         if is_owner:
             tail = "直接告诉我怎么处理（仅当前会话临时使用，不会存入知识库）。"
         else:
-            tail = (
-                f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {file_staging._idle_minutes()} 分钟或发送 /reset 后会清空，需要时请重新发送）。"
-            )
+            tail = f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {file_staging._idle_minutes()} 分钟或发送 /reset 后会清空，需要时请重新发送）。"
         if len(staged) == 1:
             item = staged[0]
             name, size = F.receipt_name(item.display_name, safe=safe), F.format_file_size(item.size)
@@ -466,14 +484,22 @@ def _cloud(value: str = "cloud"):
 # S1 门控
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_s1_gate():
     """S1 uses_host_inbox 真值表（只有 desktop 的 owner 为真）；gate 的各种组合；desktop 与改动前逐项一致。"""
-    for mode, is_owner, want in (("desktop", True, True), ("desktop", False, False), ("cloud", True, False), ("cloud", False, False)):
+    for mode, is_owner, want in (
+        ("desktop", True, True),
+        ("desktop", False, False),
+        ("cloud", True, False),
+        ("cloud", False, False),
+    ):
         with _cloud(mode):
             assert file_staging.uses_host_inbox(is_owner) is want, (mode, is_owner)
     with _cloud("cloud"):
         assert config.is_cloud_mode() is True and file_staging.uses_host_inbox(True) is False
-    assert config.is_cloud_mode() is False and file_staging.uses_host_inbox(True) is True, "离开 cloud 之后每次现读，立刻恢复"
+    assert config.is_cloud_mode() is False and file_staging.uses_host_inbox(True) is True, (
+        "离开 cloud 之后每次现读，立刻恢复"
+    )
 
     msg_disabled = "当前未开启文件接收功能。"
     msg_admin_only = "文件接收功能目前仅对管理员开放。"
@@ -489,15 +515,15 @@ def test_s1_gate():
                             if not file_on:
                                 want = (False, msg_disabled)
                             elif mode == "desktop" and identity.is_owner:
-                                want = (True, "")                       # 宿主机 inbox：不看 QQ_FILE_MEMBER_ENABLED，也不要求云端 CodeAgent
+                                want = (True, "")  # 宿主机 inbox：不看 QQ_FILE_MEMBER_ENABLED，也不要求云端 CodeAgent
                             elif not identity.is_owner and not member_on:
                                 want = (False, msg_admin_only)
                             elif not code_on:
-                                want = (False, msg_no_code)             # cloud 下 owner 也要求云端 CodeAgent 可用
+                                want = (False, msg_no_code)  # cloud 下 owner 也要求云端 CodeAgent 可用
                             else:
                                 want = (True, "")
                             assert got == want, (label, got, want)
-                            if mode == "desktop":                        # desktop：与改动前逐项一致
+                            if mode == "desktop":  # desktop：与改动前逐项一致
                                 assert got == _old_gate(identity, member_code_enabled=code_on), label
     # cloud 下 owner 不看 QQ_FILE_MEMBER_ENABLED，但和 member 一样要 member_code_enabled
     with _cloud("cloud"), _patched(config, QQ_FILE_ENABLED=True, QQ_FILE_MEMBER_ENABLED=False):
@@ -506,25 +532,37 @@ def test_s1_gate():
         assert file_staging.gate(MEMBER, member_code_enabled=True) == (False, msg_admin_only)
     # 签名没变
     assert list(inspect.signature(file_staging.gate).parameters) == ["identity", "member_code_enabled"]
-    assert list(inspect.signature(file_staging.format_receipts).parameters) == ["outcome", "is_owner", "approval_pending"]
+    assert list(inspect.signature(file_staging.format_receipts).parameters) == [
+        "outcome",
+        "is_owner",
+        "approval_pending",
+    ]
     assert list(inspect.signature(file_staging.format_uploaded_files_block).parameters) == ["notices", "is_owner"]
     assert list(inspect.signature(file_staging.stage_incoming).parameters) == ["files", "identity", "session_id"]
-    assert list(inspect.signature(file_staging.collect_pending_notices).parameters) == ["session_id", "user_id", "upto_seq"]
+    assert list(inspect.signature(file_staging.collect_pending_notices).parameters) == [
+        "session_id",
+        "user_id",
+        "upto_seq",
+    ]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # S2 落地
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_s2_staging():
     """S2 cloud 下 owner 发文件 -> ('owner', sid) 沙箱 /work/uploads/ 里有它；事件 role=owner、path 以 /work/uploads/ 开头、gen 非空；
     宿主机没有 inbox；QQ_FILE_MAX_MB_OWNER 仍生效。desktop 下 owner 仍落在 inbox，FakeModal 里没有文件。"""
+
     async def cloud_owner(env, menv):
         sid = _sid()
         idle = max(1, (config.MODAL_IDLE_TIMEOUT_SECONDS + 30) // 60)
         reply = await _say("", files=[_incoming("报告.pdf", size=len(PDF))])
-        want = (f"已收到：报告[.]pdf（{F.format_file_size(len(PDF))}），已放入你的云端工作区。"
-                f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {idle} 分钟或发送 /reset 后会清空，需要时请重新发送）。")
+        want = (
+            f"已收到：报告[.]pdf（{F.format_file_size(len(PDF))}），已放入你的云端工作区。"
+            f"直接告诉我怎么处理（仅当前会话临时使用；闲置约 {idle} 分钟或发送 /reset 后会清空，需要时请重新发送）。"
+        )
         assert reply.text == want, reply.text
         assert reply.images == [] and not reply.awaiting_approval
         assert len(menv.fake.created) == 1
@@ -551,8 +589,13 @@ def test_s2_staging():
             assert banned not in block_msg, banned
         assert file_staging._MEMBER_RULES in block_msg and file_staging._OWNER_RULES not in block_msg
 
-    with _quiet(), _ModalEnv() as menv, _Env(cloud=True, QQ_FILE_MEMBER_ENABLED=False) as env, _Trips(env.log, strict=True):
-        _run(cloud_owner(env, menv))          # QQ_FILE_MEMBER_ENABLED=False 也不影响 cloud 下的 owner
+    with (
+        _quiet(),
+        _ModalEnv() as menv,
+        _Env(cloud=True, QQ_FILE_MEMBER_ENABLED=False) as env,
+        _Trips(env.log, strict=True),
+    ):
+        _run(cloud_owner(env, menv))  # QQ_FILE_MEMBER_ENABLED=False 也不影响 cloud 下的 owner
 
     async def cloud_limits(env, menv):
         big = b"x" * int(1.5 * MB)
@@ -574,8 +617,12 @@ def test_s2_staging():
         assert len(env.events(sid)) == 1, "被拒绝的文件不写事件"
         assert env.touched_forbidden() == [], env.log
 
-    with _quiet(), _ModalEnv() as menv, _Env(cloud=True, QQ_FILE_MAX_MB_OWNER=2, QQ_FILE_MAX_MB_MEMBER=1) as env, \
-            _Trips(env.log, strict=True):
+    with (
+        _quiet(),
+        _ModalEnv() as menv,
+        _Env(cloud=True, QQ_FILE_MAX_MB_OWNER=2, QQ_FILE_MAX_MB_MEMBER=1) as env,
+        _Trips(env.log, strict=True),
+    ):
         _run(cloud_limits(env, menv))
 
     # cloud 下云端 CodeAgent 没启用：owner 的文件也不收，固定文案，没有发起下载
@@ -591,7 +638,10 @@ def test_s2_staging():
     async def desktop(env, menv):
         sid = _sid()
         reply = await _say("", files=[_incoming("报告.pdf", size=len(PDF))])
-        assert reply.text == f"已暂存：报告[.]pdf（{F.format_file_size(len(PDF))}）。直接告诉我怎么处理（仅当前会话临时使用，不会存入知识库）。", reply.text
+        assert (
+            reply.text
+            == f"已暂存：报告[.]pdf（{F.format_file_size(len(PDF))}）。直接告诉我怎么处理（仅当前会话临时使用，不会存入知识库）。"
+        ), reply.text
         evs = env.events(sid)
         assert len(evs) == 1 and evs[0].payload["role"] == "owner" and evs[0].payload["gen"] == "", evs
         assert evs[0].payload["path"].startswith(f"/workspace/inbox/{sid}/报告_"), evs[0].payload
@@ -609,10 +659,19 @@ def test_s2_staging():
 # S3 回执与清单
 # ══════════════════════════════════════════════════════════════════════════════
 
+
 def test_s3_receipts_and_notices():
     """S3 cloud 下 owner 的回执 / 清单是 member 版；Windows 时代的 /workspace/inbox/... 事件判为失效；desktop 输出与改动前逐字一致。"""
-    item = file_staging.StagedFile(display_name="报告.pdf", disk_name="报告_ab12cd34.pdf", size=36045, path="/work/uploads/报告_ab12cd34.pdf", gen="sb-1")
-    item2 = file_staging.StagedFile(display_name="b.txt", disk_name="b_22222222.txt", size=10, path="/work/uploads/b_22222222.txt", gen="sb-1")
+    item = file_staging.StagedFile(
+        display_name="报告.pdf",
+        disk_name="报告_ab12cd34.pdf",
+        size=36045,
+        path="/work/uploads/报告_ab12cd34.pdf",
+        gen="sb-1",
+    )
+    item2 = file_staging.StagedFile(
+        display_name="b.txt", disk_name="b_22222222.txt", size=10, path="/work/uploads/b_22222222.txt", gen="sb-1"
+    )
     outcomes = (
         file_staging.StageOutcome(staged=(item,), errors=()),
         file_staging.StageOutcome(staged=(item, item2), errors=("文件「c[.]bin」处理失败，请稍后重新发送。",)),
@@ -620,8 +679,12 @@ def test_s3_receipts_and_notices():
         file_staging.StageOutcome(staged=(), errors=()),
     )
     notices = [
-        file_staging.FileNotice(name="a.txt", size=1234, path="/work/uploads/a_11111111.txt", ts=1700000000.0, available=True),
-        file_staging.FileNotice(name="b.txt", size=10, path="/work/uploads/b_22222222.txt", ts=1700000100.0, available=False),
+        file_staging.FileNotice(
+            name="a.txt", size=1234, path="/work/uploads/a_11111111.txt", ts=1700000000.0, available=True
+        ),
+        file_staging.FileNotice(
+            name="b.txt", size=10, path="/work/uploads/b_22222222.txt", ts=1700000100.0, available=False
+        ),
     ]
     only_stale = [notices[1]]
 
@@ -630,33 +693,63 @@ def test_s3_receipts_and_notices():
             # cloud：owner 的回执与 member 的一模一样（member 版措辞）
             with _cloud("cloud"):
                 owner_text = file_staging.format_receipts(outcome, is_owner=True, approval_pending=pending)
-                assert owner_text == file_staging.format_receipts(outcome, is_owner=False, approval_pending=pending) == \
-                    _old_format_receipts(outcome, is_owner=False, approval_pending=pending)
+                assert (
+                    owner_text
+                    == file_staging.format_receipts(outcome, is_owner=False, approval_pending=pending)
+                    == _old_format_receipts(outcome, is_owner=False, approval_pending=pending)
+                )
                 if outcome.staged:
-                    assert owner_text.startswith("已收到") and "已放入你的云端工作区" in owner_text and "已暂存" not in owner_text
+                    assert (
+                        owner_text.startswith("已收到")
+                        and "已放入你的云端工作区" in owner_text
+                        and "已暂存" not in owner_text
+                    )
             # desktop：owner / member 都与改动前逐字一致
             for is_owner in (True, False):
-                assert file_staging.format_receipts(outcome, is_owner=is_owner, approval_pending=pending) == \
-                    _old_format_receipts(outcome, is_owner=is_owner, approval_pending=pending), (is_owner, pending)
+                assert file_staging.format_receipts(
+                    outcome, is_owner=is_owner, approval_pending=pending
+                ) == _old_format_receipts(outcome, is_owner=is_owner, approval_pending=pending), (is_owner, pending)
 
     for group in (notices, only_stale, []):
-        for files_on in (True, False):                     # 文件交付开关（调用时现读）：开启才多一段 _CLOUD_FILE_RULES，关闭时与改动前逐字相同
+        for files_on in (
+            True,
+            False,
+        ):  # 文件交付开关（调用时现读）：开启才多一段 _CLOUD_FILE_RULES，关闭时与改动前逐字相同
             with _cloud("cloud"), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=files_on):
                 owner_block = file_staging.format_uploaded_files_block(group, is_owner=True)
                 member_block = file_staging.format_uploaded_files_block(group, is_owner=False)
-                assert owner_block == member_block == _cloud_expected_block(group, files_on=files_on), (len(group), files_on)
+                assert owner_block == member_block == _cloud_expected_block(group, files_on=files_on), (
+                    len(group),
+                    files_on,
+                )
                 if group:
-                    assert "FileAgent" not in owner_block and "/workspace/inbox/" not in owner_block and "已被清理" not in owner_block
+                    assert (
+                        "FileAgent" not in owner_block
+                        and "/workspace/inbox/" not in owner_block
+                        and "已被清理" not in owner_block
+                    )
                     assert file_staging._OWNER_RULES not in owner_block
-                    assert (file_staging._CLOUD_FILE_RULES in owner_block) == (files_on and group is notices), (len(group), files_on)
-                    assert "workspace" not in file_staging._CLOUD_FILE_RULES and "FileAgent" not in file_staging._CLOUD_FILE_RULES
-        for is_owner in (True, False):                     # desktop：开关再怎么开也逐字不变
+                    assert (file_staging._CLOUD_FILE_RULES in owner_block) == (files_on and group is notices), (
+                        len(group),
+                        files_on,
+                    )
+                    assert (
+                        "workspace" not in file_staging._CLOUD_FILE_RULES
+                        and "FileAgent" not in file_staging._CLOUD_FILE_RULES
+                    )
+        for is_owner in (True, False):  # desktop：开关再怎么开也逐字不变
             with _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
-                assert file_staging.format_uploaded_files_block(group, is_owner=is_owner) == _old_format_block(group, is_owner=is_owner), (is_owner, len(group))
+                assert file_staging.format_uploaded_files_block(group, is_owner=is_owner) == _old_format_block(
+                    group, is_owner=is_owner
+                ), (is_owner, len(group))
     with _cloud("cloud"), _patched(config, CLOUD_FILE_DELIVERY_ENABLED=True):
         block = file_staging.format_uploaded_files_block(notices, is_owner=True)
         assert file_staging._MEMBER_RULES in block and "CodeAgent" in block and "云端工作区已被回收" in block
-        assert block.index(file_staging._MEMBER_RULES) < block.index(file_staging._CLOUD_FILE_RULES) < block.index("</uploaded_files>")
+        assert (
+            block.index(file_staging._MEMBER_RULES)
+            < block.index(file_staging._CLOUD_FILE_RULES)
+            < block.index("</uploaded_files>")
+        )
         assert file_staging._CLOUD_FILE_RULES.startswith("7. ") and "safe" not in file_staging._CLOUD_FILE_RULES.lower()
     assert file_staging._OWNER_RULES in file_staging.format_uploaded_files_block(notices, is_owner=True)
 
@@ -665,28 +758,43 @@ def test_s3_receipts_and_notices():
         win_path = f"/workspace/inbox/{sid}/a_11111111.txt"
         host_file = env.inbox(sid) / "a_11111111.txt"
         host_file.parent.mkdir(parents=True, exist_ok=True)
-        host_file.write_bytes(b"x")                          # Windows 时代的文件还躺在宿主机磁盘上
-        env.store.emit_event(sid, session_store.EVENT_FILE_UPLOADED,
-                             {"name": "a.txt", "path": win_path, "size": 1, "role": "owner", "gen": ""})
-        ok, gen = modal_sandbox.upload_session_file("owner", sid, "/work/uploads/b_22222222.txt", b"hello") if cloud else (False, "")
+        host_file.write_bytes(b"x")  # Windows 时代的文件还躺在宿主机磁盘上
+        env.store.emit_event(
+            sid,
+            session_store.EVENT_FILE_UPLOADED,
+            {"name": "a.txt", "path": win_path, "size": 1, "role": "owner", "gen": ""},
+        )
+        ok, gen = (
+            modal_sandbox.upload_session_file("owner", sid, "/work/uploads/b_22222222.txt", b"hello")
+            if cloud
+            else (False, "")
+        )
         if cloud:
             assert ok and gen, (ok, gen)
-            env.store.emit_event(sid, session_store.EVENT_FILE_UPLOADED,
-                                 {"name": "b.txt", "path": "/work/uploads/b_22222222.txt", "size": 5, "role": "owner", "gen": gen})
+            env.store.emit_event(
+                sid,
+                session_store.EVENT_FILE_UPLOADED,
+                {"name": "b.txt", "path": "/work/uploads/b_22222222.txt", "size": 5, "role": "owner", "gen": gen},
+            )
         upto = env.store.emit_event(sid, "user_message", {"text": "q"})
         got = {n.path: n.available for n in await file_staging.collect_pending_notices(sid, "owner", upto_seq=upto)}
         if cloud:
-            assert got == {win_path: False, "/work/uploads/b_22222222.txt": True}, got       # 宿主机文件还在，也判为失效
-            menv.fake.advance(10 ** 5)                                                         # 沙箱被回收：新的文件也失效
+            assert got == {win_path: False, "/work/uploads/b_22222222.txt": True}, got  # 宿主机文件还在，也判为失效
+            menv.fake.advance(10**5)  # 沙箱被回收：新的文件也失效
             upto2 = env.store.emit_event(sid, "user_message", {"text": "q2"})
-            env.store.emit_event(sid, session_store.EVENT_FILE_UPLOADED,
-                                 {"name": "b.txt", "path": "/work/uploads/b_22222222.txt", "size": 5, "role": "owner", "gen": gen})
+            env.store.emit_event(
+                sid,
+                session_store.EVENT_FILE_UPLOADED,
+                {"name": "b.txt", "path": "/work/uploads/b_22222222.txt", "size": 5, "role": "owner", "gen": gen},
+            )
             upto3 = env.store.emit_event(sid, "user_message", {"text": "q3"})
             assert upto2 < upto3
-            got3 = {n.path: n.available for n in await file_staging.collect_pending_notices(sid, "owner", upto_seq=upto3)}
+            got3 = {
+                n.path: n.available for n in await file_staging.collect_pending_notices(sid, "owner", upto_seq=upto3)
+            }
             assert got3 == {"/work/uploads/b_22222222.txt": False}, got3
         else:
-            assert got == {win_path: True}, got                                                # desktop：按宿主机 inbox 判断，文件在就有效
+            assert got == {win_path: True}, got  # desktop：按宿主机 inbox 判断，文件在就有效
 
     with _quiet(), _ModalEnv() as menv, _Env(cloud=True) as env, _Trips(env.log, strict=True):
         _run(collect_scenario(env, menv, True))
@@ -706,7 +814,11 @@ EXPERTS_PLAIN = ("KnowledgeAgent", "MediaAgent", "MapAgent")
 
 async def _init_service(env, *, owner_experts, member_experts, shared: bool):
     """照 smoke_chat_service 的做法：用假的 build_main_agents / open_checkpointer 跑真实的 init_service，返回打印出来的文本。"""
-    real_open, real_validate, real_build = checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents
+    real_open, real_validate, real_build = (
+        checkpointer.open_checkpointer,
+        cs.models.validate_required_keys,
+        cs.orchestrator.build_main_agents,
+    )
 
     async def open_tmp(*args, **kwargs):
         return await real_open(os.path.join(env.tmp, "checkpoints.db"))
@@ -716,13 +828,21 @@ async def _init_service(env, *, owner_experts, member_experts, shared: bool):
         b = a if shared else _FakeAgent("m")
         return types.SimpleNamespace(owner=a, member=b, owner_experts=owner_experts, member_experts=member_experts)
 
-    checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = open_tmp, lambda: None, fake_build
+    checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = (
+        open_tmp,
+        lambda: None,
+        fake_build,
+    )
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
             await cs.init_service()
     finally:
-        checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = real_open, real_validate, real_build
+        checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = (
+            real_open,
+            real_validate,
+            real_build,
+        )
     return out.getvalue()
 
 
@@ -735,7 +855,7 @@ def test_s4_cloud_service():
         reply = await _say("/reset")
         assert reply.text == CLEAN_RESET_TEXT, reply.text
         assert env.calls("modal.reset_session") == [("owner", sid)], env.log
-        assert env.touched_forbidden() == [], env.log                  # sandbox.reset_sandbox 与 clear_session_inbox 一次都没被调用
+        assert env.touched_forbidden() == [], env.log  # sandbox.reset_sandbox 与 clear_session_inbox 一次都没被调用
         # member 同样只终止自己当前会话的云端沙箱
         await _say("A 先出现", MEMBER)
         sid_m = _sid(UID)
@@ -745,12 +865,23 @@ def test_s4_cloud_service():
 
         # /whoami：owner 与 member 都是“云端沙箱（Modal）”或“未启用”，含部署形态，不含“本机 Docker”
         owner_who = (await _say("/whoami")).text
-        assert owner_who == f"平台 ID：{OWNER.raw_id}\n内部 ID：owner\n身份：管理员\nCodeAgent 后端：云端沙箱（Modal）\n部署形态：cloud", owner_who
+        assert (
+            owner_who
+            == f"平台 ID：{OWNER.raw_id}\n内部 ID：owner\n身份：管理员\nCodeAgent 后端：云端沙箱（Modal）\n部署形态：cloud"
+        ), owner_who
         member_who = (await _say("/whoami", MEMBER)).text
-        assert member_who == f"平台 ID：{UID}\n内部 ID：{UID}\n身份：成员\nCodeAgent 后端：云端沙箱（Modal）\n部署形态：cloud", member_who
+        assert (
+            member_who
+            == f"平台 ID：{UID}\n内部 ID：{UID}\n身份：成员\nCodeAgent 后端：云端沙箱（Modal）\n部署形态：cloud"
+        ), member_who
         cs._member_code_enabled = False
         for who in ((await _say("/whoami")).text, (await _say("/whoami", MEMBER)).text):
-            assert "CodeAgent 后端：未启用" in who and "部署形态：cloud" in who and "本机 Docker" not in who and "云端沙箱" not in who, who
+            assert (
+                "CodeAgent 后端：未启用" in who
+                and "部署形态：cloud" in who
+                and "本机 Docker" not in who
+                and "云端沙箱" not in who
+            ), who
         cs._member_code_enabled = True
         # 管理类命令仍然只有 owner
         assert (await _say("/users", MEMBER)).text == "该命令仅管理员可用"
@@ -823,7 +954,7 @@ def test_s4_cloud_service():
 
     async def block(env):
         # /block 回收的是 member 的云端沙箱（owner 不可被封禁）；owner 在 cloud 下的行为不变
-        await _say("owner 先出现")                        # 用户列表按首次出现的先后排：owner 是 1，member 是 2
+        await _say("owner 先出现")  # 用户列表按首次出现的先后排：owner 是 1，member 是 2
         await _say("A 先出现", MEMBER_B)
         reply = await _say("/block 2")
         assert reply.text.startswith("已封禁"), reply.text
@@ -842,22 +973,30 @@ def test_s4_cloud_service():
             lines = banner.splitlines()
             assert "🌐 [chat_service] 部署形态: cloud" in lines, banner
             expert_lines = [ln for ln in lines if ln.startswith("🧩")]
-            assert expert_lines == [f"🧩 [chat_service] cloud 主图专家（owner 与 member 共用）: {', '.join(experts)}"], expert_lines
+            assert expert_lines == [
+                f"🧩 [chat_service] cloud 主图专家（owner 与 member 共用）: {', '.join(experts)}"
+            ], expert_lines
             assert "owner 图专家" not in banner and "member 图专家" not in banner
             assert cs._agents["owner"] is cs._agents["member"], "cloud 下 owner 与 member 是同一张图"
             assert cs._member_code_enabled is with_code
             if with_code:
                 assert "☁️ [chat_service] 云端 CodeAgent（owner 与 member 共用）：已启用（Modal）" in lines, banner
             else:
-                assert "☁️ [chat_service] 云端 CodeAgent（owner 与 member 共用）：未启用（MODAL_DISABLED=true）" in lines, banner
+                assert (
+                    "☁️ [chat_service] 云端 CodeAgent（owner 与 member 共用）：未启用（MODAL_DISABLED=true）" in lines
+                ), banner
             assert "member 云端 CodeAgent" not in banner and "🧹" not in banner
         finally:
             await checkpointer.close_checkpointer(cs._checkpointer)
             cs._checkpointer = None
 
     for with_code in (True, False):
-        with _quiet(), _Env(cloud=True) as env, _Trips(env.log, strict=True), \
-                _ModalSpy(env.log, status=(False, "MODAL_DISABLED=true")):
+        with (
+            _quiet(),
+            _Env(cloud=True) as env,
+            _Trips(env.log, strict=True),
+            _ModalSpy(env.log, status=(False, "MODAL_DISABLED=true")),
+        ):
             cs._reset_runtime_state()
             _run(init_cloud(env, with_code))
 
@@ -876,6 +1015,7 @@ def test_s4_cloud_service():
 # ══════════════════════════════════════════════════════════════════════════════
 # S5 desktop 回归
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 def test_s5_desktop_regression():
     """S5 desktop 下：owner 走 Docker 与 inbox，member 走 Modal；回复文案、启动与关闭日志与改动前一致。"""
@@ -958,7 +1098,15 @@ def test_s5_desktop_regression():
     # init_service：desktop 下清理 inbox 一次，两行专家清单，member 云端 CodeAgent 横幅，没有部署形态行
     async def init_desktop(env, with_code):
         member_experts = EXPERTS_CODE if with_code else EXPERTS_PLAIN
-        owner_experts = ("KnowledgeAgent", "MediaAgent", "MapAgent", "CodeAgent", "BrowserAgent", "FileAgent", "DesktopAgent")
+        owner_experts = (
+            "KnowledgeAgent",
+            "MediaAgent",
+            "MapAgent",
+            "CodeAgent",
+            "BrowserAgent",
+            "FileAgent",
+            "DesktopAgent",
+        )
         banner = await _init_service(env, owner_experts=owner_experts, member_experts=member_experts, shared=False)
         try:
             assert len(env.calls("file.cleanup_expired_inbox")) == 1, env.log
@@ -977,8 +1125,12 @@ def test_s5_desktop_regression():
             cs._checkpointer = None
 
     for with_code in (True, False):
-        with _quiet(), _Env(cloud=False) as env, _Trips(env.log, strict=False), \
-                _ModalSpy(env.log, status=(False, "MODAL_DISABLED=true")):
+        with (
+            _quiet(),
+            _Env(cloud=False) as env,
+            _Trips(env.log, strict=False),
+            _ModalSpy(env.log, status=(False, "MODAL_DISABLED=true")),
+        ):
             cs._reset_runtime_state()
             _run(init_desktop(env, with_code))
     # QQ_FILE_ENABLED 关闭时 desktop 也不清理
@@ -993,8 +1145,14 @@ def test_s5_desktop_regression():
     async def shutdown_desktop(env):
         await cs.shutdown_service()
         order = [n for n, _ in env.log]
-        assert order == ["modal.shutdown_pool", "mcp.shutdown_mcp", "browser.close_browser", "milvus.close_client",
-                         "amap.aclose", "docker.shutdown_sandbox"], order
+        assert order == [
+            "modal.shutdown_pool",
+            "mcp.shutdown_mcp",
+            "browser.close_browser",
+            "milvus.close_client",
+            "amap.aclose",
+            "docker.shutdown_sandbox",
+        ], order
         assert cs._agents == {} and not cs.is_initialized()
 
     with _quiet(), _Env(cloud=False) as env, _Trips(env.log, strict=False), _ModalSpy(env.log):
@@ -1006,8 +1164,16 @@ def test_s5_desktop_regression():
 # ══════════════════════════════════════════════════════════════════════════════
 
 _LOCAL_MODULES = {"sandbox", "host_shell", "browser_service"}
-_LOCAL_CALLS = {"reset_sandbox", "shutdown_sandbox", "interrupt_sandbox", "kill_all_running", "close_browser",
-                "clear_session_inbox", "cleanup_expired_inbox", "_kill_side_effects"}
+_LOCAL_CALLS = {
+    "reset_sandbox",
+    "shutdown_sandbox",
+    "interrupt_sandbox",
+    "kill_all_running",
+    "close_browser",
+    "clear_session_inbox",
+    "cleanup_expired_inbox",
+    "_kill_side_effects",
+}
 
 
 def _parents_of(tree):
@@ -1088,10 +1254,17 @@ def _imports_local(node) -> list:
     hits = []
     if isinstance(node, ast.ImportFrom) and node.module == "app.infra":
         hits += [a.name for a in node.names if a.name in _LOCAL_MODULES]
-    if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[-1] in _LOCAL_MODULES and node.module.startswith("app.infra"):
+    if (
+        isinstance(node, ast.ImportFrom)
+        and node.module
+        and node.module.split(".")[-1] in _LOCAL_MODULES
+        and node.module.startswith("app.infra")
+    ):
         hits.append(node.module)
     if isinstance(node, ast.Import):
-        hits += [a.name for a in node.names if a.name.startswith("app.infra.") and a.name.split(".")[-1] in _LOCAL_MODULES]
+        hits += [
+            a.name for a in node.names if a.name.startswith("app.infra.") and a.name.split(".")[-1] in _LOCAL_MODULES
+        ]
     return hits
 
 
@@ -1130,7 +1303,9 @@ def test_s6_static():
         if isinstance(n, (ast.Import, ast.ImportFrom)) and _imports_local(n):
             seen_imports.append(n.lineno)
             fn = _enclosing_function(n, parents)
-            assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), f"chat_service.py:{n.lineno} cloud 分支里 import 了 {_imports_local(n)}"
+            assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), (
+                f"chat_service.py:{n.lineno} cloud 分支里 import 了 {_imports_local(n)}"
+            )
         if isinstance(n, ast.Call):
             callee = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
             # asyncio.to_thread(sandbox.reset_sandbox) 这类把函数当参数传的写法也算调用点
@@ -1139,9 +1314,18 @@ def test_s6_static():
                 if ref in _LOCAL_CALLS or (ref == "close_browser"):
                     seen_calls.append((ref, n.lineno))
                     fn = _enclosing_function(n, parents)
-                    assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), f"chat_service.py:{n.lineno} cloud 分支里调用了 {ref}"
+                    assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), (
+                        f"chat_service.py:{n.lineno} cloud 分支里调用了 {ref}"
+                    )
     assert len(seen_imports) >= 3, f"静态检查没有找到应有的 import（检查本身是空转的）: {seen_imports}"
-    assert {c for c, _ in seen_calls} >= {"reset_sandbox", "clear_session_inbox", "cleanup_expired_inbox", "shutdown_sandbox", "close_browser", "_kill_side_effects"}, seen_calls
+    assert {c for c, _ in seen_calls} >= {
+        "reset_sandbox",
+        "clear_session_inbox",
+        "cleanup_expired_inbox",
+        "shutdown_sandbox",
+        "close_browser",
+        "_kill_side_effects",
+    }, seen_calls
 
     # file_staging：不 import 本机资源模块；调用 _stage_owner 只在 uses_host_inbox(...) 为真的分支里
     path, tree = trees["file_staging"]
@@ -1152,7 +1336,12 @@ def test_s6_static():
     node, guarded = owner_calls[0], False
     while node in parents:
         child, node = node, parents[node]
-        if isinstance(node, ast.If) and child in node.body and isinstance(node.test, ast.Call) and getattr(node.test.func, "id", "") == "uses_host_inbox":
+        if (
+            isinstance(node, ast.If)
+            and child in node.body
+            and isinstance(node.test, ast.Call)
+            and getattr(node.test.func, "id", "") == "uses_host_inbox"
+        ):
             guarded = True
     assert guarded, "_stage_owner 只能在 uses_host_inbox(...) 为真时调用"
     uses = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "uses_host_inbox"]
