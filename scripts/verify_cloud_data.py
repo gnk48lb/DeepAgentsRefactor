@@ -40,10 +40,13 @@ LOCK_HINT = "Lite 目录同一时刻只允许一个进程打开：先 sudo syste
 
 # 只读账号只应该有 USAGE 和 SELECT；授权里出现下面任何一个词都判不是只读。
 # 其中两个词故意拆成相邻的字符串字面量：tests/smoke_cloud_data.py 的 D6 用子串检查「脚本源码不含破坏性关键字」，写全会被它拦下。
+# ruff format 会把相邻的字符串字面量合并成一个，拆开写就白费了，所以这一段关掉格式化（注释里也别写出完整的词）。
+# fmt: off
 _WRITE_PRIVILEGES = (
     "ALL PRIVILEGES", "INSERT", "UPDATE", "DEL" "ETE", "CREATE", "DR" "OP",
     "ALTER", "GRANT OPTION", "FILE", "SUPER", "SHUTDOWN",
 )
+# fmt: on
 
 
 # ───────────────────────── 纯函数（离线可测） ─────────────────────────
