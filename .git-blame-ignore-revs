@@ -1,0 +1,11 @@
+# git blame 时跳过的「只改写法、不改行为」的大批量提交（格式化 / 安全自动修复）。
+# GitHub 网页上的 blame 会自动读这个文件；本机要生效需执行一次：
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# 规则：每条写完整 40 位 hash，上一行注释写提交标题；只登记纯机械提交，手工修改的提交不要放进来。
+# 注意：hash 必须是 main 上的真实 hash——分支合入 main 请用 fast-forward 或 merge commit，squash / rebase 合并会换 hash，这里就失效了（git 不会报错，只是不再跳过）。
+
+# style(ruff): 自动修复 F401/UP/I/W（安全修复）　第 0 波
+54224236eaab683bf88af19f170acd0466ee9b96
+
+# style(format): ruff format 全仓格式化（纯机械，line-length 120）　第 1 波
+cfc3a518700f93a21a8b30262cead65fb221b719
