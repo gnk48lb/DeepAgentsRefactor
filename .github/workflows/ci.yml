@@ -11,6 +11,6 @@ jobs:
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y pandoc
       - run: uv sync --locked --group test
-      - run: uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py mcp_servers
+      - run: uvx ruff@0.17.7 check app plugins scripts tests bot.py main.py mcp_servers
       - run: uv run --group test python tests/run_tests.py --check-collection
       - run: uv run --group test python tests/run_tests.py

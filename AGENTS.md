@@ -42,7 +42,7 @@ uv run --group test python tests/run_tests.py                     # 一键跑全
 uv run --group test python tests/run_tests.py --cov               # 带覆盖率的全量运行：打印汇总、生成 htmlcov/（不是门禁，用来规划重构）
 uv run --group test pytest tests/smoke_scheduler.py -k a1         # 只跑一个文件 / 一个用例；任何测试文件同理
 uv run --group test python tests/run_tests.py --check-collection  # 逐文件核对用例收集数，防止静默漏收集
-uvx ruff check --select F821,F811,F401 app plugins scripts tests bot.py main.py mcp_servers
+uvx ruff@0.17.7 check app plugins scripts tests bot.py main.py mcp_servers      # 规则与忽略项在 pyproject.toml 的 [tool.ruff]；版本与 CI 钉在同一个
 ```
 
 - CI（`.github/workflows/ci.yml`）只有一个 `test` job：`uv sync --locked --group test` → 上面那条 ruff → `--check-collection` → `run_tests.py`。提交前至少把这三步跑一遍。
