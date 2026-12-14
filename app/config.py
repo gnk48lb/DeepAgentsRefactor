@@ -47,7 +47,7 @@ os.makedirs(WORKSPACE_DIR, exist_ok=True)
 
 # 路径常量（全部绝对路径 str）
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
-STORAGE_DIR = os.path.join(PROJECT_ROOT, "storage")
+STORAGE_DIR = _resolve_path(os.getenv("STORAGE_DIR") or os.path.join(PROJECT_ROOT, "storage"))   # 测试用它隔离运行时数据，见 tests/conftest.py
 SOURCE_DIR = os.path.join(PROJECT_ROOT, "data", "source")
 PENDING_DIR = os.path.join(PROJECT_ROOT, "data", "pending")
 PIPELINE_IMAGES_DIR = os.path.join(PROJECT_ROOT, "data", "pipeline", "images")

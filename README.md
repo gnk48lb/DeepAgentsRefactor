@@ -727,6 +727,7 @@ uv sync
 - `TAVILY_API_KEY`：Tavily 搜索 API Key。
 - `SILICON_FLOW_API_KEY`：硅基流动 Embedding / Reranker API Key。
 - `HUGGINGFACEHUB_API_TOKEN`：Hugging Face 访问令牌。
+- `STORAGE_DIR`（可选，默认 `storage/`）：运行时数据目录，主要给测试隔离用，日常不用改。它只管宿主机命令审计日志 `host_shell_audit.log`、记忆迁移标记等；BM25 索引、浏览器配置目录 `browser_profile`、outbox 调试目录 `outbox_debug` 仍固定在 <项目根>/storage，不跟随它；数据库、LLM 指标、Modal 审计各有自己的变量（`*_DB_PATH`、`LLM_METRICS_PATH`、`MODAL_AUDIT_LOG`）。
 - `HOST_SHELL_*`（可选）：FileAgent 宿主机命令的超时、输出上限、命令长度上限与额外放行的环境变量名，见 2.10 与 `.env.example`。
 - `SESSIONS_DB_PATH` / `CHECKPOINT_DB_PATH` / `CHECKPOINT_PRUNE_NESTED`（可选）：会话库、checkpoint 库路径与嵌套 checkpoint 清理开关，默认 `storage/sessions.db`、`storage/checkpoints.db`、开启，见 2.11。
 - `SESSION_EXPORT_MAX_BYTES`（可选，默认 2097152，即 2 MiB）：`/export` 导出的 Markdown 文件大小上限（字节），非法值回落默认，越界夹紧到 64 KiB ~ 10 MiB。默认取 2 MiB 是因为 QQ 真机只实测过 2 MB 的直传，调大前先自己验证，见 2.4。
@@ -955,7 +956,7 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 ```
 
 - **双车道机制**：测试分为共享道与隔离道，清单维护在 `tests/_lanes.py`。默认直接执行 `pytest` 只收集并运行共享道；隔离道文件会在导入阶段替换全局模块或改写配置，需各自单独起进程，全量请统一使用 `tests/run_tests.py`。
-- **离线环境隔离**：`tests/conftest.py` 会在导入任何 `app.*` 之前钉死离线默认环境变量（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、`PROGRESS_ENABLED=false`、占位 key 等），本机 `.env` 不会影响测试结果。
+- **离线环境隔离**：`tests/conftest.py` 会在导入任何 `app.*` 之前钉死离线默认环境变量（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、`PROGRESS_ENABLED=false`、占位 key 等），本机 `.env` 不会影响测试结果。同一处还把 `STORAGE_DIR` / `WORKSPACE_DIR` / `LLM_METRICS_PATH` / `MODAL_AUDIT_LOG` 以及各 `*_DB_PATH` 指到每个测试进程私有的临时目录（进程退出时清理），所以跑测试不会往真实的 `storage/` 与 `workspace/` 写任何东西。
 - **Windows 编码提示**：Windows PowerShell 下直接调用 `pytest` 建议先设置 `$env:PYTHONUTF8 = "1"`，避免控制台默认代码页（如 GBK）引发中文符号编码异常；`tests/run_tests.py` 内部已自动为子进程注入 `PYTHONUTF8=1`。
 - **覆盖率参考（非门禁）**：运行 `uv run --group test python tests/run_tests.py --cov` 会合并全部 pytest 调用的覆盖率数据，打印覆盖率汇总（总计、按目录、未覆盖语句最多的文件与函数、从未被执行的文件），并生成 `htmlcov/index.html` 与 `.coverage`；口径为 `app/` 与 `plugins/` 的语句覆盖（不含测试里另起子进程跑的检查），仅用于本地规划重构与补齐测试，不作为门禁也不进 CI。
 

@@ -1,6 +1,9 @@
 """pytest 全局配置。只依赖标准库与 pytest；模块顶层不要 import app.*（环境变量必须先钉好）。"""
+import atexit
 import inspect
 import os
+import shutil
+import tempfile
 
 import pytest
 
@@ -22,6 +25,20 @@ os.environ["DEPLOY_MODE"] = "desktop"
 # 阶段性进度汇报默认开（cloud 下才生效）。旧的 cloud 图装配 / 提示词断言（smoke_cloud_mode 等）的基线是“没有进度”，这里钉成关；
 # 进度本身由 test_progress_*.py 用 monkeypatch.setattr(config, "PROGRESS_ENABLED", True) 打开
 os.environ["PROGRESS_ENABLED"] = "false"
+# 运行时数据一律指到进程私有的临时目录：测试再也不会往真实 storage/、workspace/ 里写东西（审计日志、LLM 指标……）。
+# 必须赋值而不是 setdefault：本机 .env 里写了这些变量也要被盖住（load_dotenv 不覆盖已有环境变量）；
+# 子进程（run_tests.py 起的每个 pytest、测试里的 subprocess）继承 os.environ，各自再覆盖成自己的临时目录。
+_TEST_RUNTIME_DIR = tempfile.mkdtemp(prefix="gnk48-test-")
+atexit.register(shutil.rmtree, _TEST_RUNTIME_DIR, ignore_errors=True)
+_TEST_STORAGE_DIR = os.path.join(_TEST_RUNTIME_DIR, "storage")
+os.environ["STORAGE_DIR"] = _TEST_STORAGE_DIR
+os.environ["WORKSPACE_DIR"] = os.path.join(_TEST_RUNTIME_DIR, "workspace")
+os.environ["LLM_METRICS_PATH"] = os.path.join(_TEST_STORAGE_DIR, "llm_metrics.jsonl")
+os.environ["MODAL_AUDIT_LOG"] = os.path.join(_TEST_STORAGE_DIR, "modal_audit.log")
+os.makedirs(_TEST_STORAGE_DIR, exist_ok=True)       # LLM 指标写入不会自己建目录；建好它，指标写入才真正被测试覆盖到
+for _k, _fname in {"SESSIONS_DB_PATH": "sessions.db", "CHECKPOINT_DB_PATH": "checkpoints.db",
+                   "SCHEDULES_DB_PATH": "schedules.db", "MILVUS_DB_PATH": "milvus.db"}.items():   # 双保险：这几个现在没有测试写，但以后新增写入也不会落到真实 storage/
+    os.environ[_k] = os.path.join(_TEST_STORAGE_DIR, _fname)
 for _role in ("WORKER_LLM", "ORCHESTRATOR_LLM", "KNOWLEDGE_LLM", "INGESTION_VLM", "BROWSER_VLM", "DESKTOP_VLM"):
     os.environ[f"{_role}_PROVIDER"] = "magpie"
     os.environ.pop(f"{_role}_MODEL", None)
