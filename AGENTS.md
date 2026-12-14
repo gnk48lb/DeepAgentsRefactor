@@ -44,10 +44,12 @@ uv run --group test pytest tests/smoke_scheduler.py -k a1         # 只跑一个
 uv run --group test python tests/run_tests.py --check-collection  # 逐文件核对用例收集数，防止静默漏收集
 uvx ruff@0.17.7 check app plugins scripts tests bot.py main.py mcp_servers      # 规则与忽略项在 pyproject.toml 的 [tool.ruff]；版本与 CI 钉在同一个
 uvx ruff@0.17.7 format .                                          # 格式化（line-length 120，只管 .py）；CI 跑的是 format --check .
+uv run --group test --with mypy==2.4.1 mypy                      # 类型检查：只查 pyproject.toml [tool.mypy] files 里的白名单；--with 临时带上 mypy，不改 uv.lock
 ```
 
-- CI（`.github/workflows/ci.yml`）只有一个 `test` job：`uv sync --locked --group test` → 上面两条 ruff（`check`、`format --check .`）→ `--check-collection` → `run_tests.py`。提交前至少把这几步跑一遍。
+- CI（`.github/workflows/ci.yml`）只有一个 `test` job：`uv sync --locked --group test` → 上面两条 ruff（`check`、`format --check .`）→ mypy → `--check-collection` → `run_tests.py`。提交前至少把这几步跑一遍。
 - 代码格式一律交给 `ruff format`，不要手工对齐、也不要改 `line-length`。确实要保留手排版式的地方（对齐的数据表、故意拆开的字符串字面量）用 `# fmt: off` / `# fmt: on` 包住并写明原因，例子见 `scripts/verify_cloud_data.py`。纯机械的大批量提交（格式化、安全自动修复）登记到 `.git-blame-ignore-revs`。
+- mypy 只卡白名单（`[tool.mypy] files`），默认严格度。改到白名单里的文件要保持 0 错误；白名单外的报错不用管，某个目录顺手清零了再单独一个 commit 把它加进 files。修 `None` 相关的报错先判断 None 是否真的可达：可达就按该模块已有的出错约定处理（如高德工具返回 `{"error": ...}`），不可达就让代码按值本身判空（`if x is None:`）来收窄；不要为了过检查随手加 `cast` / `assert` / `# type: ignore`，确需忽略时写成 `# type: ignore[错误码]  # 原因`。第三方库没有类型时加进 overrides 的 `ignore_missing_imports` 列表，不装 stubs 包。
 - 测试依赖放在非默认的 `test` 依赖组里：生产机的 `uv sync --locked` 不会装 pytest，不要给它加 `--group test`；反过来，开发机不带 `--group test` 的 `uv sync` 会把 pytest 卸掉，所以日常一律带上。
 - 测试分两道，清单在 `tests/_lanes.py`：共享道在同一个 pytest 进程里跑；隔离道（import 时会替换 `sys.modules` 或改写全局 config 的文件）每个文件单独起进程。直接 `pytest` 只收集共享道，隔离道文件要显式指定路径。
 - `tests/conftest.py` 会在 import 任何 `app.*` 之前把测试环境钉死（`DEPLOY_MODE=desktop`、`SCHEDULER_ENABLED=false`、`MODAL_DISABLED=true`、占位 key、`*_PROVIDER=magpie`），本机 `.env` 不会影响结果。但测试里**起子进程**时，想让某个变量"没有"，要把它置成空串 `""` 而不是 `pop`——子进程里的 `load_dotenv()` 会把缺失的变量从 `.env` 补回来。

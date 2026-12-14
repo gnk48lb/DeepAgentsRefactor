@@ -115,3 +115,45 @@ known-first-party = ["app", "plugins", "mcp_servers"]
 [tool.ruff.format]
 # 只格式化 .py：ruff 0.17 默认也会格式化 Markdown 里的 python 代码块（README、skills/*/SKILL.md 是给人/模型读的文案，不归格式化器管）
 exclude = ["*.md"]
+
+
+[tool.mypy]
+# 类型检查只卡白名单（files）：默认严格度，不开 --strict，不检查未注解函数的函数体。
+# 白名单外的目录碰到哪个清哪个，清零后单独一个 commit 把目录加进 files（见 AGENTS.md 第 3 节）。
+# 运行：uv run --group test --with mypy==2.4.1 mypy（不带路径参数，就按这里的 files 查；版本与 CI 钉在同一个）
+python_version = "3.12"                  # 与 requires-python 下限、ruff target-version 一致
+platform = "linux"                       # CI 是 Linux；Windows 本机也按 Linux 口径查，两边结果一致
+files = [
+    "bot.py",
+    "main.py",
+    "app/__init__.py",
+    "app/bootstrap.py",
+    "app/config.py",
+    "app/knowledge",
+    "app/memory",
+    "app/runtime",
+    "app/utils",
+    "app/tools/amap",
+]
+follow_imports = "silent"                # 白名单里的模块 import 到白名单外的模块：照常推断类型，但不报那边的错
+warn_redundant_casts = true
+warn_unused_ignores = true
+disable_error_code = ["annotation-unchecked"]  # 只是"未注解函数体不检查"的提示（默认行为），关掉免得刷屏
+
+[[tool.mypy.overrides]]
+# 没有内联类型、本仓库也没装 stubs 的第三方库：按 Any 处理（不为它们加 types-* 依赖，不改 uv.lock）
+module = [
+    "docker.*",
+    "fitz.*",
+    "milvus_lite.*",
+    "pptx.*",
+    "pyautogui.*",
+    "pymilvus.*",
+    "pymupdf4llm.*",
+    "pymysql.*",
+    "pyperclip.*",
+    "requests.*",
+    "weasyprint.*",
+    "yaml.*",
+]
+ignore_missing_imports = true
