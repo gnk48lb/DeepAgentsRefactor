@@ -15,17 +15,16 @@ events 表原样保留；只有运维脚本能经 *_any / include_archived / una
 """
 
 import json
-import os
 import sqlite3
 import threading
 import time
 import uuid
 from collections.abc import Iterable
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from app import config
+from app.infra.sqlite_base import SqliteStore
 from app.utils.identity import OWNER_USER_ID, validate_user_id
 
 # 这两类事件是“入站”：它们会驱动一次 wake，处理完后由 mark_processed 推进游标
@@ -159,30 +158,8 @@ def _active_key(user_id: str) -> str:
     return f"{_ACTIVE_KEY}:{validate_user_id(user_id)}"
 
 
-class SessionStore:
-    def __init__(self, path: str):
-        self._path = path
-        self._lock = threading.RLock()
-        self._closed = False
-        parent = os.path.dirname(os.path.abspath(path))
-        os.makedirs(parent, exist_ok=True)
-        # isolation_level=None：自动提交模式，多语句事务由 _tx() 显式 BEGIN IMMEDIATE / COMMIT
-        self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10.0)
-        self._conn.row_factory = sqlite3.Row
-        try:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.execute("PRAGMA busy_timeout=10000")
-            self._init_schema()
-        except Exception:
-            self._conn.close()
-            raise
-
+class SessionStore(SqliteStore):
     # ── 基础设施 ──────────────────────────────────────────────
-
-    @property
-    def path(self) -> str:
-        return self._path
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -235,29 +212,6 @@ class SessionStore:
                 " ON sessions(user_id, archived_at, updated_at DESC)"
             )
             c.execute("PRAGMA user_version=3")
-
-    def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            try:
-                self._conn.close()
-            except Exception:
-                pass
-
-    @contextmanager
-    def _tx(self):
-        """持锁的写事务：BEGIN IMMEDIATE ... COMMIT，异常 ROLLBACK。"""
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield self._conn
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
-                self._conn.execute("COMMIT")
 
     # ── 会话 ──────────────────────────────────────────────────
 

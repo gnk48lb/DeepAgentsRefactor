@@ -11,17 +11,16 @@ create_job / list_jobs / resolve / cancel_job / pause_job / resume_job 与它交
 日志与错误信息里不放任务正文；对外展示的 job id 只取前 8 位。
 """
 
-import os
 import re
 import sqlite3
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass
 
 from app import config
+from app.infra.sqlite_base import SqliteStore
 from app.utils import schedule_time
 from app.utils.identity import validate_user_id
 
@@ -153,32 +152,13 @@ def _run_from_row(row: sqlite3.Row) -> Run:
     return Run(**{name: row[name] for name in Run.__dataclass_fields__})
 
 
-class ScheduleStore:
+class ScheduleStore(SqliteStore):
     def __init__(self, path: str):
-        self._path = path
-        self._lock = threading.RLock()
-        self._closed = False
         self._listeners: list[Callable[[], None]] = []
         self._listeners_lock = threading.Lock()
-        parent = os.path.dirname(os.path.abspath(path))
-        os.makedirs(parent, exist_ok=True)
-        # isolation_level=None：自动提交模式，多语句事务由 _tx() 显式 BEGIN IMMEDIATE / COMMIT
-        self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10.0)
-        self._conn.row_factory = sqlite3.Row
-        try:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.execute("PRAGMA busy_timeout=10000")
-            self._init_schema()
-        except Exception:
-            self._conn.close()
-            raise
+        super().__init__(path)
 
     # ── 基础设施 ──────────────────────────────────────────────
-
-    @property
-    def path(self) -> str:
-        return self._path
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -198,29 +178,6 @@ class ScheduleStore:
         with self._lock:
             row = self._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         return int(row["value"]) if row else 0
-
-    def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            try:
-                self._conn.close()
-            except Exception:
-                pass
-
-    @contextmanager
-    def _tx(self):
-        """持锁的写事务：BEGIN IMMEDIATE ... COMMIT，异常 ROLLBACK。"""
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield self._conn
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
-                self._conn.execute("COMMIT")
 
     # ── 变更监听器 ────────────────────────────────────────────
 
