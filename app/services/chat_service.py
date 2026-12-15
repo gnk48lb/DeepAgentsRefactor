@@ -37,7 +37,6 @@ import re
 import time
 import traceback
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
@@ -57,6 +56,13 @@ from app.services import (
     startup,
     task_commands,
 )
+from app.services.chat_types import (  # noqa: F401  re-export：旧名字仍可从 chat_service 取到
+    _BLOCKED_TEXT,
+    ChatReply,
+    OutgoingFile,
+    _command_reply,
+    _TurnHandle,
+)
 from app.utils import schedule_time
 from app.utils.context import RequestContext, reset_request_context, set_request_context
 from app.utils.files import IncomingFile, format_file_size
@@ -67,28 +73,6 @@ from app.utils.identity import (
     validate_user_id,
 )
 from app.utils.text import extract_text
-
-
-@dataclass(frozen=True)
-class OutgoingFile:
-    """随回复一起发给用户的文件（目前只有 /export 的 Markdown）。内容在内存里、不落盘；怎么发由 QQ 插件 / CLI 各自负责。"""
-
-    filename: str
-    data: bytes
-    mime: str = "text/markdown; charset=utf-8"
-
-
-@dataclass
-class ChatReply:
-    text: str
-    images: list  # [{"type": "image_url", "image_url": {"url": "data:image/..."}}]
-    awaiting_approval: bool = False
-    files: list = field(
-        default_factory=list
-    )  # [OutgoingFile]；改写回复文字时一律用 dataclasses.replace，别按位置重建，否则文件会悄悄丢掉
-    # True：全部文件上传成功才发（/export 的语义，默认）；False：对话里交付的成品，能发几个发几个，失败的降级成一句提示（只有 _finalize_round 会设成 False）
-    atomic_files: bool = True
-
 
 # ── 全局状态：两张编译好的主图 + 每用户一把锁；会话状态全部在 SessionStore / checkpoint 里 ──
 _initialized: bool = False
@@ -123,22 +107,7 @@ _SLASH_COMMANDS = {
 _ADMIN_COMMANDS = {"/users", "/label", "/block", "/unblock"}
 _SESSIONS_CMD_MAX = 30
 
-_BLOCKED_TEXT = "你当前无法使用本机器人。"
 _ADMIN_ONLY_TEXT = "该命令仅管理员可用"
-
-
-@dataclass
-class _TurnHandle:
-    """正在运行的那一轮对话的句柄：/stop 靠它 cancel 内层 task（不能 cancel 调用方自己的 task）。"""
-
-    task: asyncio.Task
-    session_id: str
-    user_id: str
-    started_at: float  # time.monotonic()
-    stop_requested: bool = False
-    cancel_sent_at: float = 0.0
-    source: str = "chat"  # chat：用户的一轮对话；scheduled：无人值守的定时任务（没有宿主机命令 / 沙箱要终止）
-    steer: Any = None  # wake 里开启运行中插话时的 steering.SteerSession；/stop 靠它判断哪些补充还没被并入
 
 
 # 每个用户当前正在运行的一轮（仅普通消息 / Y-N 审批；斜杠命令在锁内同步执行，不可被 /stop 取消）
@@ -502,11 +471,6 @@ async def shutdown_service() -> None:
 # ══════════════════════════════════════════════════════════════════════════════
 # 斜杠命令（在 HITL 判断之前拦截；回复一律纯文本，QQ 不渲染 Markdown）
 # ══════════════════════════════════════════════════════════════════════════════
-
-
-def _command_reply(text: str, turn_start: float, awaiting: bool = False, files: list | None = None) -> ChatReply:
-    cli_logger.log_turn_end(text, 0, awaiting, time.perf_counter() - turn_start)
-    return ChatReply(text, [], awaiting_approval=awaiting, files=list(files or []))
 
 
 def _parse_command(text: str) -> tuple[str, str] | None:
