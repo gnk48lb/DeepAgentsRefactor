@@ -1901,18 +1901,24 @@ def test_n_static_scan():
     """N modal_sandbox.py / modal_image.py 不得碰 Docker 沙箱；运行时不得出现 .build( / .publish( / debian_slim(；
     import modal 只允许在 load_modal() 里；不得有裸名 ConnectionError / TimeoutError 的 except；
     系统时钟只允许出现在 clock= 的默认值与审计的 ts；全仓 app/ 里读取 MODAL_TOKEN_* 的只有 config.py 且只转成布尔值。"""
-    targets = [ROOT / "app" / "infra" / "modal_sandbox.py"]
+    # modal 家族：modal_sandbox 门面 + 从它拆出去的 modal_support / modal_box。拆分前它们还不存在，存在的才扫。
+    family_paths = [ROOT / "app" / "infra" / n for n in ("modal_sandbox.py", "modal_support.py", "modal_box.py")]
+    family = [q for q in family_paths if q.exists()]
+    assert family_paths[0] in family, "modal_sandbox.py 必须在扫描范围内"
+    targets = list(family)
     image_file = ROOT / "app" / "infra" / "modal_image.py"
     if image_file.exists():
         targets.append(image_file)
 
+    runtime_trees = []
     for path in targets:
         text = path.read_text(encoding="utf-8")
         tree = ast.parse(text, str(path))
         for word in _DOCKER_NAMES:
             assert word not in text, f"{path.name} 不得出现 {word}"
 
-        if path.name == "modal_sandbox.py":
+        if path in family:
+            runtime_trees.append((path, tree))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):
                     func = node.func
@@ -1922,44 +1928,47 @@ def test_n_static_scan():
                         else (func.id if isinstance(func, ast.Name) else "")
                     )
                     assert name not in ("build", "publish", "debian_slim"), (
-                        f"modal_sandbox.py 运行时不得调用 {name}()（镜像只在构建脚本里构建）"
+                        f"{path.name} 运行时不得调用 {name}()（镜像只在构建脚本里构建）"
                     )
-
-            load_def = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_modal")
-            allowed = {id(n) for n in ast.walk(load_def) if _imports_modal(n)}
-            all_modal_imports = [n for n in ast.walk(tree) if _imports_modal(n)]
-            assert len(all_modal_imports) == 1 and id(all_modal_imports[0]) in allowed, (
-                "import modal 只允许在 load_modal() 里出现一次"
-            )
 
             for node in ast.walk(tree):
                 if isinstance(node, ast.ExceptHandler) and node.type is not None:
                     types = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
                     for t in types:
                         assert not (isinstance(t, ast.Name) and t.id in ("ConnectionError", "TimeoutError")), (
-                            f"modal_sandbox.py:{node.lineno} 不得对裸名 {t.id} 写 except（要么用 modal.exception 里的，要么用 Exception）"
+                            f"{path.name}:{node.lineno} 不得对裸名 {t.id} 写 except（要么用 modal.exception 里的，要么用 Exception）"
                         )
-
-            allowed_clock = set()
-            for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "ModalSandboxPool"):
-                init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
-                for default in [*init.args.defaults, *init.args.kw_defaults]:
-                    if default is not None:
-                        allowed_clock |= {id(n) for n in ast.walk(default)}
-            audit_def = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_audit")
-            allowed_clock |= {id(n) for n in ast.walk(audit_def)}
-            for node in ast.walk(tree):
-                if (
-                    isinstance(node, ast.Attribute)
-                    and isinstance(node.value, ast.Name)
-                    and node.value.id == "time"
-                    and node.attr in ("monotonic", "time", "sleep", "perf_counter")
-                ):
-                    assert id(node) in allowed_clock, (
-                        f"modal_sandbox.py:{node.lineno} 不得直接读系统时钟 / sleep: time.{node.attr}"
-                    )
         else:
             assert not any(_imports_modal(n) for n in ast.walk(tree)), "modal_image.py 不得导入 modal（只是纯定义）"
+
+    # 以下两条跨文件看（modal_sandbox.py 拆成了 modal_sandbox / modal_support / modal_box 三个文件）
+    all_nodes = [n for _, tree in runtime_trees for n in ast.walk(tree)]
+    load_def = next(n for n in all_nodes if isinstance(n, ast.FunctionDef) and n.name == "load_modal")
+    allowed = {id(n) for n in ast.walk(load_def) if _imports_modal(n)}
+    all_modal_imports = [n for n in all_nodes if _imports_modal(n)]
+    assert len(all_modal_imports) == 1 and id(all_modal_imports[0]) in allowed, (
+        "import modal 只允许在 load_modal() 里出现一次"
+    )
+
+    allowed_clock = set()
+    for cls in (n for n in all_nodes if isinstance(n, ast.ClassDef) and n.name == "ModalSandboxPool"):
+        init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        for default in [*init.args.defaults, *init.args.kw_defaults]:
+            if default is not None:
+                allowed_clock |= {id(n) for n in ast.walk(default)}
+    audit_def = next(n for n in all_nodes if isinstance(n, ast.FunctionDef) and n.name == "_audit")
+    allowed_clock |= {id(n) for n in ast.walk(audit_def)}
+    for path, tree in runtime_trees:
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "time"
+                and node.attr in ("monotonic", "time", "sleep", "perf_counter")
+            ):
+                assert id(node) in allowed_clock, (
+                    f"{path.name}:{node.lineno} 不得直接读系统时钟 / sleep: time.{node.attr}"
+                )
 
     # 全仓 app/ 里读取令牌环境变量的只有 config.py，并且只转成布尔值
     names = {"MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"}
