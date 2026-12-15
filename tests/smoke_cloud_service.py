@@ -91,8 +91,11 @@ from app.infra import (  # noqa: E402
 )
 from app.infra import sandbox as docker_sandbox  # noqa: E402
 from app.infra.session_store import SessionStore  # noqa: E402
+from app.services import (
+    chat_round,  # noqa: E402
+    file_staging,  # noqa: E402
+)
 from app.services import chat_service as cs  # noqa: E402
-from app.services import file_staging  # noqa: E402
 from app.tools import amap  # noqa: E402
 from app.utils import files as F  # noqa: E402
 from app.utils.files import IncomingFile  # noqa: E402
@@ -941,13 +944,13 @@ def test_s4_cloud_service():
             calls.append(1)
             return real()
 
-        with _patched(cs, _member_semaphore=spy):
+        with _patched(chat_round, _member_semaphore=spy):
             assert (await _say("owner 的问题")).text == "好的"
             assert calls == [], "owner 不占 member 的并发信号量"
             assert (await _say("member 的问题", MEMBER)).text.endswith("好的")
             assert calls == [1], "member 仍然占用"
             # 无人值守的任务同样：owner 不占
-            assert cs._member_semaphore is spy
+            assert chat_round._member_semaphore is spy
 
     with _quiet(), _Env(cloud=True) as env, _Trips(env.log, strict=True), _ModalSpy(env.log):
         _run(semaphore(env))
@@ -1088,7 +1091,7 @@ def test_s5_desktop_regression():
             calls.append(1)
             return real()
 
-        with _patched(cs, _member_semaphore=spy):
+        with _patched(chat_round, _member_semaphore=spy):
             await _say("owner 的问题")
             assert calls == []
             await _say("member 的问题", MEMBER)
