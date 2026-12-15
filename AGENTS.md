@@ -12,11 +12,11 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 
 | 层 | 目录 | 职责 |
 | --- | --- | --- |
-| L5 Services | `app/services/` | 业务流程：`startup` / `chat_service` / `session_log` / `scheduler_service` / `task_commands` / `image_intake` / `file_staging` |
+| L5 Services | `app/services/` | 业务流程：`startup` / `chat_service`（门面）及拆出的 `chat_types` / `chat_state` / `chat_commands` / `chat_scheduled` / `chat_round` / `chat_steering` / `session_log` / `scheduler_service` / `task_commands` / `image_intake` / `file_staging` |
 | L4 Agents | `app/agents/` | 编排与专家：`spec` / `prompts` / `orchestrator` / `budget` / `skills` / `experts/*` |
 | L3 Tools | `app/tools/` | `*_tools.py` 工具与适配器、`amap/` |
 | L2 Knowledge & Memory | `app/knowledge/`、`app/memory/` | 知识库检索与构建；跨会话长期记忆 |
-| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox` / `host_shell` / `session_store` / `schedule_store` / `checkpointer` / `mcp_service` / `browser_service`） |
+| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox` / `host_shell` / `session_store` / `schedule_store` / `sqlite_base` / `checkpointer` / `mcp_service` / `browser_service`） |
 | L0 Config & Utils | `app/config.py`、`app/utils/` | 全局配置；纯工具函数 |
 
 同样由 `smoke_architecture.py` 校验的补充规则：
@@ -77,7 +77,17 @@ uv run --group test --with mypy==2.4.1 mypy                      # 类型检查�
 
 ## 6. 大文件提醒
 
-`app/services/chat_service.py` 与 `app/infra/modal_sandbox.py` 都超过 1500 行，`app/infra/sandbox.py` 约 1000 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。`tests/smoke_chat_service.py` 单文件跑可以加 `-n 4`（场景互相独立，时间主要花在等待上）。
+`app/infra/modal_sandbox.py` 超过 1500 行，`app/infra/sandbox.py` 约 1000 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。`tests/smoke_chat_service.py` 单文件跑可以加 `-n 4`（场景互相独立，时间主要花在等待上）。
+
+`app/services/chat_service.py` 是门面：入口、生命周期、命令分发、`/reset` `/block` `/stop` 与中止逻辑留在这里，并 re-export 其余旧名字。
+实现分散在同目录的 `chat_types.py`（数据类型）、`chat_state.py`（进程内状态）、`chat_commands.py`（斜杠命令）、`chat_scheduled.py`（定时回合）、`chat_round.py`（wake 与回合执行）、`chat_steering.py`（运行中插话排队）。
+子模块只能向下 import，不得 import `chat_service`。
+`_initialized` / `_agents` / `_checkpointer` / `_member_code_enabled` / `_member_sem` 会被整体重新赋值，只在 `chat_state` 里定义，别处一律写 `chat_state.X`；它们不从 `chat_service` re-export，测试也要经 `cs.chat_state.X` 读写。
+
+门面与各 `chat_*` 的 re-export 用 `# noqa: F401` 标注，只为旧测试兼容：**re-export 层已冻结**，不再往里加新名字；新测试直接从定义名字的模块 import。
+给搬走的函数打补丁，要打在**查找这个名字的模块**上，也就是调用方所在的模块，而不是定义它的模块。
+例：`_member_semaphore` 定义在 `chat_state`，调用它的回合代码在 `chat_round`，所以打在 `chat_round`；`_queue_followup` 定义在 `chat_steering`，调用它的 `_process_unblocked` 在门面里，所以打在 `chat_service`。
+`tests/smoke_cloud_service.py` 的 S6 静态检查扫描整个 chat 家族（`chat_service.py` 与六个 `chat_*`），本机资源的 import / 调用只能出现在非 cloud 分支或 `_kill_side_effects` 里；改完跑 `tests/smoke_chat_service.py`（可加 `-n 4`）与 `tests/smoke_cloud_service.py`。
 
 做较大的结构调整（拆文件、挪函数）之前，先跑一次 `run_tests.py --cov`，看目标文件的覆盖率和"未覆盖最多的函数"：覆盖低的部分先补测试再动；动完用对应测试文件保持绿，收尾再跑一次 `--cov`，对应目录的覆盖率不应下降。
 

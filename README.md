@@ -567,6 +567,7 @@ DeepAgentsRefactor/
 │   │   ├── host_shell.py     # 宿主机命令运行器 / 环境变量白名单 / 免授权判定（FileAgent run_host_command）
 │   │   ├── session_store.py  # 会话 / 事件日志 / 挂起态 / 每用户活动会话指针 / users 表 / 会话归档 archived_at（标准库 sqlite3，sessions.db，schema v3）
 │   │   ├── schedule_store.py # 定时任务存储：jobs / runs / meta（标准库 sqlite3，独立的 schedules.db，原子认领、错过窗口、重启恢复）
+│   │   ├── sqlite_base.py    # SQLite 存储公共骨架：单连接 + RLock、WAL、BEGIN IMMEDIATE 写事务（session_store / schedule_store 共用）
 │   │   ├── checkpointer.py   # LangGraph checkpoint 的 AsyncSqliteSaver 打开 / 关闭 / 嵌套命名空间清理（checkpoints.db）
 │   │   ├── browser_service.py# 浏览器自动化控制封装 (Playwright)
 │   │   └── mcp_service.py    # MCP 协议客户端管理
@@ -611,6 +612,12 @@ DeepAgentsRefactor/
 │   └── services/             # L5: 应用服务与业务流程调度
 │       ├── startup.py        # 全局数据库与服务初始化入口
 │       ├── chat_service.py   # 多用户多模态会话状态机：身份校验、每用户一把锁、member 并发上限、斜杠命令、per-user /stop 与 wake 调度
+│       ├── chat_types.py     # chat_service 拆出：数据类型（ChatReply / OutgoingFile 等）与共用文案
+│       ├── chat_state.py     # chat_service 拆出：进程内状态（编译好的主图、锁、checkpointer、member 并发信号量等）
+│       ├── chat_commands.py  # chat_service 拆出：斜杠命令的实现（/new /sessions /switch /archive /export /whoami /users /label 等）
+│       ├── chat_scheduled.py # chat_service 拆出：无人值守的定时回合与定时推送背景注入
+│       ├── chat_round.py     # chat_service 拆出：wake 与回合执行（用户消息、授权回答、图片准备、收尾）
+│       ├── chat_steering.py  # chat_service 拆出：cloud 下运行中插话的排队与接管，以及忙提示 / 失败回复
 │       ├── image_intake.py   # 用户图片入站：校验、下载（复用 file_staging._download）、EXIF 转正、缩放重编码成 JPEG data URI，失败给固定中文文案
 │       ├── scheduler_service.py # 定时任务调度器：到点认领、reminder / agent 执行、推送失败策略、全局节流（不 import chat_service，run_turn 与 push 由调用方传入）
 │       ├── task_commands.py  # /tasks 斜杠命令（列出 / rm / pause / resume / all），只依赖存储与时间工具
@@ -990,7 +997,7 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 
 21. `tests/smoke_cloud_mode.py`：部署形态 `DEPLOY_MODE=cloud` 的离线冒烟测试（11 个场景）：C1 配置解析（`cloud` / 带空格的 `Cloud` / 空串 / 写错在 import 时报错，`is_cloud_mode()` 现读、没有任何模块在 import 时缓存它）、C2 desktop 回归（`knowledge_tools.TOOLS`、`_DECLARATIVE_SPECS`、被钉死的提示词哈希、新常量都不是旧常量的别名、desktop 下 `build_main_agents` 的构建顺序与调用方式）、C3 云端 KnowledgeAgent 与 `read_webpage_content`（短内容原样、超长截断、错误串透传）、C4 知识库元数据路径归一（反斜杠路径、绝对路径与越界路径被拒绝）、C5 云端提示词（识别短语、禁用词、只新增不改写，`web_read=False` 时与改动前逐字节相同）、C6 云端构建（不碰 MCP / owner 图 / 本机专家，`owner is member`，FakeModal 启用时多云端 CodeAgent，定时任务图）、C7 启动期断言仍然有效（13 个宿主机工具名、非法专家名、预编译子专家都拒绝，cloud 专用断言逐项拒绝）、C8 Modal 门控（cloud 下 owner 按 `('owner', session_id)` 取沙箱、可以上传文件，desktop 下仍拒绝）、C9 `browser_use` 惰性导入、C10 主管图的中间件装配（交互主图都是 `[ToolCallLimitMiddleware, VisionHydrationMiddleware]`，cloud 主图且 `STEERING_ENABLED` 时末尾再加 `SteeringMiddleware`；cloud 下开关关闭、desktop 的各张图都不含 `SteeringMiddleware`；两种形态的 scheduled 图只有 `ToolCallLimitMiddleware`，不挂识图也不挂插话）。文件交付（PR 3）新增：C5 里 `build_member_main_prompt(..., file_delivery=...)` 默认值与既有哈希基线、两个 `*_FILES` 常量去掉【文件交付】这一节后恰好等于对应的旧常量、新增文字里没有被禁词与带后缀的文件名；C6 里带 CodeAgent 的图在文件交付开启时改用 `*_FILES` 变体与 `CLOUD_CODE_DESCRIPTION`；C11 覆盖 CodeAgent 的 cloud 描述与提示词（默认参数逐字不变、其余旧句子按原顺序保留、数字随 `config` 现算）与 `orchestrator` 的选择（开关 × 定时任务 × 有无 CodeAgent 的全部组合，desktop 与开关关闭时与以前完全相同，CodeAgent 工具集仍恰为 8 个）。
 
-22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（没有模块级 `is_cloud_mode()` 调用或缓存，cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器）。文件交付（PR 3）后，S3 里 cloud 的文件清单块在开关开启且有可读文件时多一段 `_CLOUD_FILE_RULES`（接在 `_MEMBER_RULES` 之后），关闭开关与 desktop 逐字不变。
+22. `tests/smoke_cloud_service.py`：服务层适配 `DEPLOY_MODE=cloud` 的离线冒烟测试（6 个场景，自成一体：夹具照抄自 `smoke_qq_files.py` 与 `smoke_chat_service.py`，不 import 它们；Docker 沙箱、`host_shell`、`browser_service` 的入口换成一碰就失败的绊线，Modal 用 FakeModal / 钩子替身）：S1 `uses_host_inbox` 真值表与 `gate` 的各种组合、S2 文件落地（cloud 下 owner 的文件进 `('owner', sid)` 沙箱、宿主机无 inbox、`QQ_FILE_MAX_MB_OWNER` 仍生效，desktop 下 owner 仍落 inbox）、S3 回执与清单（cloud 下 owner 是 member 版措辞与规则，Windows 时代的路径被判失效，desktop 输出逐字不变）、S4 `chat_service` 的 cloud 行为（`/reset`、`/whoami`、`/stop`、失败回合、owner 不占 member 信号量、`init_service`、`shutdown_service`）、S5 desktop 回归、S6 静态检查（chat 家族——`chat_service.py` 与拆出的六个 `chat_*` 模块——以及 `file_staging.py`：没有模块级 `is_cloud_mode()` 调用或缓存，`chat_state.X = ...` 这类属性赋值也算写模块变量；本机沙箱 / 宿主机命令 / 浏览器的 import 与调用只能出现在非 cloud 分支或 `_kill_side_effects` 里；"检查不空转"的断言只看门面 `chat_service.py`）。文件交付（PR 3）后，S3 里 cloud 的文件清单块在开关开启且有可读文件时多一段 `_CLOUD_FILE_RULES`（接在 `_MEMBER_RULES` 之后），关闭开关与 desktop 逐字不变。
 
 23. `tests/smoke_cloud_data.py`：云端数据工具（`scripts/rebuild_av_graph.py` 与 `scripts/verify_cloud_data.py`）的离线冒烟测试（7 个场景，自成一体：假 Neo4j driver、假 MySQL 连接、假 Milvus 客户端，不连任何真实库）：D1 `compute_graph_weights` 只执行两条原文 Cypher、`_compute_graph_weights` 只是委托，D2 `rebuild_graph_from_file` 的执行顺序、计数、driver 的开关与坏输入的报错（含脚本入口的退出码），D3 重建只写 Neo4j（Milvus、嵌入模型、BM25 文件换成绊线，执行过的语句里没有破坏性关键字），D4 校验脚本的纯函数（数量比较、只读授权判断、`work.jsonl` 计数、元数据路径解析），D5 校验脚本的流程（退出码、`--skip-*` 与 `--no-compare`、锁错误提示、Lite 目录不存在时不打开 Milvus、输出里没有密码），D6 静态检查（两个脚本与新函数里没有破坏性关键字，`--help` 正常且不 import 重依赖），D7 校验脚本的加固（非 Windows 上没修路径的 Lite 不打开、只给一条不提示锁的 FAIL 而其余项照常，知识库 0 条即使 `--no-compare` 也判 FAIL，没有可检查的行时「知识库元数据路径」一项不报 PASS）。
 
