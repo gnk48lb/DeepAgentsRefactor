@@ -320,16 +320,16 @@ class _Env:
         file_staging.reset_runtime_state()
         self.owner_agent = _FakeAgent(self.reply)
         self.member_agent = self.owner_agent if self.cloud else _FakeAgent(self.reply)
-        self._saved_cs = (cs._initialized, cs._agents, cs._checkpointer)
+        self._saved_cs = (cs.chat_state._initialized, cs.chat_state._agents, cs.chat_state._checkpointer)
         cs._reset_runtime_state()
-        cs._agents = {"owner": self.owner_agent, "member": self.member_agent}
-        cs._initialized, cs._checkpointer = True, None
-        cs._member_code_enabled = self.member_code
+        cs.chat_state._agents = {"owner": self.owner_agent, "member": self.member_agent}
+        cs.chat_state._initialized, cs.chat_state._checkpointer = True, None
+        cs.chat_state._member_code_enabled = self.member_code
         return self
 
     def __exit__(self, *exc):
         cs._reset_runtime_state()
-        cs._initialized, cs._agents, cs._checkpointer = self._saved_cs
+        cs.chat_state._initialized, cs.chat_state._agents, cs.chat_state._checkpointer = self._saved_cs
         file_staging._make_client = self._orig_client
         file_staging.reset_runtime_state()
         session_store.close_store()
@@ -874,7 +874,7 @@ def test_s4_cloud_service():
             member_who
             == f"平台 ID：{UID}\n内部 ID：{UID}\n身份：成员\nCodeAgent 后端：云端沙箱（Modal）\n部署形态：cloud"
         ), member_who
-        cs._member_code_enabled = False
+        cs.chat_state._member_code_enabled = False
         for who in ((await _say("/whoami")).text, (await _say("/whoami", MEMBER)).text):
             assert (
                 "CodeAgent 后端：未启用" in who
@@ -882,7 +882,7 @@ def test_s4_cloud_service():
                 and "本机 Docker" not in who
                 and "云端沙箱" not in who
             ), who
-        cs._member_code_enabled = True
+        cs.chat_state._member_code_enabled = True
         # 管理类命令仍然只有 owner
         assert (await _say("/users", MEMBER)).text == "该命令仅管理员可用"
         assert "用户列表" in (await _say("/users")).text
@@ -977,8 +977,10 @@ def test_s4_cloud_service():
                 f"🧩 [chat_service] cloud 主图专家（owner 与 member 共用）: {', '.join(experts)}"
             ], expert_lines
             assert "owner 图专家" not in banner and "member 图专家" not in banner
-            assert cs._agents["owner"] is cs._agents["member"], "cloud 下 owner 与 member 是同一张图"
-            assert cs._member_code_enabled is with_code
+            assert cs.chat_state._agents["owner"] is cs.chat_state._agents["member"], (
+                "cloud 下 owner 与 member 是同一张图"
+            )
+            assert cs.chat_state._member_code_enabled is with_code
             if with_code:
                 assert "☁️ [chat_service] 云端 CodeAgent（owner 与 member 共用）：已启用（Modal）" in lines, banner
             else:
@@ -987,8 +989,8 @@ def test_s4_cloud_service():
                 ), banner
             assert "member 云端 CodeAgent" not in banner and "🧹" not in banner
         finally:
-            await checkpointer.close_checkpointer(cs._checkpointer)
-            cs._checkpointer = None
+            await checkpointer.close_checkpointer(cs.chat_state._checkpointer)
+            cs.chat_state._checkpointer = None
 
     for with_code in (True, False):
         with (
@@ -1006,7 +1008,7 @@ def test_s4_cloud_service():
         order = [n for n, _ in env.log]
         assert order == ["modal.shutdown_pool", "mcp.shutdown_mcp", "milvus.close_client", "amap.aclose"], order
         assert env.touched_forbidden() == [], env.log
-        assert cs._agents == {} and not cs.is_initialized() and cs._checkpointer is None
+        assert cs.chat_state._agents == {} and not cs.is_initialized() and cs.chat_state._checkpointer is None
 
     with _quiet(), _Env(cloud=True) as env, _Trips(env.log, strict=True), _ModalSpy(env.log):
         _run(shutdown_cloud(env))
@@ -1041,11 +1043,11 @@ def test_s5_desktop_regression():
 
         # /whoami：与改动前逐字一致，没有“部署形态”
         for identity, code in ((OWNER, True), (OWNER, False), (MEMBER, True), (MEMBER, False)):
-            cs._member_code_enabled = code
+            cs.chat_state._member_code_enabled = code
             got = (await _say("/whoami", identity)).text
             assert got == _old_whoami(identity, code), (identity.user_id, code, got)
             assert "部署形态" not in got
-        cs._member_code_enabled = True
+        cs.chat_state._member_code_enabled = True
 
         # /stop：owner 终止宿主机命令与 Docker 沙箱里的进程，不碰 Modal；member 只中断自己会话的云端命令
         env.owner_agent.delay = env.member_agent.delay = 2.0
@@ -1119,10 +1121,10 @@ def test_s5_desktop_regression():
                 assert "☁️ [chat_service] member 云端 CodeAgent：已启用（Modal）" in lines, banner
             else:
                 assert "☁️ [chat_service] member 云端 CodeAgent：未启用（MODAL_DISABLED=true）" in lines, banner
-            assert cs._agents["owner"] is not cs._agents["member"]
+            assert cs.chat_state._agents["owner"] is not cs.chat_state._agents["member"]
         finally:
-            await checkpointer.close_checkpointer(cs._checkpointer)
-            cs._checkpointer = None
+            await checkpointer.close_checkpointer(cs.chat_state._checkpointer)
+            cs.chat_state._checkpointer = None
 
     for with_code in (True, False):
         with (
@@ -1138,8 +1140,8 @@ def test_s5_desktop_regression():
         cs._reset_runtime_state()
         _run(_init_service(env, owner_experts=EXPERTS_PLAIN, member_experts=EXPERTS_PLAIN, shared=False))
         assert env.calls("file.cleanup_expired_inbox") == []
-        _run(checkpointer.close_checkpointer(cs._checkpointer))
-        cs._checkpointer = None
+        _run(checkpointer.close_checkpointer(cs.chat_state._checkpointer))
+        cs.chat_state._checkpointer = None
 
     # shutdown_service：desktop 下的关闭顺序与改动前一致：pool -> mcp -> 浏览器 -> milvus -> amap -> 本机 Docker 沙箱
     async def shutdown_desktop(env):
@@ -1153,7 +1155,7 @@ def test_s5_desktop_regression():
             "amap.aclose",
             "docker.shutdown_sandbox",
         ], order
-        assert cs._agents == {} and not cs.is_initialized()
+        assert cs.chat_state._agents == {} and not cs.is_initialized()
 
     with _quiet(), _Env(cloud=False) as env, _Trips(env.log, strict=False), _ModalSpy(env.log):
         _run(shutdown_desktop(env))

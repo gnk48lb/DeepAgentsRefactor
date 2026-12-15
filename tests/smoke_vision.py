@@ -953,8 +953,8 @@ class _Chain:
             ],
             checkpointer=self.saver,
         )
-        cs._agents = {"owner": agent, "member": agent}
-        cs._initialized, cs._checkpointer = True, self.saver
+        cs.chat_state._agents = {"owner": agent, "member": agent}
+        cs.chat_state._initialized, cs.chat_state._checkpointer = True, self.saver
         stash.reset_runtime_state()
         self.search_calls.clear()
         self.mem_calls.clear()
@@ -967,7 +967,7 @@ class _Chain:
     async def __aexit__(self, *exc):
         sandbox.reset_sandbox, modal_sandbox.reset_session = self._orig
         self._cfg.__exit__(*exc)
-        cs._agents, cs._initialized, cs._checkpointer = {}, False, None
+        cs.chat_state._agents, cs.chat_state._initialized, cs.chat_state._checkpointer = {}, False, None
         cs._reset_runtime_state()  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
         await checkpointer.close_checkpointer(self.saver)
         session_store.close_store()
@@ -1091,7 +1091,7 @@ def test_v3_real_chain():
             assert humans[0].content == f"[用户发送了 1 张图片]\n{stash.UNAVAILABLE_NOTE}", humans[0].content
             assert all(not _images_of(m) for m in humans)
             # 图状态里的对象一路没被改过：checkpoint 里读回来的仍是纯文字占位
-            state = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": env.sid}})
+            state = await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": env.sid}})
             first = [m for m in state.values["messages"] if isinstance(m, HumanMessage)][0]
             assert first.content == "[用户发送了 1 张图片]" and first.additional_kwargs.get("image_refs") == refs
 

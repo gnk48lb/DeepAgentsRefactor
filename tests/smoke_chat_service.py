@@ -249,8 +249,8 @@ async def _install(main_script, fa_script, extra=None, delay=0.0):
     await _open_stack(_env)
     agent, fam, mm = _build(_env, main_script, fa_script, extra, delay)
     # 单图场景：owner 与 member 共用同一张图（只有多用户场景才会给 member 装一张不同的图，见 _install_two_graphs）
-    cs._agents = {"owner": agent, "member": agent}
-    cs._initialized, cs._checkpointer = True, _env.saver
+    cs.chat_state._agents = {"owner": agent, "member": agent}
+    cs.chat_state._initialized, cs.chat_state._checkpointer = True, _env.saver
     mem_calls.clear()
     reset_calls.clear()
     return _env.root, fam, mm
@@ -262,15 +262,15 @@ async def _restart(main_script, fa_script, extra=None):
     session_store.close_store()
     await _open_stack(_env)
     agent, fam, mm = _build(_env, main_script, fa_script, extra)
-    cs._agents = {"owner": agent, "member": agent}
-    cs._checkpointer = _env.saver
+    cs.chat_state._agents = {"owner": agent, "member": agent}
+    cs.chat_state._checkpointer = _env.saver
     return fam, mm
 
 
 async def _teardown():
     """先关连接（含 -wal / -shm），再删目录（Windows 要求）。"""
     global _env
-    cs._agents, cs._initialized, cs._checkpointer = {}, False, None
+    cs.chat_state._agents, cs.chat_state._initialized, cs.chat_state._checkpointer = {}, False, None
     cs._reset_runtime_state()  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
     if _env is not None:
         await checkpointer.close_checkpointer(_env.saver)
@@ -287,8 +287,8 @@ def _files(root):
 
 async def _cp_rows(sid, nested: bool, table: str = "checkpoints") -> int:
     op = "!=" if nested else "="
-    async with cs._checkpointer.lock:
-        cur = await cs._checkpointer.conn.execute(
+    async with cs.chat_state._checkpointer.lock:
+        cur = await cs.chat_state._checkpointer.conn.execute(
             f"SELECT COUNT(*) FROM {table} WHERE thread_id = ? AND checkpoint_ns {op} ''", (sid,)
         )
         row = await cur.fetchone()
@@ -432,7 +432,7 @@ async def test_f_reset_command():
     assert r.awaiting_approval, r
     r = await cs.process_message("/reset", identity=ID)
     assert "已清空" in r.text, r.text
-    st = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": _sid()}})
+    st = await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": _sid()}})
     assert not hitl.has_pending_interrupts(st) and not st.values.get("messages"), st
     r = await cs.process_message("你好", identity=ID)
     assert r.text == "新会话回复" and _files(root) == [] and fam.idx == 1, (r.text, _files(root), fam.idx)
@@ -641,7 +641,7 @@ async def test_k_event_log():
     assert "long_term_memory" not in json.dumps([e.payload for e in evs], ensure_ascii=False)
 
     # 重复镜像不产生重复事件
-    st = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
+    st = await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
     before = store.count_events(sid)
     assert session_log.mirror_messages(store, sid, st.values["messages"]) == 0
     assert store.count_events(sid) == before
@@ -674,7 +674,7 @@ async def test_l_nested_prune():
     assert await _cp_rows(sid, nested=True) == 0 and await _cp_rows(sid, nested=True, table="writes") == 0
     assert await _cp_rows(sid, nested=False) >= root_before > 0, "根命名空间必须保留"
 
-    st = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
+    st = await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
     humans = [m.content for m in st.values["messages"] if isinstance(m, HumanMessage)]
     assert humans == ["写个文件"], humans
     # 下一轮仍能看到上一轮的消息
@@ -688,7 +688,7 @@ async def test_l_nested_prune():
         assert await _cp_rows(sid, nested=True) > 0, "CHECKPOINT_PRUNE_NESTED=False 时不清理"
     finally:
         config.CHECKPOINT_PRUNE_NESTED = old
-    st = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
+    st = await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
     humans = [m.content for m in st.values["messages"] if isinstance(m, HumanMessage)]
     assert humans == ["写个文件", "再写一个"], humans
 
@@ -706,7 +706,7 @@ async def test_m_reset_keeps_log():
     r = await cs.process_message("/reset", identity=ID)
     assert "已清空" in r.text and "会话记录仍保留" in r.text, r.text
     assert _sid() == sid, "/reset 不换会话"
-    st = await cs._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
+    st = await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": sid}})
     assert not hitl.has_pending_interrupts(st) and not st.values.get("messages"), st
     assert _env.store.load_turn_state(sid) is None
     assert await _cp_rows(sid, nested=False) == 0 and await _cp_rows(sid, nested=True) == 0
@@ -738,7 +738,7 @@ async def test_n_wake_idempotent():
 
 
 async def _state(sid=None):
-    return await cs._agents[OWNER].aget_state({"configurable": {"thread_id": sid or _sid()}})
+    return await cs.chat_state._agents[OWNER].aget_state({"configurable": {"thread_id": sid or _sid()}})
 
 
 async def _stop_after(delay: float):
@@ -1003,8 +1003,8 @@ async def _install_two_graphs(owner_script, member_script, owner_delay=0.0, memb
         checkpointer=_env.saver,
     )
     member_agent = create_deep_agent(model=mmm, subagents=[], checkpointer=_env.saver)
-    cs._agents = {"owner": owner_agent, "member": member_agent}
-    cs._initialized, cs._checkpointer = True, _env.saver
+    cs.chat_state._agents = {"owner": owner_agent, "member": member_agent}
+    cs.chat_state._initialized, cs.chat_state._checkpointer = True, _env.saver
     mem_calls.clear()
     reset_calls.clear()
     return omm, mmm
@@ -1099,8 +1099,8 @@ async def test_p4_member_reset_never_touches_sandbox():
     await _say(MEMBER_A, "A 说话")
     r = await _say(MEMBER_A, "/reset")
     assert "已清空" in r.text and reset_calls == [], reset_calls
-    st_a = await cs._agents["member"].aget_state({"configurable": {"thread_id": _sid(MEMBER_A.user_id)}})
-    st_o = await cs._agents["owner"].aget_state({"configurable": {"thread_id": _sid(OWNER)}})
+    st_a = await cs.chat_state._agents["member"].aget_state({"configurable": {"thread_id": _sid(MEMBER_A.user_id)}})
+    st_o = await cs.chat_state._agents["owner"].aget_state({"configurable": {"thread_id": _sid(OWNER)}})
     assert not st_a.values.get("messages") and st_o.values.get("messages"), "A 的 /reset 只清 A 的上下文"
     r = await _say(ID, "/reset")
     assert "已清空" in r.text and reset_calls == [1], "owner 的 /reset 才会重置沙箱"
@@ -1265,7 +1265,7 @@ async def test_p9_graph_selection_and_fail_closed():
     assert other["configurable"]["user_id"] == other["metadata"]["user_id"] == MEMBER_A.user_id
 
     # 缺 member 图：member 得到通用错误，owner 图一次都不会被调用
-    cs._agents = {"owner": cs._agents["owner"]}
+    cs.chat_state._agents = {"owner": cs.chat_state._agents["owner"]}
     before = omm.idx
     r = await _say(MEMBER_B, "我是 member")
     assert "来自owner图" not in r.text and "处理时出了点问题" in r.text, r.text
@@ -1381,9 +1381,12 @@ async def test_p14_init_and_shutdown_service():
     cs.orchestrator.build_main_agents = fake_build
     try:
         await cs.init_service()
-        _env.saver = cs._checkpointer  # 让 _teardown 能关闭它
-        assert cs.is_initialized() and set(cs._agents) == {"owner", "member"}, cs._agents
-        assert cs._agents["owner"] is not cs._agents["member"] and seen["saver"] is cs._checkpointer
+        _env.saver = cs.chat_state._checkpointer  # 让 _teardown 能关闭它
+        assert cs.is_initialized() and set(cs.chat_state._agents) == {"owner", "member"}, cs.chat_state._agents
+        assert (
+            cs.chat_state._agents["owner"] is not cs.chat_state._agents["member"]
+            and seen["saver"] is cs.chat_state._checkpointer
+        )
         assert store.get_pending_events(so) == [] and store.get_pending_events(sa) == [], (
             "启动恢复：所有用户的遗留事件都被标记放弃"
         )
@@ -1394,8 +1397,10 @@ async def test_p14_init_and_shutdown_service():
         assert set(cs._current_turns) == {OWNER, MEMBER_A.user_id}
         await cs.shutdown_service()
         assert await t_owner is None and await t_member is None, "关闭服务时所有用户在跑的轮都被中止"
-        assert not cs.is_initialized() and cs._agents == {} and cs._current_turns == {} and cs._user_locks == {}
-        assert cs._checkpointer is None and cs._member_sem is None
+        assert (
+            not cs.is_initialized() and cs.chat_state._agents == {} and cs._current_turns == {} and cs._user_locks == {}
+        )
+        assert cs.chat_state._checkpointer is None and cs.chat_state._member_sem is None
         verify = SessionStore(_env.db_path)  # shutdown_service 已关掉 store：重新打开同一个库来核对事件日志
         try:
             reasons = lambda sid: [e.payload["reason"] for e in verify.get_events(sid, types=["turn_failed"])]
@@ -1473,8 +1478,8 @@ async def test_p13_wake_sets_request_context():
     member_agent = create_deep_agent(
         model=_ProbeModel(reply="member图回复"), tools=[ctx_probe], subagents=[], checkpointer=_env.saver
     )
-    cs._agents = {"owner": owner_agent, "member": member_agent}
-    cs._initialized, cs._checkpointer = True, _env.saver
+    cs.chat_state._agents = {"owner": owner_agent, "member": member_agent}
+    cs.chat_state._initialized, cs.chat_state._checkpointer = True, _env.saver
 
     replies = await asyncio.gather(_say(ID, "o"), _say(MEMBER_A, "a"), _say(MEMBER_B, "b"))
     assert [r.text.endswith(t) for r, t in zip(replies, ("owner图回复", "member图回复", "member图回复"))] == [
@@ -1833,7 +1838,7 @@ async def test_r5_shutdown_order_and_isolation():
             mcp_service.shutdown_mcp = real_mcp
             cs._stop_all_turns = real_stop_all
         assert order == ["pool", "mcp"], (label, order)
-        assert cs._checkpointer is None and not cs.is_initialized() and cs._agents == {}, label
+        assert cs.chat_state._checkpointer is None and not cs.is_initialized() and cs.chat_state._agents == {}, label
         await _teardown()
 
 
@@ -1877,7 +1882,7 @@ async def _init_service_with_member_experts(member_experts, scheduled=None):
     try:
         with contextlib.redirect_stdout(out):
             await cs.init_service()
-        _env.saver = cs._checkpointer
+        _env.saver = cs.chat_state._checkpointer
     finally:
         checkpointer.open_checkpointer, cs.models.validate_required_keys, cs.orchestrator.build_main_agents = (
             real_open,
@@ -1892,17 +1897,17 @@ async def test_r6_startup_banner_and_whoami():
     不带 CodeAgent → “未启用”并打印 member_code_status 的原因；shutdown_service 之后标志复位。"""
     with _ModalSpy():
         banner = await _init_service_with_member_experts(("KnowledgeAgent", "MediaAgent", "MapAgent", "CodeAgent"))
-        assert cs._member_code_enabled is True
+        assert cs.chat_state._member_code_enabled is True
         assert "member 云端 CodeAgent：已启用（Modal）" in banner, banner
         assert "云端沙箱（Modal）" in (await _say(MEMBER_A, "/whoami")).text
         assert "CodeAgent 后端：本机 Docker" in (await _say(ID, "/whoami")).text
         await cs.shutdown_service()
-        assert cs._member_code_enabled is False, "shutdown_service 之后标志复位"
+        assert cs.chat_state._member_code_enabled is False, "shutdown_service 之后标志复位"
         await _teardown()
 
     with _ModalSpy(status=(False, "MODAL_DISABLED=true")) as spy:
         banner = await _init_service_with_member_experts(("KnowledgeAgent", "MediaAgent", "MapAgent"))
-        assert cs._member_code_enabled is False
+        assert cs.chat_state._member_code_enabled is False
         assert "member 云端 CodeAgent：未启用（MODAL_DISABLED=true）" in banner, banner
         assert len(spy.named("member_code_status")) == 1
         whoami = (await _say(MEMBER_A, "/whoami")).text
@@ -1918,20 +1923,26 @@ async def test_r8_scheduled_graph_wiring():
     members = ("KnowledgeAgent", "MediaAgent", "MapAgent")
     with _ModalSpy(status=(False, "MODAL_DISABLED=true")):
         banner = await _init_service_with_member_experts(members)
-        assert set(cs._agents) == {"owner", "member"}, cs._agents
+        assert set(cs.chat_state._agents) == {"owner", "member"}, cs.chat_state._agents
         assert "⏰ [chat_service] 定时任务：未启用" in banner, banner
         await cs.shutdown_service()
         await _teardown()
 
         sentinel = object()
         banner = await _init_service_with_member_experts(members, scheduled=sentinel)
-        assert set(cs._agents) == {"owner", "member", "scheduled"} and cs._agents["scheduled"] is sentinel, cs._agents
+        assert (
+            set(cs.chat_state._agents) == {"owner", "member", "scheduled"}
+            and cs.chat_state._agents["scheduled"] is sentinel
+        ), cs.chat_state._agents
         assert "⏰ [chat_service] 定时任务：已启用" in banner, banner
-        assert cs._agent_for("owner") is cs._agents["owner"] and cs._agent_for(MEMBER_A) is cs._agents["member"]
+        assert (
+            cs._agent_for("owner") is cs.chat_state._agents["owner"]
+            and cs._agent_for(MEMBER_A) is cs.chat_state._agents["member"]
+        )
         for uid in ("owner", MEMBER_A, "scheduled"):
             assert cs._agent_for(uid) is not sentinel, uid
         await cs.shutdown_service()
-        assert cs._agents == {} and not cs.is_initialized(), "shutdown_service 之后三张图都清掉"
+        assert cs.chat_state._agents == {} and not cs.is_initialized(), "shutdown_service 之后三张图都清掉"
         await _teardown()
 
 
@@ -2245,8 +2256,8 @@ async def test_r11_schedule_tool_target_comes_from_request_context():
             subagents=[],
             checkpointer=_env.saver,
         )
-        cs._agents = {"owner": graph(), "member": graph()}
-        cs._initialized, cs._checkpointer = True, _env.saver
+        cs.chat_state._agents = {"owner": graph(), "member": graph()}
+        cs.chat_state._initialized, cs.chat_state._checkpointer = True, _env.saver
         with _scheduler_env(True) as store:
             assert owner_qq.is_owner and owner_qq.raw_id == "OWNERQQ00000001"
             for who, label in ((MEMBER_A, "A"), (owner_qq, "owner-QQ"), (ID, "owner-CLI")):

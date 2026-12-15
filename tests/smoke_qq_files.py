@@ -1766,17 +1766,17 @@ class _Svc(_Staging):
     def __enter__(self):
         super().__enter__()
         self.owner_agent, self.member_agent = _FakeAgent(self.reply), _FakeAgent(self.reply)
-        self._saved_cs = (cs._initialized, cs._agents, cs._checkpointer)
+        self._saved_cs = (cs.chat_state._initialized, cs.chat_state._agents, cs.chat_state._checkpointer)
         cs._reset_runtime_state()
-        cs._agents = {"owner": self.owner_agent, "member": self.member_agent}
-        cs._initialized, cs._checkpointer = True, None
-        cs._member_code_enabled = self.member_code
+        cs.chat_state._agents = {"owner": self.owner_agent, "member": self.member_agent}
+        cs.chat_state._initialized, cs.chat_state._checkpointer = True, None
+        cs.chat_state._member_code_enabled = self.member_code
         MEM_CALLS.clear(), INJECTOR_CALLS.clear(), RESET_CALLS.clear()
         return self
 
     def __exit__(self, *exc):
         cs._reset_runtime_state()
-        cs._initialized, cs._agents, cs._checkpointer = self._saved_cs
+        cs.chat_state._initialized, cs.chat_state._agents, cs.chat_state._checkpointer = self._saved_cs
         return super().__exit__(*exc)
 
 

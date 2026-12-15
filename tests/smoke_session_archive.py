@@ -874,14 +874,14 @@ class _Svc:
 
         self._patch(self.saver, "adelete_thread", adelete_thread)
         cs._reset_runtime_state()
-        self._saved_cs = (cs._initialized, cs._agents, cs._checkpointer)
-        cs._agents = {"owner": self.agent, "member": self.agent}
-        cs._initialized, cs._checkpointer = True, self.saver
+        self._saved_cs = (cs.chat_state._initialized, cs.chat_state._agents, cs.chat_state._checkpointer)
+        cs.chat_state._agents = {"owner": self.agent, "member": self.agent}
+        cs.chat_state._initialized, cs.chat_state._checkpointer = True, self.saver
         return self
 
     async def __aexit__(self, *exc):
         cs._reset_runtime_state()
-        cs._initialized, cs._agents, cs._checkpointer = self._saved_cs
+        cs.chat_state._initialized, cs.chat_state._agents, cs.chat_state._checkpointer = self._saved_cs
         for obj, attr, old in reversed(self._patches):
             setattr(obj, attr, old)
         await checkpointer.close_checkpointer(self.saver)

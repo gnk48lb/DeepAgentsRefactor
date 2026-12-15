@@ -49,12 +49,33 @@ from app.infra import checkpointer, modal_sandbox, models, schedule_store, sessi
 from app.memory import extractor, injector
 from app.runtime import cli_logger, hitl, image_stash, outbox, progress, steering
 from app.services import (
+    chat_state,
     file_staging,
     image_intake,
     scheduler_service,
     session_log,
     startup,
     task_commands,
+)
+from app.services.chat_state import (  # noqa: F401  re-export：旧名字仍可从 chat_service 取到
+    _abandon_queued_followups,
+    _agent_for,
+    _background_tasks,
+    _current_turns,
+    _has_pending_approval,
+    _member_semaphore,
+    _reset_runtime_state,
+    _role_of,
+    _run_cancellable,
+    _run_config,
+    _state_config,
+    _steering_active,
+    _user_lock,
+    _user_locks,
+    _waiting_followups,
+    get_active_session_id,
+    is_initialized,
+    recover_orphans,
 )
 from app.services.chat_types import (  # noqa: F401  re-export：旧名字仍可从 chat_service 取到
     _BLOCKED_TEXT,
@@ -73,21 +94,6 @@ from app.utils.identity import (
     validate_user_id,
 )
 from app.utils.text import extract_text
-
-# ── 全局状态：两张编译好的主图 + 每用户一把锁；会话状态全部在 SessionStore / checkpoint 里 ──
-_initialized: bool = False
-# {"owner": 7 个专家的图, "member": 只有 Knowledge / Media / Map 的图}
-_agents: dict = {}
-# init_service 里保存的 AsyncSqliteSaver：/reset 删线程、每轮结束清理嵌套 checkpoint 时用
-_checkpointer = None
-# 同一用户同一时刻只处理一条消息（防止连发消息并发踩同一会话 / HITL 中断状态）；不同用户互不影响
-_user_locks: dict[str, asyncio.Lock] = {}
-# member 全局并发上限（owner 不占用）；惰性创建，容量取 config.MAX_CONCURRENT_MEMBER_TURNS
-_member_sem: asyncio.Semaphore | None = None
-# member 图是否编译进了云端 CodeAgent（init_service 之后以真正编译出来的结果为准）：用于启动提示、/whoami 与文件接收的门控，
-# 不用来门控任何生命周期钩子；cloud 下 owner 与 member 是同一张图，它同时代表 owner 的可用性
-_member_code_enabled: bool = False
-_background_tasks: set[asyncio.Task] = set()
 
 _SLASH_COMMANDS = {
     "/new",
@@ -110,21 +116,6 @@ _SESSIONS_CMD_MAX = 30
 _ADMIN_ONLY_TEXT = "该命令仅管理员可用"
 
 
-# 每个用户当前正在运行的一轮（仅普通消息 / Y-N 审批；斜杠命令在锁内同步执行，不可被 /stop 取消）
-_current_turns: dict[str, _TurnHandle] = {}
-# 每个用户当前站在锁外等着的补充条数（运行中插话，见 _queue_followup）；超过 config.STEERING_MAX_QUEUED 回忙提示
-_waiting_followups: dict[str, int] = {}
-
-
-def _role_of(user_id: str) -> str:
-    return "owner" if user_id == OWNER_USER_ID else "member"
-
-
-def _steering_active() -> bool:
-    """运行中插话是否生效：只在 cloud 形态且开关打开时。两个条件每次调用都现读，不缓存。"""
-    return bool(config.STEERING_ENABLED and config.is_cloud_mode())
-
-
 def bind_progress_sink(sink):
     """接入层（QQ 插件 / CLI）在调用 process_message 前绑定“进度推送函数” async (text) -> None，返回的 token 交给 reset_progress_sink。
     process_message 的签名被测试钉死，所以走 contextvars（与 steering / outbox 同一范式）；没绑定就没有进度。
@@ -134,41 +125,6 @@ def bind_progress_sink(sink):
 
 def reset_progress_sink(token) -> None:
     progress.reset_sink(token)
-
-
-def _agent_for(user_id: str):
-    """该用户对应的主图。缺图就抛 RuntimeError：绝不回落到 owner 图。"""
-    agent = _agents.get(_role_of(user_id))
-    if agent is None:
-        raise RuntimeError("Agent 尚未初始化")
-    return agent
-
-
-def _user_lock(user_id: str) -> asyncio.Lock:
-    lock = _user_locks.get(user_id)
-    if lock is None:
-        lock = _user_locks[user_id] = asyncio.Lock()
-    return lock
-
-
-def _member_semaphore() -> asyncio.Semaphore:
-    global _member_sem
-    if _member_sem is None:
-        _member_sem = asyncio.Semaphore(config.MAX_CONCURRENT_MEMBER_TURNS)
-    return _member_sem
-
-
-def _reset_runtime_state() -> None:
-    """清掉进程内的并发状态（锁 / 信号量 / 正在跑的轮的句柄）。shutdown 与测试共用：
-    asyncio 的锁和信号量一旦在某个事件循环里发生过等待，就绑定了那个循环，不能跨 asyncio.run 复用。"""
-    global _member_sem, _member_code_enabled
-    _user_locks.clear()
-    _current_turns.clear()
-    _waiting_followups.clear()
-    _member_sem = None
-    _member_code_enabled = False
-    file_staging.reset_runtime_state()
-    image_stash.reset_runtime_state()
 
 
 def _identity_consistent(identity: Any) -> bool:
@@ -199,38 +155,6 @@ def _image_sources(image_url: str | Sequence[str] | None) -> tuple[str, ...]:
     return tuple(out)
 
 
-def get_active_session_id(*, user_id: str) -> str:
-    """该用户当前活动会话 id（供斜杠命令与测试使用）。"""
-    return session_store.get_store().get_active_session_id(user_id=user_id)
-
-
-def _state_config(session_id: str) -> dict:
-    """只读查询状态用的最小 config。"""
-    return {"configurable": {"thread_id": session_id}}
-
-
-def _run_config(session_id: str, user_id: str) -> dict:
-    return {
-        "recursion_limit": config.AGENT_RECURSION_LIMIT,
-        # configurable.user_id：会话回溯工具靠它限定只读自己的会话
-        "configurable": {"thread_id": session_id, "user_id": user_id},
-        # metadata.user_id：cli_logger 靠它记录每次 LLM 调用属于谁。configurable 里的自定义键不会自动进回调 metadata
-        # （实测：当前 langchain-core 只带 model / checkpoint_ns；thread_id 是 LangGraph 自己加的），必须显式写；
-        # metadata 会被子图 / 子专家的调用继承
-        "metadata": {"user_id": user_id},
-        "callbacks": [cli_logger.CLIDebugCallbackHandler()],
-    }
-
-
-async def _has_pending_approval(session_id: str, user_id: str) -> bool:
-    """该会话的 checkpoint 里是否有未处理的 interrupt（按会话所属用户的角色选图）。"""
-    agent = _agents.get(_role_of(user_id))
-    if agent is None:
-        return False
-    state = await agent.aget_state(_state_config(session_id))
-    return hitl.has_pending_interrupts(state)
-
-
 def _startup_notices() -> list[str]:
     """启动时需要提醒运营者的事项（纯函数，便于测试）。"""
     notices: list[str] = []
@@ -254,7 +178,6 @@ def _startup_notices() -> list[str]:
 
 async def init_service() -> None:
     """初始化数据库、会话存储、checkpointer、MCP 服务并编译 owner / member 两张主图（cloud 下是 owner 与 member 共用的一张）。"""
-    global _initialized, _agents, _checkpointer, _member_code_enabled
     models.validate_required_keys()
     print("🚀 [chat_service] 正在初始化数据环境与 Agent 服务...")
     saver = None
@@ -263,12 +186,12 @@ async def init_service() -> None:
         store = await asyncio.to_thread(session_store.get_store)
         sid = await asyncio.to_thread(store.get_active_session_id, user_id=OWNER_USER_ID)
         saver = await checkpointer.open_checkpointer()
-        _checkpointer = saver
+        chat_state._checkpointer = saver
         built = await orchestrator.build_main_agents(checkpointer=saver)
-        _agents = {"owner": built.owner, "member": built.member}
+        chat_state._agents = {"owner": built.owner, "member": built.member}
         scheduled = getattr(built, "scheduled", None)  # 只有定时任务开关打开时才有；_agent_for 永远不会返回它
         if scheduled is not None:
-            _agents["scheduled"] = scheduled
+            chat_state._agents["scheduled"] = scheduled
         await recover_orphans()
         info = store.get_session(sid, user_id=OWNER_USER_ID)
         if config.QQ_FILE_ENABLED and not config.is_cloud_mode():  # cloud 没有宿主机 inbox
@@ -278,10 +201,10 @@ async def init_service() -> None:
                     print(f"🧹 [chat_service] 清理过期 inbox 目录 {removed} 个")
             except Exception as e:
                 print(f"⚠️ 警告：清理过期 inbox 失败 (非致命): {type(e).__name__}")
-        _initialized = True
+        chat_state._initialized = True
     except Exception:
-        _agents = {}
-        _checkpointer = None
+        chat_state._agents = {}
+        chat_state._checkpointer = None
         await checkpointer.close_checkpointer(saver)
         session_store.close_store()
         raise
@@ -293,11 +216,11 @@ async def init_service() -> None:
     else:
         print(f"🧩 [chat_service] owner 图专家: {', '.join(built.owner_experts)}")
         print(f"🧩 [chat_service] member 图专家: {', '.join(built.member_experts)}")
-    print(f"⏰ [chat_service] 定时任务：{'已启用' if _agents.get('scheduled') is not None else '未启用'}")
+    print(f"⏰ [chat_service] 定时任务：{'已启用' if chat_state._agents.get('scheduled') is not None else '未启用'}")
     # 以真正编译出来的结果为准，不要自己再算一遍门控（cloud 下它同时代表 owner 的可用性）
-    _member_code_enabled = "CodeAgent" in built.member_experts
+    chat_state._member_code_enabled = "CodeAgent" in built.member_experts
     code_label = "云端 CodeAgent（owner 与 member 共用）" if cloud else "member 云端 CodeAgent"
-    if _member_code_enabled:
+    if chat_state._member_code_enabled:
         print(f"☁️ [chat_service] {code_label}：已启用（Modal）")
     else:
         try:
@@ -312,10 +235,6 @@ async def init_service() -> None:
     for notice in _startup_notices():
         print(notice)
     print("✅ [chat_service] 初始化完成。")
-
-
-def is_initialized() -> bool:
-    return _initialized
 
 
 def _scheduled_input(title: str, prompt: str, timezone: str) -> str:
@@ -345,7 +264,7 @@ async def run_scheduled_turn(
       不提取记忆、不清理嵌套 checkpoint：指令必须自包含，调度器只拿最终文字去推送；
     - 请求上下文标记 is_scheduled，require_owner() 一律拒绝；member 仍要过全局并发信号量（先锁后信号量，顺序同 wake）。
     """
-    agent = _agents.get("scheduled")
+    agent = chat_state._agents.get("scheduled")
     if agent is None:
         return scheduler_service.AgentRunResult(False, "", "unavailable")
     try:
@@ -371,9 +290,9 @@ async def run_scheduled_turn(
         return result if result is not None else scheduler_service.AgentRunResult(False, "", "stopped")
     finally:
         lock.release()
-        if _checkpointer is not None:
+        if chat_state._checkpointer is not None:
             try:
-                await _checkpointer.adelete_thread(thread_id)
+                await chat_state._checkpointer.adelete_thread(thread_id)
             except Exception as e:  # 尽力而为：崩溃时残留的临时线程不自动清理（README 已知限制）
                 print(f"⚠️ [scheduled] 删除临时线程失败 (非致命): {type(e).__name__}")
 
@@ -429,7 +348,6 @@ async def _scheduled_body(
 
 async def shutdown_service() -> None:
     """关闭系统服务并释放 MCP 资源"""
-    global _initialized, _agents, _checkpointer
     print("🛑 [chat_service] 正在关闭服务...")
     # 先中止所有用户还在跑的一轮，避免关闭 MCP / 浏览器时它仍在操作桌面或宿主机命令（尽力而为）
     try:
@@ -459,10 +377,10 @@ async def shutdown_service() -> None:
             await asyncio.to_thread(sandbox.shutdown_sandbox)
         except Exception as e:
             print(f"⚠️ 警告：沙箱销毁失败 (非致命): {e}")
-    _agents = {}
-    _initialized = False
+    chat_state._agents = {}
+    chat_state._initialized = False
     _reset_runtime_state()
-    saver, _checkpointer = _checkpointer, None
+    saver, chat_state._checkpointer = chat_state._checkpointer, None
     await checkpointer.close_checkpointer(saver)
     session_store.close_store()
     print("✅ [chat_service] 服务已关闭。")
@@ -624,9 +542,9 @@ async def _cleanup_session_resources(sid: str, identity: Identity) -> None:
     """
     uid = identity.user_id
     image_stash.clear_session(sid)  # 进程内存里的用户图片：同步、不会失败
-    if _checkpointer is not None:
+    if chat_state._checkpointer is not None:
         try:
-            await _checkpointer.adelete_thread(sid)
+            await chat_state._checkpointer.adelete_thread(sid)
         except Exception as e:
             print(f"⚠️ 警告：清理会话 checkpoint 失败 (非致命): {type(e).__name__}")
     if identity.is_owner and not config.is_cloud_mode():
@@ -734,8 +652,8 @@ async def _cmd_reset(turn_start: float, identity: Identity) -> ChatReply:
     store = session_store.get_store()
     sid = store.get_active_session_id(user_id=uid)
     image_stash.clear_session(sid)  # 上下文清空后，原来的图片也不再可见
-    if _checkpointer is not None:
-        await _checkpointer.adelete_thread(sid)
+    if chat_state._checkpointer is not None:
+        await chat_state._checkpointer.adelete_thread(sid)
     store.clear_turn_state(sid)
     store.emit_event(sid, "session_reset", {})
     store.mark_processed(sid)
@@ -765,9 +683,13 @@ def _cmd_whoami(turn_start: float, identity: Identity) -> ChatReply:
     cloud 下后端对所有人都是云端沙箱（或未启用），并多一行部署形态；desktop 的输出不变。"""
     cloud = config.is_cloud_mode()
     if cloud:
-        backend = "云端沙箱（Modal）" if _member_code_enabled else "未启用"
+        backend = "云端沙箱（Modal）" if chat_state._member_code_enabled else "未启用"
     else:
-        backend = "本机 Docker" if identity.is_owner else ("云端沙箱（Modal）" if _member_code_enabled else "未启用")
+        backend = (
+            "本机 Docker"
+            if identity.is_owner
+            else ("云端沙箱（Modal）" if chat_state._member_code_enabled else "未启用")
+        )
     msg = (
         f"平台 ID：{identity.raw_id}\n"
         f"内部 ID：{identity.user_id}\n"
@@ -970,31 +892,6 @@ async def _run_turn(
     return await wake(sid, turn_start=turn_start, raw_id=raw_id)
 
 
-async def _run_cancellable(
-    coro, user_id: str, session_id: str, turn_start: float, source: str = "chat"
-) -> ChatReply | None:
-    """把一轮对话放进独立 task 并登记该用户的句柄，使 /stop 能在用户锁之外取消它。
-
-    被 /stop 取消的那一轮返回 None（plugins/chat.py 对 None 直接 return，不会多发一条回复）。
-    禁止用 asyncio.current_task().cancel() 实现 /stop：当前 task 是 NoneBot handler / CLI 主 task，会误杀调用方。
-    """
-    task = asyncio.create_task(coro, name="chat-turn")
-    handle = _TurnHandle(task=task, session_id=session_id, user_id=user_id, started_at=time.monotonic(), source=source)
-    _current_turns[user_id] = handle  # 与 create_task 之间不能有 await
-    try:
-        return await task
-    except asyncio.CancelledError:
-        me = asyncio.current_task()
-        if handle.stop_requested and me is not None and me.cancelling() == 0:
-            # 是内层 task 被 /stop 取消，而不是调用方自己被取消
-            cli_logger.log_turn_end("（已被用户中止）", 0, False, time.perf_counter() - turn_start)
-            return None
-        raise
-    finally:
-        if _current_turns.get(user_id) is handle:
-            del _current_turns[user_id]
-
-
 def _kill_side_effects() -> int:
     """终止这一轮已在宿主机 / 沙箱里起的进程（阻塞调用，放线程里跑）。返回被终止的宿主机命令数。
 
@@ -1012,30 +909,6 @@ def _kill_side_effects() -> int:
     except Exception as e:
         print(f"⚠️ [/stop] 中断沙箱失败 (非致命): {e}")
     return killed
-
-
-def _abandon_queued_followups(handle: _TurnHandle) -> None:
-    """/stop、忙时 /reset、/block、关服都会走到这里：把这一轮还没并入的补充丢掉（写 turn_abandoned 并推进游标），
-    站在锁外等的补充拿到锁后看到 processed_seq >= 自己的 seq，就会静默退出，不会在中止之后又开一轮。同步函数，中间不得有 await。
-
-    consumed_seq 之内的事件（本轮自己和已并入的）不算被放弃，它们由 wake 的失败分支记 turn_failed。
-    handle.steer 还是 None 有两种情况：desktop / 没开 steering 的轮（什么都不做）；或者 steering 生效但 wake 还没开始
-    （正在下载 / 缩放图片等）。后一种里此刻 pending 的事件都是排队的补充（本轮自己的事件还没写），同样要丢掉。
-    """
-    steer = handle.steer
-    if steer is None and not (handle.source == "chat" and _steering_active()):
-        return
-    floor = steer.consumed_seq if steer is not None else 0
-    try:
-        store = session_store.get_store()
-        queued = [ev for ev in store.get_pending_events(handle.session_id) if ev.seq > floor]
-        if not queued:
-            return
-        for ev in queued:
-            store.emit_event(handle.session_id, "turn_abandoned", {"reason": "user_stop", "event_seq": ev.seq})
-        store.mark_processed(handle.session_id)
-    except Exception as e:  # 写库失败不能挡住后面的 cancel：/stop 必须照常中止这一轮
-        print(f"⚠️ [/stop] 丢弃排队补充失败 (非致命): {type(e).__name__}")
 
 
 async def _stop_current_turn(user_id: str) -> tuple[str, int]:
@@ -1098,7 +971,7 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
     sid = handle.session_id if handle is not None else store.get_active_session_id(user_id=uid)
 
     async def _pending_state():
-        agent = _agents.get(_role_of(uid))
+        agent = chat_state._agents.get(_role_of(uid))
         if agent is None:
             return None
         try:
@@ -1159,7 +1032,7 @@ async def process_message(
     files 是 QQ 私聊里随消息到达的文件（只有 QQ 插件在非空时才传）：落地与回执见 app/services/file_staging.py。
     返回 None 表示这一轮被 /stop 中止（调用方不应再回复）。
     """
-    if not _initialized:
+    if not chat_state._initialized:
         return ChatReply("Agent 系统尚未初始化完成，请稍后再试。", [])
 
     if not _identity_consistent(identity):
@@ -1206,7 +1079,7 @@ async def _process_with_files(
         return await _process_unblocked(text, image_url, identity)
 
     # 3) 门控：功能关闭 / member 未开放 / 云端 CodeAgent 未启用时，不下载、不落盘
-    ok, why = file_staging.gate(identity, member_code_enabled=_member_code_enabled)
+    ok, why = file_staging.gate(identity, member_code_enabled=chat_state._member_code_enabled)
     if not ok:
         if pure_file:
             return ChatReply(why, [])
@@ -1786,8 +1659,8 @@ async def _finalize_round(
         print(f"⚠️ [记忆提取调度异常]: {bg_err}")
 
     # 清理只在“正常完成”时做：失败 / 超时 / 挂起时被取消的后台线程可能还在写 checkpoint
-    if config.CHECKPOINT_PRUNE_NESTED and _checkpointer is not None:
-        await checkpointer.prune_nested_checkpoints(_checkpointer, session_id)
+    if config.CHECKPOINT_PRUNE_NESTED and chat_state._checkpointer is not None:
+        await checkpointer.prune_nested_checkpoints(chat_state._checkpointer, session_id)
 
     cli_logger.log_turn_end(final_text, len(round_images), False, time.perf_counter() - turn_start)
     if round_files:
@@ -1803,30 +1676,3 @@ async def _finalize_round(
         images=round_images,
         awaiting_approval=False,
     )
-
-
-async def recover_orphans() -> int:
-    """启动恢复：处理崩溃前遗留的未处理入站事件（所有用户的会话），返回被标记放弃的事件数。
-
-    先把已落盘 checkpoint 里的消息镜像进日志（按会话所属用户的角色选图），再对每条待处理事件追加 turn_abandoned 并推进游标。
-    不自动重跑：回复通道已断，重放还可能让已批准的宿主机命令至少再执行一次。
-    挂起中的授权不受影响：它的状态在 checkpoint 和 turn_state 里，用户回复 Y/N 照常恢复。
-    """
-    store = session_store.get_store()
-    abandoned = 0
-    for sid in await asyncio.to_thread(store.sessions_with_pending):
-        info = store.get_session(sid)
-        agent = _agents.get(_role_of(info.user_id)) if info is not None else None
-        if agent is not None:
-            try:
-                state = await agent.aget_state(_state_config(sid))
-                await asyncio.to_thread(session_log.mirror_messages, store, sid, state.values.get("messages", []))
-            except Exception as e:
-                print(f"⚠️ [启动恢复] 会话 {sid[:8]} 镜像失败 (非致命): {e}")
-        for ev in store.get_pending_events(sid):
-            store.emit_event(sid, "turn_abandoned", {"reason": "process_restart", "event_seq": ev.seq})
-            abandoned += 1
-        store.mark_processed(sid)
-    if abandoned:
-        print(f"⚠️ [chat_service] 启动恢复：{abandoned} 条上次崩溃时未处理的消息已标记放弃（不自动重跑）。")
-    return abandoned

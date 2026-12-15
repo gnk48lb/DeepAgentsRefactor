@@ -260,8 +260,8 @@ async def _install(steps=None, *, handler=None, tools=(), subagents=()) -> Steer
         ],
         checkpointer=_env.saver,
     )
-    cs._agents = {"owner": agent, "member": agent}
-    cs._initialized, cs._checkpointer = True, _env.saver
+    cs.chat_state._agents = {"owner": agent, "member": agent}
+    cs.chat_state._initialized, cs.chat_state._checkpointer = True, _env.saver
     mem_calls.clear()
     _starts.clear()
     real_start = cs.cli_logger.log_turn_start
@@ -282,7 +282,7 @@ async def _install(steps=None, *, handler=None, tools=(), subagents=()) -> Steer
 async def _teardown():
     """先关连接（含 -wal / -shm），再删目录（Windows 要求）。"""
     global _env
-    cs._agents, cs._initialized, cs._checkpointer = {}, False, None
+    cs.chat_state._agents, cs.chat_state._initialized, cs.chat_state._checkpointer = {}, False, None
     cs._reset_runtime_state()  # 清掉每用户的锁 / 信号量 / 当前轮句柄：它们不能跨 asyncio.run 复用
     image_stash.reset_runtime_state()
     if _env is not None:
@@ -560,7 +560,7 @@ async def test_t5b_reset_while_busy():
     assert model.idx == 1, model.idx
     assert _starts == ["问题A", "/reset"], f"B 必须静默退出而不是接管: {_starts}"
     assert ("user_stop", b_seq) in _abandoned(sid), _abandoned(sid)
-    st = await cs._agents["owner"].aget_state({"configurable": {"thread_id": sid}})
+    st = await cs.chat_state._agents["owner"].aget_state({"configurable": {"thread_id": sid}})
     assert not st.values.get("messages"), st.values
     _assert_clean(sid)
     r = await _wait(cs.process_message("你好", identity=ID), 30)

@@ -145,7 +145,7 @@ async def stack(monkeypatch):
     monkeypatch.setattr(modal_sandbox, "reset_user", lambda *a, **k: 0)
     monkeypatch.setattr(sandbox, "reset_sandbox", lambda: None)
     yield env
-    cs._agents, cs._initialized, cs._checkpointer = {}, False, None
+    cs.chat_state._agents, cs.chat_state._initialized, cs.chat_state._checkpointer = {}, False, None
     cs._reset_runtime_state()
     image_stash.reset_runtime_state()
     await checkpointer.close_checkpointer(env.saver)
@@ -171,8 +171,8 @@ def install(env, main_steps=None, *, main_pauses=(), handler=None, sub_pause=1.0
             progress.build_progress_middleware(),
         ],
     )
-    cs._agents = {"owner": agent, "member": agent}
-    cs._initialized, cs._checkpointer = True, env.saver
+    cs.chat_state._agents = {"owner": agent, "member": agent}
+    cs.chat_state._initialized, cs.chat_state._checkpointer = True, env.saver
     return main
 
 

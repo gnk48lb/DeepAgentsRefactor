@@ -136,13 +136,13 @@ class _Forbidden:
 @contextlib.contextmanager
 def env(agent=None, *, patched=None):
     """干净的 chat_service 运行时状态 + 假图 + 假 checkpointer；退出时还原。"""
-    saved = (cs._agents, cs._checkpointer, {k: getattr(config, k) for k in (patched or {})})
+    saved = (cs.chat_state._agents, cs.chat_state._checkpointer, {k: getattr(config, k) for k in (patched or {})})
     cs._reset_runtime_state()
     saver = FakeSaver()
-    cs._agents = {"owner": object(), "member": object()}
+    cs.chat_state._agents = {"owner": object(), "member": object()}
     if agent is not None:
-        cs._agents["scheduled"] = agent
-    cs._checkpointer = saver
+        cs.chat_state._agents["scheduled"] = agent
+    cs.chat_state._checkpointer = saver
     for k, v in (patched or {}).items():
         setattr(config, k, v)
     try:
@@ -151,7 +151,7 @@ def env(agent=None, *, patched=None):
         ):  # cli_logger 的回合日志太吵；需要看输出的用例自己再套一层 redirect
             yield saver
     finally:
-        cs._agents, cs._checkpointer = saved[0], saved[1]
+        cs.chat_state._agents, cs.chat_state._checkpointer = saved[0], saved[1]
         for k, v in saved[2].items():
             setattr(config, k, v)
         cs._reset_runtime_state()
@@ -297,7 +297,7 @@ def test_b_failure_kinds():
 
     agent = FakeAgent()
     with env(agent):
-        cs._checkpointer = BrokenSaver()
+        cs.chat_state._checkpointer = BrokenSaver()
         assert asyncio.run(run_turn()).ok is True
     # busy：用户的锁一直被占用（用户正在聊天）：等 SCHEDULER_LOCK_WAIT_SECONDS 之后返回 busy，图一次都没被调用
     agent = FakeAgent()
@@ -358,15 +358,15 @@ def test_c_no_session_side_effects():
 def test_d_agent_for_never_returns_scheduled_and_handle_source():
     scheduled, owner_graph, member_graph = FakeAgent(), object(), object()
     with env(scheduled):
-        cs._agents.update({"owner": owner_graph, "member": member_graph})
-        assert set(cs._agents) == {"owner", "member", "scheduled"}
+        cs.chat_state._agents.update({"owner": owner_graph, "member": member_graph})
+        assert set(cs.chat_state._agents) == {"owner", "member", "scheduled"}
         for user_id in ("owner", U1, U2, "scheduled", "cli-x"):
             graph = cs._agent_for(user_id)
             assert graph is not scheduled and graph in (owner_graph, member_graph), user_id
         assert cs._agent_for("owner") is owner_graph and cs._agent_for(U1) is member_graph
         assert {cs._role_of(u) for u in ("owner", U1, "scheduled", "cli-x")} == {"owner", "member"}
-        cs._agents.pop("owner")
-        cs._agents.pop("member")
+        cs.chat_state._agents.pop("owner")
+        cs.chat_state._agents.pop("member")
         raises(RuntimeError, cs._agent_for, "owner")  # 缺图就报错，绝不回落成 scheduled（也不会回落成 owner）
         raises(RuntimeError, cs._agent_for, U1)
     # 句柄：默认 chat；定时任务运行期间登记的是 scheduled，结束后清掉
