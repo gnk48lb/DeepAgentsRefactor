@@ -1269,13 +1269,34 @@ def _imports_local(node) -> list:
 
 
 def test_s6_static():
-    """S6 用 ast 确认：没有模块级的 is_cloud_mode() 调用、没有把它的结果存进模块变量；cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器。"""
+    """S6 用 ast 确认：没有模块级的 is_cloud_mode() 调用、没有把它的结果存进模块变量；cloud 分支不 import 本机沙箱 / 宿主机命令 / 浏览器。
+    检查对象是 chat 家族（chat_service 门面与拆出去的 chat_* 模块）和 file_staging。"""
     trees = {}
     for name in ("chat_service", "file_staging"):
         path = ROOT / "app" / "services" / f"{name}.py"
         trees[name] = (path, ast.parse(path.read_text(encoding="utf-8"), str(path)))
 
-    for name, (path, tree) in trees.items():
+    # chat 家族：chat_service 门面 + 从它拆出去的 chat_* 模块。①②③ 与"本机资源的 import / 调用只能在非 cloud 分支或
+    # _kill_side_effects 里"对这些文件一视同仁；拆分前它们还不存在，存在的才扫。
+    family_paths = [
+        ROOT / "app" / "services" / f"{name}.py"
+        for name in (
+            "chat_service",
+            "chat_types",
+            "chat_state",
+            "chat_commands",
+            "chat_scheduled",
+            "chat_round",
+            "chat_steering",
+        )
+    ]
+    family = [q for q in family_paths if q.exists()]
+    assert family_paths[0] in family, "chat_service.py 必须存在"
+    chat_trees = [(q, ast.parse(q.read_text(encoding="utf-8"), str(q))) for q in family]
+    scanned = [(q.name, q, t) for q, t in chat_trees if q.name != "chat_service.py"]
+    scanned += [(name, path, tree) for name, (path, tree) in trees.items()]
+
+    for name, path, tree in scanned:
         # ① import 时不读部署形态
         visitor = _ImportTimeCloudRefs()
         visitor.visit(tree)
@@ -1287,37 +1308,51 @@ def test_s6_static():
                 if not isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)) or n.value is None:
                     continue
                 targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-                if _mentions_cloud(n.value) and any(isinstance(t, ast.Name) and t.id in declared for t in targets):
-                    raise AssertionError(f"{name}.py:{n.lineno} 把 is_cloud_mode() 的结果存进了模块变量")
+                # chat_state.X = ... 是对状态模块的属性赋值，同样是写模块变量（拆分后可重绑全局不再用 global 声明）
+                writes_state = any(
+                    isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "chat_state"
+                    for t in targets
+                )
+                if _mentions_cloud(n.value) and (
+                    writes_state or any(isinstance(t, ast.Name) and t.id in declared for t in targets)
+                ):
+                    raise AssertionError(f"{name}:{n.lineno} 把 is_cloud_mode() 的结果存进了模块变量")
         # ③ 模块级没有任何本机资源模块的 import
         parents = _parents_of(tree)
         for n in ast.walk(tree):
             if isinstance(n, (ast.Import, ast.ImportFrom)) and _imports_local(n):
-                assert parents[n] is not tree, f"{name}.py:{n.lineno} 模块级 import 了本机资源模块 {_imports_local(n)}"
+                assert parents[n] is not tree, f"{name}:{n.lineno} 模块级 import 了本机资源模块 {_imports_local(n)}"
 
-    # chat_service：每一处 import 本机资源模块、每一处对它们的调用，都只会在非 cloud 时执行
-    path, tree = trees["chat_service"]
-    parents = _parents_of(tree)
+    # chat 家族：每一处 import 本机资源模块、每一处对它们的调用，都只会在非 cloud 时执行
     seen_imports, seen_calls = [], []
-    for n in ast.walk(tree):
-        if isinstance(n, (ast.Import, ast.ImportFrom)) and _imports_local(n):
-            seen_imports.append(n.lineno)
-            fn = _enclosing_function(n, parents)
-            assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), (
-                f"chat_service.py:{n.lineno} cloud 分支里 import 了 {_imports_local(n)}"
-            )
-        if isinstance(n, ast.Call):
-            callee = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
-            # asyncio.to_thread(sandbox.reset_sandbox) 这类把函数当参数传的写法也算调用点
-            refs = [callee] + [getattr(a, "attr", getattr(a, "id", "")) for a in n.args]
-            for ref in refs:
-                if ref in _LOCAL_CALLS or (ref == "close_browser"):
-                    seen_calls.append((ref, n.lineno))
-                    fn = _enclosing_function(n, parents)
-                    assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), (
-                        f"chat_service.py:{n.lineno} cloud 分支里调用了 {ref}"
-                    )
-    assert len(seen_imports) >= 3, f"静态检查没有找到应有的 import（检查本身是空转的）: {seen_imports}"
+    facade_imports, facade_calls = [], []
+    for path, tree in chat_trees:
+        parents = _parents_of(tree)
+        is_facade = path.name == "chat_service.py"
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.Import, ast.ImportFrom)) and _imports_local(n):
+                seen_imports.append(n.lineno)
+                if is_facade:
+                    facade_imports.append(n.lineno)
+                fn = _enclosing_function(n, parents)
+                assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), (
+                    f"{path.name}:{n.lineno} cloud 分支里 import 了 {_imports_local(n)}"
+                )
+            if isinstance(n, ast.Call):
+                callee = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                # asyncio.to_thread(sandbox.reset_sandbox) 这类把函数当参数传的写法也算调用点
+                refs = [callee] + [getattr(a, "attr", getattr(a, "id", "")) for a in n.args]
+                for ref in refs:
+                    if ref in _LOCAL_CALLS or (ref == "close_browser"):
+                        seen_calls.append((ref, n.lineno))
+                        if is_facade:
+                            facade_calls.append((ref, n.lineno))
+                        fn = _enclosing_function(n, parents)
+                        assert fn == "_kill_side_effects" or _guarded_not_cloud(n, parents), (
+                            f"{path.name}:{n.lineno} cloud 分支里调用了 {ref}"
+                        )
+    # "不空转"只看门面：本机资源的 import 与调用按设计集中在 chat_service.py
+    assert len(facade_imports) >= 3, f"静态检查没有找到应有的 import（检查本身是空转的）: {facade_imports}"
     assert {c for c, _ in seen_calls} >= {
         "reset_sandbox",
         "clear_session_inbox",
@@ -1325,7 +1360,7 @@ def test_s6_static():
         "shutdown_sandbox",
         "close_browser",
         "_kill_side_effects",
-    }, seen_calls
+    }, facade_calls
 
     # file_staging：不 import 本机资源模块；调用 _stage_owner 只在 uses_host_inbox(...) 为真的分支里
     path, tree = trees["file_staging"]
