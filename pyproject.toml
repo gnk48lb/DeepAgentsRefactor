@@ -134,6 +134,7 @@ files = [
     "app/runtime",
     "app/utils",
     "app/tools/amap",
+    "app/infra/sqlite_base.py",
 ]
 follow_imports = "silent"                # 白名单里的模块 import 到白名单外的模块：照常推断类型，但不报那边的错
 warn_redundant_casts = true
