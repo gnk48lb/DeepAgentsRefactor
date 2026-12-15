@@ -50,7 +50,7 @@ from PIL import Image
 from _fake_modal import Block, Call, Fail, FakeModal, Hang, Ok, Out, Raise, Sleep
 from _support import member_context, owner_context
 from app import config
-from app.infra import modal_sandbox
+from app.infra import modal_box, modal_sandbox
 from app.infra.sandbox import OutputsResult, RunResult, SandboxUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1114,7 +1114,7 @@ def test_e_execution_semantics():
             sb.execute("true")
             fsb = e.fake.created[0]
             fsb.on_exec("flood", Out(stdout=b"x" * 500, chunks=100))
-            with _setattrs(modal_sandbox, _STREAM_HARD_CAP_BYTES=50):
+            with _setattrs(modal_box, _STREAM_HARD_CAP_BYTES=50):
                 r = sb.execute("flood")
             assert "输出量过大，命令已终止" in r.output, r
             assert len(fsb.softkill_scripts) == 1, "硬上限只触发一次中断"
@@ -1348,12 +1348,12 @@ def test_h_outputs_collection():
     assert len(res.images) == 2 and any("单次生成图片超过上限 (2 张)" in n for n in res.notes), res.notes
     res = fresh_with({"/work/outputs/a.png": _png()}, SANDBOX_MAX_IMAGE_MB=0)
     assert res.images == [] and any("超过 0MB 上限" in n for n in res.notes), res.notes
-    with _setattrs(modal_sandbox, _MAX_IMAGE_PIXELS=100):
+    with _setattrs(modal_box, _MAX_IMAGE_PIXELS=100):
         res = fresh_with({"/work/outputs/a.png": _png(20, 20)})
     assert res.images == [] and any("像素" in n and "40M 上限" in n for n in res.notes), res.notes
     res = fresh_with({"/work/outputs/bad.png": b"not really a png"})
     assert res.images == [] and any("解析校验失败" in n for n in res.notes), res.notes
-    with _setattrs(modal_sandbox, _MAX_OUTPUT_ENTRIES=3):
+    with _setattrs(modal_box, _MAX_OUTPUT_ENTRIES=3):
         res = fresh_with({f"/work/outputs/f{i}.txt": b"x" for i in range(5)})
     assert len(res.other_files) == 3 and any("产物文件数量超过上限 (3 个)" in n for n in res.notes), (
         res.other_files,
@@ -1901,10 +1901,10 @@ def test_n_static_scan():
     """N modal_sandbox.py / modal_image.py 不得碰 Docker 沙箱；运行时不得出现 .build( / .publish( / debian_slim(；
     import modal 只允许在 load_modal() 里；不得有裸名 ConnectionError / TimeoutError 的 except；
     系统时钟只允许出现在 clock= 的默认值与审计的 ts；全仓 app/ 里读取 MODAL_TOKEN_* 的只有 config.py 且只转成布尔值。"""
-    # modal 家族：modal_sandbox 门面 + 从它拆出去的 modal_support / modal_box。拆分前它们还不存在，存在的才扫。
-    family_paths = [ROOT / "app" / "infra" / n for n in ("modal_sandbox.py", "modal_support.py", "modal_box.py")]
-    family = [q for q in family_paths if q.exists()]
-    assert family_paths[0] in family, "modal_sandbox.py 必须在扫描范围内"
+    # modal 家族：modal_sandbox 门面 + 从它拆出去的 modal_support / modal_box。modal 拆分已完成，三个文件必须都在。
+    family = [ROOT / "app" / "infra" / n for n in ("modal_sandbox.py", "modal_support.py", "modal_box.py")]
+    missing = [q.name for q in family if not q.exists()]
+    assert not missing, f"modal 家族文件缺失: {missing}"
     targets = list(family)
     image_file = ROOT / "app" / "infra" / "modal_image.py"
     if image_file.exists():
