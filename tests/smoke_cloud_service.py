@@ -1282,7 +1282,7 @@ def test_s6_static():
         trees[name] = (path, ast.parse(path.read_text(encoding="utf-8"), str(path)))
 
     # chat 家族：chat_service 门面 + 从它拆出去的 chat_* 模块。①②③ 与"本机资源的 import / 调用只能在非 cloud 分支或
-    # _kill_side_effects 里"对这些文件一视同仁；拆分前它们还不存在，存在的才扫。
+    # _kill_side_effects 里"对这些文件一视同仁；chat 拆分已完成，七个文件必须都在。
     family_paths = [
         ROOT / "app" / "services" / f"{name}.py"
         for name in (
@@ -1295,8 +1295,9 @@ def test_s6_static():
             "chat_steering",
         )
     ]
-    family = [q for q in family_paths if q.exists()]
-    assert family_paths[0] in family, "chat_service.py 必须存在"
+    missing = [q.name for q in family_paths if not q.exists()]
+    assert not missing, f"chat 家族文件缺失: {missing}"
+    family = family_paths
     chat_trees = [(q, ast.parse(q.read_text(encoding="utf-8"), str(q))) for q in family]
     scanned = [(q.name, q, t) for q, t in chat_trees if q.name != "chat_service.py"]
     scanned += [(name, path, tree) for name, (path, tree) in trees.items()]
