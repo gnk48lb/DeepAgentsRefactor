@@ -16,7 +16,7 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 | L4 Agents | `app/agents/` | 编排与专家：`spec` / `prompts` / `orchestrator` / `budget` / `skills` / `experts/*` |
 | L3 Tools | `app/tools/` | `*_tools.py` 工具与适配器、`amap/` |
 | L2 Knowledge & Memory | `app/knowledge/`、`app/memory/` | 知识库检索与构建；跨会话长期记忆 |
-| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox` / `host_shell` / `session_store` / `schedule_store` / `sqlite_base` / `checkpointer` / `mcp_service` / `browser_service`） |
+| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox`（门面与池）及拆出的 `modal_support` / `modal_box` / `host_shell` / `session_store` / `schedule_store` / `sqlite_base` / `checkpointer` / `mcp_service` / `browser_service`） |
 | L0 Config & Utils | `app/config.py`、`app/utils/` | 全局配置；纯工具函数 |
 
 同样由 `smoke_architecture.py` 校验的补充规则：
@@ -77,7 +77,7 @@ uv run --group test --with mypy==2.4.1 mypy                      # 类型检查�
 
 ## 6. 大文件提醒
 
-`app/infra/modal_sandbox.py` 超过 1500 行，`app/infra/sandbox.py` 约 1000 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。`tests/smoke_chat_service.py` 单文件跑可以加 `-n 4`（场景互相独立，时间主要花在等待上）。
+`app/infra/sandbox.py` 约 1000 行，`app/infra/modal_box.py` 约 950 行。改动前先用 Grep 定位相关函数、只读那几段，不要整文件通读；改完至少用 `uv run --group test pytest <文件>` 跑对应的 `tests/smoke_chat_service.py` / `tests/smoke_modal.py` / `tests/smoke_sandbox.py`，改动涉及分层或导入时再跑 `tests/smoke_architecture.py`。`tests/smoke_chat_service.py` 单文件跑可以加 `-n 4`（场景互相独立，时间主要花在等待上）。
 
 `app/services/chat_service.py` 是门面：入口、生命周期、命令分发、`/reset` `/block` `/stop` 与中止逻辑留在这里，并 re-export 其余旧名字。
 实现分散在同目录的 `chat_types.py`（数据类型）、`chat_state.py`（进程内状态）、`chat_commands.py`（斜杠命令）、`chat_scheduled.py`（定时回合）、`chat_round.py`（wake 与回合执行）、`chat_steering.py`（运行中插话排队）。
@@ -88,6 +88,11 @@ uv run --group test --with mypy==2.4.1 mypy                      # 类型检查�
 给搬走的函数打补丁，要打在**查找这个名字的模块**上，也就是调用方所在的模块，而不是定义它的模块。
 例：`_member_semaphore` 定义在 `chat_state`，调用它的回合代码在 `chat_round`，所以打在 `chat_round`；`_queue_followup` 定义在 `chat_steering`，调用它的 `_process_unblocked` 在门面里，所以打在 `chat_service`。
 `tests/smoke_cloud_service.py` 的 S6 静态检查扫描整个 chat 家族（`chat_service.py` 与六个 `chat_*`），本机资源的 import / 调用只能出现在非 cloud 分支或 `_kill_side_effects` 里；改完跑 `tests/smoke_chat_service.py`（可加 `-n 4`）与 `tests/smoke_cloud_service.py`。
+
+`app/infra/modal_sandbox.py` 是门面与池：`ModalSandboxPool` / `ModalRoutedSandbox`、模块级单例与 `load_modal`，并 re-export 旧名字；
+单个沙箱的实现在 `modal_box.py`（`ModalSandbox`），脱敏、失败解释与审计日志在 `modal_support.py`。依赖方向只能是 modal_support <- modal_box <- modal_sandbox。
+审计三件套 `_audit_logger` / `_audit_disabled` / `_audit_warned` 会被整体重新赋值，不从 `modal_sandbox` re-export。
+`tests/smoke_modal.py` 的 N 静态扫描覆盖这三个文件；改 modal 相关代码后跑 `tests/smoke_modal.py`。
 
 做较大的结构调整（拆文件、挪函数）之前，先跑一次 `run_tests.py --cov`，看目标文件的覆盖率和"未覆盖最多的函数"：覆盖低的部分先补测试再动；动完用对应测试文件保持绿，收尾再跑一次 `--cov`，对应目录的覆盖率不应下降。
 

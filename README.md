@@ -563,6 +563,8 @@ DeepAgentsRefactor/
 │   │   ├── lite_manifest.py  # Milvus Lite 目录里 manifest.json 的反斜杠路径扫描与修复（只用标准库）
 │   │   ├── sandbox.py        # Docker Python 沙箱代码执行环境（只属于 owner）
 │   │   ├── modal_sandbox.py  # Modal 云端沙箱：ModalSandbox / 池（上限、驱逐、熔断）/ 按请求上下文路由 / 审计日志 / member_code_status 编译期门控（member 的 CodeAgent，`modal` 惰性导入）
+│   │   ├── modal_support.py  # Modal 云端沙箱拆出：脱敏、失败原因解释、审计日志、环境变量白名单等共用辅助
+│   │   ├── modal_box.py      # Modal 云端沙箱拆出：ModalSandbox（单个会话沙箱的执行、超时、输出收集与产物采集）
 │   │   ├── modal_image.py    # Modal 命名镜像的纯定义（apt / pip 列表、环境变量、字体自检、build_image）；由 scripts/build_modal_image.py 使用
 │   │   ├── host_shell.py     # 宿主机命令运行器 / 环境变量白名单 / 免授权判定（FileAgent run_host_command）
 │   │   ├── session_store.py  # 会话 / 事件日志 / 挂起态 / 每用户活动会话指针 / users 表 / 会话归档 archived_at（标准库 sqlite3，sessions.db，schema v3）
