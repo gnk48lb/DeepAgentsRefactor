@@ -180,6 +180,12 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             logger.info("--- 🧠 [记忆提取完成]: 未发现符合条件的长期事实或撤回请求 ---")
             return
 
+        n_assert = sum(1 for s in valid_statements if s["kind"] == "assert")
+        logger.info(
+            f"🧠 [记忆提取] 阶段1 护栏放行 {n_assert} 条事实、{len(valid_statements) - n_assert} 条撤回"
+            f"（模型产出 {len(extract_result.facts)} 条事实、{len(extract_result.retractions)} 条撤回）"
+        )
+
         # 召回旧记忆候选
         candidates_by_id: dict[int, dict[str, Any]] = {}
         for s in valid_statements:
@@ -236,6 +242,13 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             reconcile_result.actions,
             statements_by_alias,
             candidates_by_alias,
+        )
+        planned = {op: sum(1 for o in valid_ops if o["op"] == op) for op in ("ADD", "UPDATE", "DELETE", "NONE")}
+        logger.info(
+            f"🧠 [记忆对账] 阶段2 对账计划 ADD {planned['ADD']} / UPDATE {planned['UPDATE']} / "
+            f"DELETE {planned['DELETE']} / NONE {planned['NONE']}"
+            f"（{len(statements_by_alias)} 条陈述、{len(candidates_by_alias)} 条候选，"
+            f"其余 {len(statements_by_alias) - len(valid_ops)} 条视作 NONE）"
         )
 
         # 逐条调用 store 写接口

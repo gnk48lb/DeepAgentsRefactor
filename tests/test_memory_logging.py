@@ -12,6 +12,8 @@
   7  extractor：结构化解析失败是 WARNING 带 exc_info；阶段 1 / 2 的 fail-closed 是 WARNING（不带）；消息过长跳过是 INFO；
      护栏拦截 / 提取完成未发现 / 无候选撤回丢弃 / 对账 NONE 是 INFO；后台兜底是 ERROR 带 exc_info；
      UPDATE 回滚时整条链只有一条 ERROR（store 的 WARNING + extractor 外层的 ERROR）
+  8  extractor 的两条 INFO 摘要：阶段 1 护栏放行 N 条事实、M 条撤回；阶段 2 对账计划 ADD / UPDATE / DELETE / NONE 计数；
+     整条链「护栏拦截 → 阶段1 摘要 → 阶段2 计划 → 写入」按顺序出现
 """
 
 import logging
@@ -479,3 +481,66 @@ async def test_background_failure_is_error_with_the_exception(fake, logs, monkey
     (rec,) = memory_records(logs)
     assert rec.levelno == logging.ERROR and rec.getMessage() == "⚠️ [后台记忆处理异常]: strip failed"
     assert rec.exc_info is not None and rec.exc_info[0] is ValueError
+
+
+# ── 8 两条 INFO 摘要 ──
+
+
+def info_messages(caplog) -> list[str]:
+    return [r.getMessage() for r in memory_records(caplog) if r.levelno == logging.INFO]
+
+
+async def test_stage_one_summary_counts_what_the_guards_let_through(fake, logs, roomy, monkeypatch):
+    script(
+        monkeypatch,
+        ExtractionResult(
+            facts=[
+                FactStatement(text="用户住在台北", evidence="住在台北"),
+                FactStatement(text="用户喜欢冰美式", evidence="冰美式"),
+                FactStatement(text="用户是程序员", evidence="原话里没有"),
+            ],
+            retractions=[RetractionStatement(text="用户的电话号码", evidence="忘掉我的电话")],
+        ),
+    )
+    await extractor.extract_and_store_memory("我住在台北，喜欢冰美式，忘掉我的电话", user_id=OWNER)
+    msgs = info_messages(logs)
+    summary = "🧠 [记忆提取] 阶段1 护栏放行 2 条事实、1 条撤回（模型产出 3 条事实、1 条撤回）"
+    assert msgs.count(summary) == 1, msgs
+    i = msgs.index(summary)
+    assert msgs[i - 1].startswith("🧠 [记忆护栏拦截] fact '用户是程序员'")  # 护栏之后
+    assert all("ADD 成功" not in m for m in msgs[:i]), "摘要在写入之前"
+    assert sum("ADD 成功" in m for m in msgs[i:]) == 2
+
+
+async def test_stage_two_summary_counts_the_validated_plan(fake, logs, roomy, monkeypatch):
+    add_owner_row(fake, 1, "用户住在新北")
+    add_owner_row(fake, 2, "用户对海鲜过敏")
+    script(
+        monkeypatch,
+        ExtractionResult(
+            facts=[
+                FactStatement(text="用户住在台北", evidence="住在台北"),
+                FactStatement(text="用户喜欢冰美式", evidence="冰美式"),
+            ],
+            retractions=[RetractionStatement(text="用户对海鲜过敏", evidence="不再对海鲜过敏")],
+        ),
+        ReconcileResult(
+            actions=[
+                ReconcileAction(statement="S1", op="UPDATE", target="M1"),
+                ReconcileAction(statement="S3", op="DELETE", target="M2"),
+                ReconcileAction(statement="S9", op="ADD"),  # 别名不存在：护栏丢弃，不计入
+            ]
+        ),
+    )
+    await extractor.extract_and_store_memory("我住在台北，喜欢冰美式，我不再对海鲜过敏", user_id=OWNER)
+    msgs = info_messages(logs)
+    stage1 = "🧠 [记忆提取] 阶段1 护栏放行 2 条事实、1 条撤回（模型产出 2 条事实、1 条撤回）"
+    stage2 = (
+        "🧠 [记忆对账] 阶段2 对账计划 ADD 0 / UPDATE 1 / DELETE 1 / NONE 0（3 条陈述、2 条候选，其余 1 条视作 NONE）"
+    )
+    assert stage1 in msgs and stage2 in msgs, msgs
+    i1, i2 = msgs.index(stage1), msgs.index(stage2)
+    update = next(i for i, m in enumerate(msgs) if "UPDATE 成功" in m)
+    delete = next(i for i, m in enumerate(msgs) if "DELETE 成功" in m)
+    assert i1 < i2 < update < delete, msgs  # 提取 → 护栏 → 对账计划 → 写入
+    assert not [r for r in memory_records(logs) if r.levelno >= logging.WARNING]
