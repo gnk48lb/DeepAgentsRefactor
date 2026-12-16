@@ -22,6 +22,9 @@ storage/
 
 # 运行日志
 *.log
+# 应用日志目录（app/logging_config.py）：切分后的文件名是 bot.log.2026-12-14，*.log 挡不住；
+# deploy/cloud/update.sh 用 git status --porcelain 判断工作区干净，未跟踪文件也算脏，漏了这行 VPS 就更新不了
+logs/
 
 # 运行时目录与工作区
 workspace/

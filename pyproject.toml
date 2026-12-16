@@ -129,6 +129,7 @@ files = [
     "app/__init__.py",
     "app/bootstrap.py",
     "app/config.py",
+    "app/logging_config.py",
     "app/knowledge",
     "app/memory",
     "app/runtime",

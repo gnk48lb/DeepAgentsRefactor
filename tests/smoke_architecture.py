@@ -164,6 +164,8 @@ def test_b_layering_and_deps():
                 if not t.startswith("app"):
                     continue
                 assert t != "app.bootstrap", f"{rel_str}:{node.lineno} app/ 内部禁止导入 app.bootstrap"
+                # 日志装配只由入口（bot.py / main.py / scripts）调用；业务模块只写 logging.getLogger(__name__)
+                assert t != "app.logging_config", f"{rel_str}:{node.lineno} app/ 内部禁止导入 app.logging_config"
                 if t in ("app", "app.config"):
                     continue
                 t_parts = t.split(".")
