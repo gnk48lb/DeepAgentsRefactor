@@ -215,7 +215,8 @@ class ConsoleFormatter(logging.Formatter):
         reset = _RESET if color else ""
         meta = self._meta(record)
         if kind == "line":
-            text = redact(record.getMessage())
+            # ui["text"] 是终端上显示的文字（比如带 ┌── 树形符号的版本）；没有就用 msg，文件里永远是 msg
+            text = redact(str(ui["text"]) if ui.get("text") else record.getMessage())
             bold = ui.get("bold")
             if color:
                 if isinstance(bold, str) and bold and bold in text:

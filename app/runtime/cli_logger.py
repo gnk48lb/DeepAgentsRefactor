@@ -1,12 +1,27 @@
 """
-app/runtime/cli_logger.py - 终端调试日志与回调 (L1)
+app/runtime/cli_logger.py - Agent 执行脉络的日志与回调 (L1)
 
-Terminal debug logger and LangChain callback handler for GNK48-Agent.
-Provides colored, framed, and hierarchical visual traces of LLM invocations,
-tool executions, subagent delegations, thinking processes, and HITL interrupts.
+LangChain 回调处理器与 log_* 函数：把 LLM 调用、工具执行、子专家委派、思考、HITL、回合起止记成日志。
+每个事件一条记录，发给项目 logger（按类别分）：
+
+    app.trace.turn      新请求 / 回合收尾
+    app.trace.llm       LLM 调用开始 / 结束 / 最终回复 / 异常
+    app.trace.tool      工具执行 / 返回 / 异常、子专家委派与战报
+    app.trace.hitl      HITL 拦截 / 恢复 / 提醒、LLM / 工具被中断（挂起）
+    app.trace.memory    长期记忆检索
+    app.trace.thinking  模型思考 / 推理（DEBUG：默认不写文件，APP_LOG_THINKING=1 才写；终端照旧显示）
+
+同一条记录两种用法：
+    msg  文件用的一行纯文本：标题 + 全文（只做脱敏，不截断；单条上限 APP_LOG_RECORD_MAX_CHARS 由文件 formatter 管）
+    ui   终端渲染提示（kind / 标题 / 预览 / 颜色名）：只有终端 formatter 读它，画出框线与颜色；
+         CLI_DEBUG_MAX_CHARS 与 300 / 400 / 500 这几个专用上限只作用在这里的预览上
+
+CLI_DEBUG 只管终端是否渲染（由 app.logging_config 在每次输出时读取），不影响落盘，也不影响这里的任何计算；
+输入侧（发给模型的 messages / prompt）永远不写，只写条数。
 """
 
 import json
+import logging
 import re
 import sys
 import threading
@@ -44,34 +59,33 @@ if hasattr(sys.stderr, "reconfigure"):
     except Exception:
         pass
 
-# ── ANSI 颜色与修饰常量 ──
-RESET = "\033[0m"
-BOLD = "\033[1m"
-DIM = "\033[2m"
-ITALIC = "\033[3m"
-
-FG_RED = "\033[91m"
-FG_GREEN = "\033[92m"
-FG_YELLOW = "\033[93m"
-FG_BLUE = "\033[94m"
-FG_MAGENTA = "\033[95m"
-FG_CYAN = "\033[96m"
-FG_WHITE = "\033[97m"
-FG_GRAY = "\033[90m"
-
 # 正则表达式用于 Base64 图片脱敏
 DATA_URI_REGEX = re.compile(r"data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+")
 BASE64_LONG_REGEX = re.compile(r"^[A-Za-z0-9+/=\r\n\s]{200,}$")
 
+# logger 名按类别显式取（不用 __name__）：文件里按它筛"只看工具"之类很方便。
+# thinking 的名字要与 app.logging_config.THINKING_LOGGER 一致（那边靠它挡文件、按 APP_LOG_THINKING 放开；tests 断言相等）
+_turn_log = logging.getLogger("app.trace.turn")
+_llm_log = logging.getLogger("app.trace.llm")
+_tool_log = logging.getLogger("app.trace.tool")
+_hitl_log = logging.getLogger("app.trace.hitl")
+_memory_log = logging.getLogger("app.trace.memory")
+_thinking_log = logging.getLogger("app.trace.thinking")
+
+_INFO = logging.INFO
+
 
 def is_debug_enabled() -> bool:
-    """检查是否开启命令行调试输出（通过环境变量 CLI_DEBUG 控制，默认开启）"""
+    """CLI_DEBUG 是否开启（环境变量 CLI_DEBUG，默认开启）。
+
+    现在只有终端渲染受它控制，由 app.logging_config 的 _ConsoleSwitch 在每次输出时读取；本模块的日志记录不看它。
+    """
     val = str(getattr(config, "CLI_DEBUG", "1")).strip().lower()
     return val not in ("0", "false", "no", "off")
 
 
 def get_max_chars() -> int:
-    """获取单条输出截断字符数上限（默认 600）"""
+    """获取单条输出截断字符数上限（默认 600）；只用于终端预览，文件里是全文"""
     try:
         return int(getattr(config, "CLI_DEBUG_MAX_CHARS", "600"))
     except Exception:
@@ -194,14 +208,13 @@ def _desensitize_obj(obj: Any) -> Any:
     return obj
 
 
-def _format_preview(obj: Any, max_chars: int | None = None) -> str:
+def _format_full(obj: Any, indent: int | None = 2) -> str:
     """
-    Base64 与超长内容脱敏截断器：
+    Base64 脱敏的全文，不截断：
     - 将 Base64 图片替换为 <Base64 Image> 或 <Base64 Data, len=...>
     - 针对多模态列表提取文本块与图片计数 🖼️ xN
-    - 超过 max_chars 时截断并提示字符数
+    - 结构化数据按 indent 转 JSON（终端预览用缩进，文件用 None 的紧凑一行）
     """
-    limit = max_chars if max_chars is not None else get_max_chars()
     try:
         if obj is None:
             return "(空)"
@@ -223,74 +236,84 @@ def _format_preview(obj: Any, max_chars: int | None = None) -> str:
                     if isinstance(x, dict) and x.get("type") == "text" and x.get("text")
                 ]
                 text_summary = " ".join(text_parts).strip()
-                res = f"🖼️ 图片 x{img_count}" + (f" | 文本: {text_summary}" if text_summary else "")
-                if len(res) > limit:
-                    return res[:limit] + f"\n... (共 {len(res)} 字符，已截断)"
-                return res
+                return f"🖼️ 图片 x{img_count}" + (f" | 文本: {text_summary}" if text_summary else "")
 
         # 结构化数据或字符串处理
         if isinstance(obj, (dict, list)):
-            cleaned = _desensitize_obj(obj)
-            res = json.dumps(cleaned, ensure_ascii=False, indent=2)
-        else:
-            res = _desensitize_str(str(obj))
-
-        if len(res) > limit:
-            return res[:limit] + f"\n... (共 {len(res)} 字符，已截断)"
-        return res
+            return json.dumps(_desensitize_obj(obj), ensure_ascii=False, indent=indent)
+        return _desensitize_str(str(obj))
     except Exception:
         try:
-            raw = str(obj)
-            return raw[:limit] if len(raw) > limit else raw
+            return str(obj)
         except Exception:
             return "(预览失败)"
 
 
-def print_box(title: str, content: str, color: str = FG_CYAN, border_width: int = 70) -> None:
-    """
-    使用 Unicode 边框输出单色多行内容块：
-    ╭─ [Title] ──────────────────────────────────────────
-    │  Line 1
-    │  Line 2
-    ╰────────────────────────────────────────────────────
-    """
-    if not is_debug_enabled():
-        return
-    try:
-        title_stripped = title.strip()
-        title_bar = f"╭─ {title_stripped} "
-        remaining_dashes = max(4, border_width - len(title_stripped) - 6)
-        top = f"{color}{title_bar}{'─' * remaining_dashes}{RESET}"
-
-        lines = content.splitlines() if content else ["(无内容)"]
-        body_lines = [f"{color}│{RESET}  {line}" for line in lines]
-        body = "\n".join(body_lines)
-
-        bottom_width = max(20, len(title_bar) + remaining_dashes - 2)
-        bottom = f"{color}╰{'─' * bottom_width}{RESET}"
-
-        print(f"{top}\n{body}\n{bottom}", flush=True)
-    except Exception:
-        pass
+def _clip(text: str, limit: int) -> str:
+    """终端预览的截断：超过 limit 时截断并提示字符数"""
+    if len(text) > limit:
+        return text[:limit] + f"\n... (共 {len(text)} 字符，已截断)"
+    return text
 
 
-def print_banner(lines: list[str], color: str = FG_CYAN, border_width: int = 72) -> None:
-    """
-    使用双线 Unicode 边框输出重要阶段横幅：
-    ╔════════════════════════════════════════════════════
-    ║ Line 1
-    ║ Line 2
-    ╚════════════════════════════════════════════════════
-    """
-    if not is_debug_enabled():
-        return
-    try:
-        top = f"{color}╔{'═' * (border_width - 1)}{RESET}"
-        bottom = f"{color}╚{'═' * (border_width - 1)}{RESET}"
-        body = "\n".join(f"{color}║{RESET}  {line}" for line in lines)
-        print(f"\n{top}\n{body}\n{bottom}", flush=True)
-    except Exception:
-        pass
+def _format_preview(obj: Any, max_chars: int | None = None) -> str:
+    """终端预览：脱敏后的全文按 max_chars（默认 CLI_DEBUG_MAX_CHARS）截断"""
+    limit = max_chars if max_chars is not None else get_max_chars()
+    return _clip(_format_full(obj), limit)
+
+
+def _texts(obj: Any, max_chars: int | None = None) -> tuple[str, str]:
+    """(文件用的全文, 终端用的预览)：两者都脱敏；全文是紧凑的 JSON、不截断，预览是缩进的 JSON、按上限截断。"""
+    return _format_full(obj, None), _format_preview(obj, max_chars)
+
+
+# ── 发记录：msg 给文件（标题 + 全文），ui 给终端（框线 / 颜色 / 预览）──
+
+
+def _emit_line(
+    logger: logging.Logger,
+    level: int,
+    text: str,
+    color: str,
+    *,
+    bold: str | None = None,
+    gap: bool = False,
+    shown: str | None = None,
+) -> None:
+    """一行事件。bold 是要加粗的子串（agent 名）；gap 表示终端上前面空一行；
+    shown 给了就是终端上显示的文字（带 ┌── └── 这类树形符号），文件里仍是不带框线字符的 text。"""
+    ui: dict[str, Any] = {"kind": "line", "color": color, "bold": bold, "gap": gap}
+    if shown is not None:
+        ui["text"] = shown
+    logger.log(level, text, extra={"ui": ui})
+
+
+def _emit_box(
+    logger: logging.Logger,
+    level: int,
+    title: str,
+    full: str,
+    shown: str,
+    color: str,
+    *,
+    exc: BaseException | None = None,
+) -> None:
+    """带正文的事件：文件里是 `标题 | 全文`，终端画成框，框里是 shown（预览）。exc 是真实异常时一并带栈（只进文件）。"""
+    logger.log(
+        level,
+        f"{title} | {full}",
+        exc_info=exc,
+        extra={"ui": {"kind": "box", "title": title, "body": shown, "color": color}},
+    )
+
+
+def _emit_banner(logger: logging.Logger, level: int, full_lines: list[str], shown_lines: list[str], color: str) -> None:
+    """阶段横幅：文件里是各行（全文）用换行连起来，终端画成横幅，横幅里是 shown_lines（预览）。"""
+    logger.log(
+        level,
+        "\n".join(full_lines),
+        extra={"ui": {"kind": "banner", "lines": shown_lines, "color": color}},
+    )
 
 
 def _identify_agent(messages: Any, metadata: dict[str, Any] | None, serialized: dict[str, Any] | None) -> str:
@@ -371,10 +394,16 @@ def _identify_agent(messages: Any, metadata: dict[str, Any] | None, serialized: 
         return "Agent"
 
 
+def _is_interrupt(error: BaseException) -> bool:
+    """GraphInterrupt / NodeInterrupt 是 HITL 的"挂起"，不是错误"""
+    err_type = type(error).__name__
+    return err_type in ("GraphInterrupt", "NodeInterrupt") or "Interrupt" in err_type
+
+
 class CLIDebugCallbackHandler(BaseCallbackHandler):
     """
-    命令行美化调试回调处理器：
-    挂载到 LangChain RunnableConfig 的 callbacks 中，实时捕获 LLM 与工具执行生命周期。
+    Agent 执行脉络回调处理器：
+    挂载到 LangChain RunnableConfig 的 callbacks 中，实时捕获 LLM 与工具执行生命周期，记成日志（终端渲染与落盘各取所需）。
     所有回调方法均包含防御性异常处理，保证主流程绝对安全。
     """
 
@@ -400,7 +429,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             ns, thread = _ns_and_thread(metadata)
             user = _user_of(metadata)
 
-            # 与 CLI_DEBUG 解耦：即使不打彩色日志，也要记下 begin 信息供 on_llm_end 计算耗时与落盘
+            # 与终端渲染解耦：begin 信息要记下，供 on_llm_end 计算耗时与落盘
             self._llm_runs[run_id] = {
                 "agent": agent_name,
                 "model": model_name,
@@ -410,13 +439,16 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                 "start": time.perf_counter(),
             }
 
-            if not is_debug_enabled():
+            if not _llm_log.isEnabledFor(_INFO):
                 return
+            # 只记 agent、模型与消息条数：发给模型的 messages 内容（输入侧）不写，终端和文件都一样
             msg_count = sum(len(sub) if isinstance(sub, list) else 1 for sub in messages) if messages else 0
-            print(
-                f"{FG_MAGENTA}🤖 [LLM 调用开始] {BOLD}{agent_name}{RESET}"
-                f"{FG_MAGENTA} (model={model_name}, 消息数={msg_count}){RESET}",
-                flush=True,
+            _emit_line(
+                _llm_log,
+                _INFO,
+                f"🤖 [LLM 调用开始] {agent_name} (model={model_name}, 消息数={msg_count})",
+                "magenta",
+                bold=agent_name,
             )
         except Exception:
             pass
@@ -452,12 +484,15 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                 "start": time.perf_counter(),
             }
 
-            if not is_debug_enabled():
+            if not _llm_log.isEnabledFor(_INFO):
                 return
-            print(
-                f"{FG_MAGENTA}🤖 [LLM 调用开始] {BOLD}{agent_name}{RESET}"
-                f"{FG_MAGENTA} (model={model_name}, Prompt 数={len(prompts)}){RESET}",
-                flush=True,
+            # 同上：只记 Prompt 条数，prompt 内容不写
+            _emit_line(
+                _llm_log,
+                _INFO,
+                f"🤖 [LLM 调用开始] {agent_name} (model={model_name}, Prompt 数={len(prompts)})",
+                "magenta",
+                bold=agent_name,
             )
         except Exception:
             pass
@@ -498,7 +533,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             if not usage and hasattr(response, "llm_output") and isinstance(response.llm_output, dict):
                 usage = response.llm_output.get("token_usage") or response.llm_output.get("usage_metadata")
 
-            # 1b. 落盘结构化指标（独立于 CLI_DEBUG，异常在 _append_metric 内吞掉）
+            # 1b. 落盘结构化指标（独立于终端渲染，异常在 _append_metric 内吞掉）
             numbers = _usage_numbers(usage)
             tool_calls = getattr(message, "tool_calls", None) or []
             _append_metric(
@@ -519,9 +554,6 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                 }
             )
 
-            if not is_debug_enabled():
-                return
-
             tok_str = ""
             if usage and isinstance(usage, dict):
                 in_tok = usage.get("input_tokens")
@@ -538,15 +570,18 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                 if parts:
                     tok_str = f" | tokens: {', '.join(parts)}"
 
-            print(
-                f"{FG_MAGENTA}🤖 [LLM 调用结束] {BOLD}{agent_name}{RESET}"
-                f"{FG_MAGENTA} (耗时 {elapsed:.2f}s{tok_str}){RESET}",
-                flush=True,
-            )
+            if _llm_log.isEnabledFor(_INFO):
+                _emit_line(
+                    _llm_log,
+                    _INFO,
+                    f"🤖 [LLM 调用结束] {agent_name} (耗时 {elapsed:.2f}s{tok_str})",
+                    "magenta",
+                    bold=agent_name,
+                )
 
-            # 2. 提取模型思考与推理过程
+            # 2. 提取模型思考与推理过程（DEBUG：server 默认不产生，也就不做提取）
             thinking_texts = []
-            if message:
+            if message and _thinking_log.isEnabledFor(logging.DEBUG):
                 content = getattr(message, "content", None)
                 if isinstance(content, list):
                     for block in content:
@@ -572,31 +607,38 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                                 thinking_texts.append(val.strip())
 
                 # 伴随 tool_calls 输出的推理/说明文本
-                tool_calls = getattr(message, "tool_calls", None)
-                if tool_calls:
+                if getattr(message, "tool_calls", None):
                     text_part = extract_text(content).strip()
                     if text_part and text_part not in thinking_texts:
                         thinking_texts.append(text_part)
 
             if thinking_texts:
-                full_thinking = "\n".join(thinking_texts)
-                print_box(f"💭 [{agent_name} 思考 / 推理]", _format_preview(full_thinking), color=FG_GRAY)
+                full, shown = _texts("\n".join(thinking_texts))
+                _emit_box(_thinking_log, logging.DEBUG, f"💭 [{agent_name} 思考 / 推理]", full, shown, "gray")
 
             # 3. 提取工具调用与委派决策
             tool_calls = getattr(message, "tool_calls", None) if message else None
             if tool_calls:
-                for tc in tool_calls:
-                    tc_name = tc.get("name", "tool")
-                    tc_args = tc.get("args", {})
-                    if tc_name == "task":
-                        subagent = tc_args.get("subagent_type", "未知专家")
-                        desc = tc_args.get("description", "")
-                        content = f"目标专家: {subagent}\n任务指令: {desc}"
-                        print_box(f"📡 [MainAgent 委派子专家] ➔ {subagent}", content, color=FG_CYAN)
-                    else:
-                        content = f"工具名称: {tc_name}\n调用参数: {_format_preview(tc_args)}"
-                        print_box(f"🎯 [{agent_name} 决定调用工具] {tc_name}", content, color=FG_YELLOW)
-            else:
+                if _tool_log.isEnabledFor(_INFO):
+                    for tc in tool_calls:
+                        tc_name = tc.get("name", "tool")
+                        tc_args = tc.get("args", {})
+                        if tc_name == "task":
+                            subagent = tc_args.get("subagent_type", "未知专家")
+                            desc = tc_args.get("description", "")
+                            body = f"目标专家: {subagent}\n任务指令: {desc}"
+                            _emit_box(_tool_log, _INFO, f"📡 [MainAgent 委派子专家] ➔ {subagent}", body, body, "cyan")
+                        else:
+                            full_args, shown_args = _texts(tc_args)
+                            _emit_box(
+                                _tool_log,
+                                _INFO,
+                                f"🎯 [{agent_name} 决定调用工具] {tc_name}",
+                                f"工具名称: {tc_name}\n调用参数: {full_args}",
+                                f"工具名称: {tc_name}\n调用参数: {shown_args}",
+                                "yellow",
+                            )
+            elif _llm_log.isEnabledFor(_INFO):
                 # 无工具调用时的正文回复或子专家阶段汇报
                 reply_text = ""
                 if message:
@@ -605,15 +647,18 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                     reply_text = str(gen.text).strip()
                 if reply_text:
                     title = f"💬 [{agent_name} 输出回复] (耗时 {elapsed:.2f}s{tok_str})"
-                    print_box(title, _format_preview(reply_text), color=FG_GREEN)
+                    full, shown = _texts(reply_text)
+                    _emit_box(_llm_log, _INFO, title, full, shown, "green")
                 else:
                     gen_info = getattr(gen, "generation_info", {}) or {}
                     resp_meta = getattr(message, "response_metadata", {}) or {}
                     finish_reason = gen_info.get("finish_reason") or resp_meta.get("finish_reason")
                     if finish_reason:
-                        print(
-                            f"{FG_YELLOW}⚠️  [{agent_name} 未产生文本回复 | finish_reason={finish_reason}]{RESET}",
-                            flush=True,
+                        _emit_line(
+                            _llm_log,
+                            _INFO,
+                            f"⚠️  [{agent_name} 未产生文本回复 | finish_reason={finish_reason}]",
+                            "yellow",
                         )
         except Exception:
             pass
@@ -628,22 +673,19 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         try:
-            # 先无条件 pop，避免 CLI_DEBUG=0 时 _llm_runs 残留 run_id
+            # 先无条件 pop，避免 _llm_runs 残留 run_id
             info = self._llm_runs.pop(run_id, {})
-            if not is_debug_enabled():
-                return
             agent_name = info.get("agent", "Agent")
             start = info.get("start", time.perf_counter())
             elapsed = time.perf_counter() - start
 
-            err_type = type(error).__name__
-            if err_type in ("GraphInterrupt", "NodeInterrupt") or "Interrupt" in err_type:
-                print(f"{FG_YELLOW}⏸️  [LLM 执行挂起] {agent_name}: 触发状态中断{RESET}", flush=True)
+            if _is_interrupt(error):
+                _emit_line(_hitl_log, _INFO, f"⏸️  [LLM 执行挂起] {agent_name}: 触发状态中断", "yellow")
                 return
 
+            body = f"错误类型: {type(error).__name__}\n错误详情: {str(error)}"
             title = f"❌ [LLM 调用异常] {agent_name} (耗时 {elapsed:.2f}s)"
-            content = f"错误类型: {err_type}\n错误详情: {str(error)}"
-            print_box(title, content, color=FG_RED)
+            _emit_box(_llm_log, logging.ERROR, title, body, body, "red", exc=error)
         except Exception:
             pass
 
@@ -660,8 +702,6 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         try:
-            if not is_debug_enabled():
-                return
             tool_name = (
                 (serialized.get("name") if isinstance(serialized, dict) else None) or kwargs.get("name") or "Tool"
             )
@@ -670,19 +710,22 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
             if tool_name == "task" and isinstance(params, dict):
                 subagent = params.get("subagent_type")
 
+            # 无条件登记：终端渲染关掉（CLI_DEBUG=0）时 on_tool_end 也要算得出工具耗时
             self._tool_runs[run_id] = {
                 "name": tool_name,
                 "subagent": subagent,
                 "start": time.perf_counter(),
             }
 
+            if not _tool_log.isEnabledFor(_INFO):
+                return
             if tool_name == "task":
                 target = f" -> {subagent}" if subagent else ""
-                print(f"\n{FG_BLUE}┌── 🚀 [进入子专家执行{target}] ...{RESET}", flush=True)
+                text = f"🚀 [进入子专家执行{target}] ..."
+                _emit_line(_tool_log, _INFO, text, "blue", gap=True, shown=f"┌── {text}")
             else:
-                title = f"🔧 [工具执行] {tool_name}"
-                content = f"参数: {_format_preview(params)}"
-                print_box(title, content, color=FG_YELLOW)
+                full, shown = _texts(params)
+                _emit_box(_tool_log, _INFO, f"🔧 [工具执行] {tool_name}", f"参数: {full}", f"参数: {shown}", "yellow")
         except Exception:
             pass
 
@@ -695,23 +738,22 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         try:
-            if not is_debug_enabled():
-                return
             info = self._tool_runs.pop(run_id, {})
             name = info.get("name", "Tool")
             subagent = info.get("subagent")
             start = info.get("start", time.perf_counter())
             elapsed = time.perf_counter() - start
 
+            if not _tool_log.isEnabledFor(_INFO):
+                return
+            full, shown = _texts(output)
             if name == "task":
                 target = f" ({subagent})" if subagent else ""
-                print(f"{FG_BLUE}└── 🏁 [子专家执行完毕{target}] (耗时 {elapsed:.2f}s){RESET}", flush=True)
-                preview = _format_preview(output)
-                print_box(f"📋 [子专家战报摘要{target}]", preview, color=FG_BLUE)
+                text = f"🏁 [子专家执行完毕{target}] (耗时 {elapsed:.2f}s)"
+                _emit_line(_tool_log, _INFO, text, "blue", shown=f"└── {text}")
+                _emit_box(_tool_log, _INFO, f"📋 [子专家战报摘要{target}]", full, shown, "blue")
             else:
-                title = f"🟢 [工具返回] {name} (耗时 {elapsed:.2f}s)"
-                preview = _format_preview(output)
-                print_box(title, preview, color=FG_GREEN)
+                _emit_box(_tool_log, _INFO, f"🟢 [工具返回] {name} (耗时 {elapsed:.2f}s)", full, shown, "green")
         except Exception:
             pass
 
@@ -724,21 +766,18 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         try:
-            if not is_debug_enabled():
-                return
             info = self._tool_runs.pop(run_id, {})
             name = info.get("name", "Tool")
             start = info.get("start", time.perf_counter())
             elapsed = time.perf_counter() - start
 
-            err_type = type(error).__name__
-            if err_type in ("GraphInterrupt", "NodeInterrupt") or "Interrupt" in err_type:
-                print(f"{FG_YELLOW}⏸️  [工具执行挂起] {name}: 触发敏感操作人工授权拦截 (HITL){RESET}", flush=True)
+            if _is_interrupt(error):
+                _emit_line(_hitl_log, _INFO, f"⏸️  [工具执行挂起] {name}: 触发敏感操作人工授权拦截 (HITL)", "yellow")
                 return
 
+            body = f"错误类型: {type(error).__name__}\n错误详情: {str(error)}"
             title = f"❌ [工具异常] {name} (耗时 {elapsed:.2f}s)"
-            content = f"错误类型: {err_type}\n错误详情: {str(error)}"
-            print_box(title, content, color=FG_RED)
+            _emit_box(_tool_log, logging.ERROR, title, body, body, "red", exc=error)
         except Exception:
             pass
 
@@ -756,61 +795,57 @@ def _image_count(image_url: Any) -> int:
 
 
 def log_turn_start(text: str, image_url: Any = None) -> None:
-    """打印新一轮请求开始横幅（含时间戳、用户原话、是否附带图片及张数）"""
+    """记录新一轮请求开始（含时间戳、用户原话、是否附带图片及张数）；文件里是用户原话全文，终端预览 300 字"""
     try:
-        if not is_debug_enabled():
+        if not _turn_log.isEnabledFor(_INFO):
             return
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
         n_images = _image_count(image_url)
         has_img = f"是 ({n_images} 张图片)" if n_images else "否"
-        clean_text = _format_preview(text, max_chars=300)
-        lines = [
-            f"📥 [新请求] {timestamp} | 附带图片: {has_img}",
-            f"用户输入: {clean_text}",
-        ]
-        print_banner(lines, color=FG_CYAN)
+        head = f"📥 [新请求] {timestamp} | 附带图片: {has_img}"
+        full = _format_full(text, None)
+        shown = _format_preview(text, max_chars=300)
+        _emit_banner(_turn_log, _INFO, [head, f"用户输入: {full}"], [head, f"用户输入: {shown}"], "cyan")
     except Exception:
         pass
 
 
 def log_memory_status(hit: bool, details: str = "") -> None:
-    """打印长期记忆检索结果（是否命中并注入当轮上下文）"""
+    """记录长期记忆检索结果（是否命中并注入当轮上下文）"""
     try:
-        if not is_debug_enabled():
+        if not _memory_log.isEnabledFor(_INFO):
             return
         if hit:
             title = "🧠 [长期记忆检索] 状态: 命中并注入当轮上下文"
-            content = _format_preview(details)
-            print_box(title, content, color=FG_CYAN)
+            full, shown = _texts(details)
+            _emit_box(_memory_log, _INFO, title, full, shown, "cyan")
         else:
-            print(f"{FG_GRAY}🧠 [长期记忆检索] 状态: 未命中相关历史记忆{RESET}", flush=True)
+            _emit_line(_memory_log, _INFO, "🧠 [长期记忆检索] 状态: 未命中相关历史记忆", "gray")
     except Exception:
         pass
 
 
 def log_hitl_status(event_type: str, detail: str = "") -> None:
-    """打印 HITL 挂起等待授权 / 用户输入 Y 或 N 恢复执行的提示"""
+    """记录 HITL 挂起等待授权 / 用户输入 Y 或 N 恢复执行的提示"""
     try:
-        if not is_debug_enabled():
+        if not _hitl_log.isEnabledFor(_INFO):
             return
         if event_type in ("SUSPEND", "AWAITING_APPROVAL"):
-            lines = [
-                "🛡️ [HITL 敏感操作拦截] 等待人工授权 (回复 Y 允许 / N 拒绝)",
-                _format_preview(detail, max_chars=500),
-            ]
-            print_banner(lines, color=FG_RED)
+            head = "🛡️ [HITL 敏感操作拦截] 等待人工授权 (回复 Y 允许 / N 拒绝)"
+            full, shown = _format_full(detail, None), _format_preview(detail, max_chars=500)
+            _emit_banner(_hitl_log, _INFO, [head, full], [head, shown], "red")
         elif event_type == "RESUMED":
             content = f"授权指令: {detail.strip().upper()} (恢复 Agent 执行流程)"
-            print_box("🔓 [HITL 恢复执行]", content, color=FG_CYAN)
+            _emit_box(_hitl_log, _INFO, "🔓 [HITL 恢复执行]", content, content, "cyan")
         elif event_type == "REMIND":
             content = f"收到输入: {detail}\n当前仍处于敏感操作授权挂起状态，提示用户回复 Y/N。"
-            print_box("⚠️ [HITL 授权提醒]", content, color=FG_YELLOW)
+            _emit_box(_hitl_log, _INFO, "⚠️ [HITL 授权提醒]", content, content, "yellow")
     except Exception:
         pass
 
 
 def log_turn_end(reply_text: str, image_count: int, awaiting_approval: bool, elapsed: float) -> None:
-    """打印本轮处理完毕的总耗时、发件箱图片数与最终回复预览横幅"""
+    """记录本轮处理完毕的总耗时、发件箱图片数与最终回复；文件里是回复全文，终端预览 400 字"""
     try:
         _append_metric(
             {
@@ -822,14 +857,13 @@ def log_turn_end(reply_text: str, image_count: int, awaiting_approval: bool, ela
                 "reply_chars": len(reply_text or ""),
             }
         )
-        if not is_debug_enabled():
+        if not _turn_log.isEnabledFor(_INFO):
             return
         status_str = "等待人工授权" if awaiting_approval else "正常结束"
-        lines = [
-            f"📤 [回合收尾] 总耗时: {elapsed:.2f}s | 发件箱图片: {image_count} 张 | 状态: {status_str}",
-            f"回复内容: {_format_preview(reply_text, max_chars=400)}",
-        ]
-        color = FG_YELLOW if awaiting_approval else FG_GREEN
-        print_banner(lines, color=color)
+        head = f"📤 [回合收尾] 总耗时: {elapsed:.2f}s | 发件箱图片: {image_count} 张 | 状态: {status_str}"
+        full = _format_full(reply_text, None)
+        shown = _format_preview(reply_text, max_chars=400)
+        color = "yellow" if awaiting_approval else "green"
+        _emit_banner(_turn_log, _INFO, [head, f"回复内容: {full}"], [head, f"回复内容: {shown}"], color)
     except Exception:
         pass

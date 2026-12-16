@@ -721,6 +721,16 @@ def test_ui_line_is_the_usual_console_line_with_optional_gap_and_bold():
     assert out.startswith("\n12:00:00 \x1b[92mINFO    \x1b[0m app.trace.llm | ")  # 级别列按级别着色，和普通记录一样
 
 
+def test_ui_line_text_is_what_the_terminal_shows_while_the_file_keeps_msg():
+    ui = {"kind": "line", "color": "blue", "text": "┌── 🚀 [进入子专家执行 -> MapAgent] ..."}
+    record = _ui_record(msg="🚀 [进入子专家执行 -> MapAgent] ...", ui=ui)
+    assert lc.ConsoleFormatter().format(record).endswith("| ┌── 🚀 [进入子专家执行 -> MapAgent] ...")
+    in_file = lc.FileFormatter().format(record)
+    assert "| 🚀 [进入子专家执行 -> MapAgent] ..." in in_file and "┌" not in in_file  # 文件里没有树形 / 框线字符
+    empty = {"kind": "line", "color": "blue", "text": ""}  # 空串视为没给，退回 msg
+    assert lc.ConsoleFormatter().format(_ui_record(msg="摘要", ui=empty)).endswith("| 摘要")
+
+
 def test_ui_colors_are_names_and_only_applied_on_a_color_terminal():
     fmt = lc.ConsoleFormatter()
     fmt.color = True
