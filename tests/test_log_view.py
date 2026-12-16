@@ -5,8 +5,9 @@
   2  文件：默认 logs/bot.log*，切分文件按日期从旧到新、当天最后；--file 通配；找不到报错
   3  过滤：--sid（含同 turn 的记录、贴整串）/ --uid / --turn / --level / --grep / --since / --until / --tail，及其组合
   4  时间写法：相对 / HH:MM / 日期 / 日期时间，非法写法
-  5  输出：折叠不超过终端宽度（含中文）、末尾标注字符数与行数、换天分隔行；--full 与文件原样一致
-  6  --list-sessions：计数、排序、无会话行放最后
+  5  输出：80 / 120 列下短消息完整显示、消息至少留 60 列（窄终端上行会超宽）、截断才加标注且标注不挤占正文、
+     末尾标注字符数与行数、换天分隔行；--full 与文件原样一致
+  6  --list-sessions：计数、排序、无会话行放最后、各列按显示宽度对齐
   7  与 app.logging_config 的显示规则（sid / uid 缩短）一致
 """
 
@@ -224,8 +225,20 @@ def test_parse_when_rejects_garbage(lv, spec):
 # ── 5 输出 ──
 
 
-def test_folded_output_fits_the_terminal_and_marks_what_was_cut(lv, capsys, tmp_path, monkeypatch):
-    monkeypatch.setenv("COLUMNS", "100")
+SHORT_MSG = "收到消息 text=帮我查一下明天台北的天气 images=0"  # 31 个字符、47 列：手动验证时在 80 列下被截成 "收到消…"
+PREFIX_COLUMNS = 60  # 紧凑前缀的显示宽度
+MIN_ROOM = 60  # 前缀之后给"消息 + 标注"至少留的列数
+
+
+def fold_all(lv, tmp_path, columns, *rows):
+    path = tmp_path / "fold.log"
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return [lv.fold(rec, columns) for rec in lv.iter_records([path])]
+
+
+@pytest.mark.parametrize("columns", [80, 120])
+def test_folded_output_marks_what_was_cut_and_keeps_the_message_readable(lv, capsys, tmp_path, monkeypatch, columns):
+    monkeypatch.setenv("COLUMNS", str(columns))
     path = tmp_path / "bot.log"
     rows = [
         line("14:00:00.000", sid="3f9a1c2e", uid="owner", turn="a1b2c3", msg="短消息"),
@@ -239,7 +252,8 @@ def test_folded_output_fits_the_terminal_and_marks_what_was_cut(lv, capsys, tmp_
     assert code == 0
     folded = out.rstrip("\n").split("\n")
     assert folded[0] == "── 2026-12-16 ──"
-    assert all(lv.display_width(ln) <= 100 for ln in folded), [ln for ln in folded if lv.display_width(ln) > 100]
+    limit = max(columns, PREFIX_COLUMNS + MIN_ROOM)  # 窄终端上行会比终端宽，但不会超过这个值
+    assert all(lv.display_width(ln) <= limit for ln in folded), [ln for ln in folded if lv.display_width(ln) > limit]
     short, long_, failed, last = folded[1:]
     assert short.startswith("14:00:00.000 INFO  x ") and short.endswith("| 短消息")  # app.x 去掉 app. 前缀
     assert "uid" not in short and "2026-12-16" not in short  # 紧凑前缀：没有日期、没有 uid
@@ -248,6 +262,39 @@ def test_folded_output_fits_the_terminal_and_marks_what_was_cut(lv, capsys, tmp_
     assert failed.split(" | ", 1)[1].startswith("处理失败 boom ")  # 首行消息放得下就完整保留
     assert "ERROR" in failed and "services.chat_steering" in failed
     assert last.split(" | ")[0].count("…") == 1  # 过长的模块名从左边截断，保留末尾
+
+
+@pytest.mark.parametrize("columns", [80, 120])
+def test_short_message_is_shown_in_full_without_a_marker(lv, tmp_path, columns):
+    assert len(SHORT_MSG) == 31
+    (folded,) = fold_all(lv, tmp_path, columns, line("14:03:21.049", name="plugins.chat", turn="a1b2c3", msg=SHORT_MSG))
+    assert folded == f"14:03:21.049 INFO  {'plugins.chat':<22} {'-':<8} a1b2c3 | {SHORT_MSG}"
+
+
+@pytest.mark.parametrize("columns", [80, 120, 200])
+def test_marker_only_appears_once_the_message_no_longer_fits_and_fills_the_budget(lv, tmp_path, columns):
+    room = max(columns - PREFIX_COLUMNS, MIN_ROOM)  # 80 列的终端也按 60 算，120 列正好 60，200 列是 140
+    fits, over = fold_all(
+        lv,
+        tmp_path,
+        columns,
+        line("14:00:00.000", msg="a" * room),
+        line("14:00:01.000", msg="a" * (room + 1)),
+    )
+    assert fits.endswith(" | " + "a" * room) and "…" not in fits
+    marker = f"…(共 {room + 1} 字符)"
+    assert over.endswith(marker) and over.count("…") == 1
+    assert lv.display_width(over) == PREFIX_COLUMNS + room  # 正文加标注正好填满预算
+    text = over.split(" | ", 1)[1][: -len(marker)]
+    assert text == "a" * (room - lv.display_width(marker))  # 标注占多少列，正文就让多少列，不多不少
+
+
+def test_a_long_marker_never_squeezes_the_text_below_forty_columns(lv, tmp_path):
+    rows = [line("14:00:00.000", msg="x" * 200000), *["\ty"] * 1500]
+    (folded,) = fold_all(lv, tmp_path, 80, *rows)
+    marker = "…(共 203000 字符，1501 行)"  # 26 列：60 - 26 = 34 < 40
+    assert folded.endswith(marker)
+    assert folded.split(" | ", 1)[1] == "x" * 40 + marker
 
 
 def test_day_change_gets_a_separator(lv, capsys, tmp_path):
@@ -300,6 +347,40 @@ def test_list_sessions(lv, capsys, tmp_path):
         ("-", "-", "12-16 13:00:00", "12-16 14:20:00", "1", "1", "0"),  # 没有会话号的记录单独一行放最后
     ]
     assert header.startswith("SID") and "首条" in header and header.endswith("ERROR")
+
+
+def test_list_sessions_columns_line_up_by_display_width(lv, capsys, tmp_path):
+    path = tmp_path / "bot.log"
+    rows = [
+        line("14:00:00.000", sid="aaaaaaaa", uid="owner", turn="000001", msg="a"),
+        line("14:00:01.000", "ERROR", sid="bbbbbbbb", uid="MEMBERAA", turn="000002", msg="b"),
+        line("14:00:02.000", "WARNING", sid="-", uid="-", turn="-", msg="c"),
+    ]
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    _, out, _ = run(lv, capsys, "--file", str(path), "--list-sessions")
+    header, *body = out.rstrip("\n").split("\n")
+    assert header.split() == ["SID", "UID", "首条", "末条", "TURN", "WARN", "ERROR"]  # 表头每个词之间不多不少
+
+    def grid(text):
+        """显示列 → 该列上的字符；宽字符的第二列记成空串。"""
+        cells, col = {}, 0
+        for ch in text:
+            width = lv._char_width(ch)
+            cells[col] = ch
+            for extra in range(1, width):
+                cells[col + extra] = ""
+            col += width
+        return cells
+
+    def token_starts(cells):
+        return [c for c, ch in cells.items() if ch not in (" ", "") and (c == 0 or cells.get(c - 1, " ") == " ")]
+
+    head = token_starts(grid(header))
+    assert len(head) == 7
+    for row in body:
+        starts = token_starts(grid(row))
+        for col in head:  # 每个表头词起头的那一列，数据行也得是一个词的开头
+            assert col in starts, (col, row)
 
 
 # ── 7 与 logging_config 的显示规则一致 ──

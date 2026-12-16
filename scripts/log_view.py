@@ -9,8 +9,9 @@
     python scripts/log_view.py --list-sessions --since 2d     最近两天有哪些会话
     python scripts/log_view.py --file logs/cli.log --tail 50
 
-默认把每条记录折叠成一行（紧凑前缀：时间、级别、来源模块、sid、turn；日期只在换天时单独占一行），消息超出终端宽度或带多行
+默认把每条记录折叠成一行（紧凑前缀：时间、级别、来源模块、sid、turn；日期只在换天时单独占一行），消息放不下或带多行
 （traceback）时末尾写 …(共 N 字符[，M 行])；--full 原样输出文件里的行。终端宽度取 COLUMNS 环境变量或实际终端，取不到按 120。
+前缀占 60 列，其后给"消息 + 标注"至少留 60 列：终端窄于 120 列时行会比终端宽，由终端自己折行，不会把消息压成几个字。
 
 --sid 会把"与该会话的记录同属一个 turn"的其他记录一并带上：回合开始、回复发送这些记录还没有会话号（sid=-），否则会被漏掉。
 """
@@ -39,6 +40,8 @@ _RELATIVE = re.compile(r"^(\d+)([smhd])$")
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 _LEVEL_ABBR = {"DEBUG": "DEBUG", "INFO": "INFO", "WARNING": "WARN", "ERROR": "ERROR", "CRITICAL": "CRIT"}
 _NAME_WIDTH = 22
+_MIN_ROOM = 60  # 前缀之后留给"消息 + 标注"的最小列数：窄终端上宁可让行超宽（终端折行），也不把消息压成几个字
+_MIN_TEXT = 40  # 消息被截断时正文至少保留的列数：标注再长也不挤占它
 
 
 class Record:
@@ -202,15 +205,15 @@ def fold(rec: Record, columns: int) -> str:
         f"{rec.ts[11:]} {_LEVEL_ABBR.get(rec.level, rec.level[:5]):<5} {_short_name(rec.name):<{_NAME_WIDTH}} "
         f"{rec.sid:<8} {rec.turn:<6} | "
     )
-    room = max(columns - display_width(prefix), 20)
+    room = max(columns - display_width(prefix), _MIN_ROOM)
     extra_lines = len(rec.lines) - 1
     if extra_lines == 0 and display_width(rec.msg) <= room:
-        return prefix + rec.msg
+        return prefix + rec.msg  # 放得下就原样，不加标注
     suffix = f"…(共 {rec.size()} 字符" + (f"，{len(rec.lines)} 行" if extra_lines else "") + ")"
-    room -= display_width(suffix)
-    if extra_lines and display_width(rec.msg) < room:
-        return prefix + rec.msg + " " + suffix
-    return prefix + _cut(rec.msg, max(room, 0)) + suffix
+    suffix_width = display_width(suffix)
+    if extra_lines and display_width(rec.msg) + 1 + suffix_width <= room:
+        return prefix + rec.msg + " " + suffix  # 首行放得下，标注只说明后面还有几行
+    return prefix + _cut(rec.msg, max(room - suffix_width, _MIN_TEXT)) + suffix
 
 
 def _write(text: str) -> None:
