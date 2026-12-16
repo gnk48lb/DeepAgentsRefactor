@@ -375,7 +375,7 @@ class SessionStore(SqliteStore):
             return self.create_session("", activate=True, user_id=user_id).id
 
     def peek_active_session_id(self, *, user_id: str) -> str | None:
-        """仅供运维脚本的只读版 get_active_session_id：指针有效（会话存在、归属该用户、未归档）就返回，否则 None。
+        """只读版 get_active_session_id（运维脚本用；chat_service 也用它在入口给日志绑定 sid）：指针有效（会话存在、归属该用户、未归档）就返回，否则 None。
         不回落、不新建、不写库——list / delete 这类只读或只删的命令不能因为查一下“谁是活动会话”就给用户凭空建出一个会话。"""
         try:
             key = _active_key(user_id)

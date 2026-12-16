@@ -150,6 +150,14 @@ def reset_progress_sink(token) -> None:
     progress.reset_sink(token)
 
 
+def _peek_session_for_log(uid: str) -> str | None:
+    """只给日志绑定 sid：只读、不回落、不新建会话；没有有效的活动会话或出任何错都返回 None，绝不影响消息处理。"""
+    try:
+        return session_store.get_store().peek_active_session_id(user_id=uid)
+    except Exception:
+        return None
+
+
 def _identity_consistent(identity: Any) -> bool:
     """入口校验：user_id 合法，且 is_owner 恰好等于 user_id 是否为 owner。不自洽一律拒绝（失败即关闭）。"""
     try:
@@ -548,8 +556,9 @@ async def process_message(
         return ChatReply("身份无效，已拒绝。", [])
 
     uid = identity.user_id
-    # 日志上下文：沿用接入层（QQ 插件）分配的 turn，CLI 没有外层才新建；包住其后全部
-    with log_scope(user_id=uid, turn=current_turn() or new_turn_id()):
+    # 日志上下文：沿用接入层（QQ 插件）分配的 turn，CLI 没有外层才新建；包住其后全部。
+    # sid 先用只读的 peek 绑上（「新请求」那条在查活动会话之前就打了）；_process_unblocked 查到的 sid 仍以它为准
+    with log_scope(user_id=uid, session_id=_peek_session_for_log(uid), turn=current_turn() or new_turn_id()):
         user, created = session_store.get_store().touch_user(uid)
         welcome = ""
         if created:

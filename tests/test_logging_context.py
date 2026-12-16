@@ -8,6 +8,8 @@
   4  /stop：被停的回合仍用自己的 sid / turn 记"已被用户中止"，/stop 自己是另一个 turn；之后 context 还原，下一条消息拿到新 turn
   5  turn：外层（QQ 插件）分配过就沿用，没有（CLI）就新建；同一用户连发两条各自不同
   6  定时回合：uid / sched-… 线程号 / 新 turn
+  7  运行中插话：补充接管那一轮的 _failure_reply 也在 sid 下
+  8  「新请求」那条也带 sid（入口处只读的 peek）：peek 不建会话；peek 出错时消息照常处理、这一条 sid 为 "-"
 自成一体：夹具改写自 test_progress_chat.py，不 import 其他测试文件（它们在 import 时会改 sys.modules）。
 本文件在 import 时用 sys.modules 桩替换 orchestrator / memory / startup，必须登记在 tests/_lanes.py 的 ISOLATED。
 """
@@ -497,7 +499,8 @@ async def test_stop_restores_context_and_next_message_gets_a_new_turn(stack, mon
     assert await asyncio.wait_for(slow, 30) is None
 
     (stop_fields,) = [f for text, f in starts if text == "/stop"]
-    assert stop_fields.user_id == ID.user_id and stop_fields.session_id is None
+    # /stop 不查活动会话，它的 sid 来自 process_message 入口的只读 peek（此时慢回合已建好会话）
+    assert stop_fields.user_id == ID.user_id and stop_fields.session_id == turn_a.session_id
     assert _TURN_RE.fullmatch(stop_fields.turn) and stop_fields.turn != turn_a.turn
     (aborted,) = [f for msg, f in ends if "已被用户中止" in msg]
     assert (aborted.session_id, aborted.user_id, aborted.turn) == (turn_a.session_id, ID.user_id, turn_a.turn)
@@ -574,4 +577,61 @@ async def test_followup_takeover_failure_runs_inside_the_session_scope(stack, mo
     sid = active_sid(ID.user_id)
     for f in failed:
         assert f.session_id == sid == turn_first.session_id and f.user_id == ID.user_id and _TURN_RE.fullmatch(f.turn)
+    assert logctx.current_fields() == (None, None, None)
+
+
+# ── 8 「新请求」那条也带 sid（process_message 入口的只读 peek）──
+
+
+def log_rows(directory) -> list[re.Match]:
+    rows = []
+    for line in (directory / "bot.log").read_text(encoding="utf-8").split("\n"):
+        m = _LINE_RE.match(line)
+        if m:
+            rows.append(m)
+    return rows
+
+
+def turn_start_rows(directory) -> list[re.Match]:
+    return [m for m in log_rows(directory) if m["name"] == "app.trace.turn" and "[新请求]" in m["msg"]]
+
+
+async def test_turn_start_record_carries_the_active_session(stack, bot_log):
+    install(stack, model("A", "回复1", "回复2"))
+    sid = active_sid(ID.user_id)  # 先有活动会话；一个有效的活动会话都没有时，「新请求」这一条是 "-"（见下一个用例）
+    assert (await cs.process_message("一", None, identity=ID)).text.endswith("回复1")
+    assert (await cs.process_message("二", None, identity=ID)).text.endswith("回复2")
+    rows = turn_start_rows(bot_log)
+    assert [(r["sid"], r["uid"]) for r in rows] == [(sid[:8], "owner")] * 2
+    assert rows[0]["turn"] != rows[1]["turn"]
+    for row in rows:  # 同一回合的其余记录也是这个 sid：入口绑定的与 _process_unblocked 查到的一致
+        same_turn = [m for m in log_rows(bot_log) if m["turn"] == row["turn"]]
+        assert len(same_turn) > 1 and {m["sid"] for m in same_turn} == {sid[:8]}
+
+
+async def test_peek_creates_no_session_for_a_new_user(stack, bot_log):
+    install(stack, model("A", "unused"))
+    assert stack.store.list_sessions(user_id=U1.user_id) == []
+    reply = await cs.process_message("/whoami", None, identity=U1)
+    assert "平台 ID" in reply.text
+    assert stack.store.list_sessions(user_id=U1.user_id) == [], "入口的 peek 只读，不能给新用户凭空建会话"
+    (row,) = turn_start_rows(bot_log)
+    assert row["sid"] == "-" and row["uid"] == U1.user_id[:8] and _TURN_RE.fullmatch(row["turn"])
+
+
+async def test_peek_failure_does_not_affect_the_message(stack, bot_log, monkeypatch):
+    install(stack, model("A", "回复A"))
+    sid = active_sid(ID.user_id)
+
+    def peek_fails(*a, **k):
+        raise RuntimeError("peek failed")
+
+    monkeypatch.setattr(stack.store, "peek_active_session_id", peek_fails)
+    reply = await cs.process_message("问题", None, identity=ID)
+    assert reply.text.endswith("回复A"), "日志绑定出错不能影响消息处理"
+    (row,) = turn_start_rows(bot_log)
+    assert row["sid"] == "-" and row["uid"] == "owner"
+    same_turn = [m for m in log_rows(bot_log) if m["turn"] == row["turn"]]
+    assert any(m["sid"] == sid[:8] for m in same_turn), "查到活动会话之后的记录照常带 sid"
+    assert "peek failed" not in (bot_log / "bot.log").read_text(encoding="utf-8")
     assert logctx.current_fields() == (None, None, None)
