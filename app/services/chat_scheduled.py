@@ -22,6 +22,7 @@ from app.utils.identity import (
     OWNER_USER_ID,
     validate_user_id,
 )
+from app.utils.logctx import log_scope, new_turn_id
 from app.utils.text import extract_text
 
 
@@ -65,24 +66,26 @@ async def run_scheduled_turn(
     except TimeoutError:
         return scheduler_service.AgentRunResult(False, "", "busy")
     thread_id = f"sched-{job_id[:8]}-{run_ref}"
-    try:
-        turn_start = time.perf_counter()
-        result = await _run_cancellable(
-            _scheduled_body(agent, user_id, target_openid, thread_id, _scheduled_input(title, prompt, timezone)),
-            user_id,
-            thread_id,
-            turn_start,
-            source="scheduled",
-        )
-        # 被 /stop 取消的那一轮 _run_cancellable 返回 None
-        return result if result is not None else scheduler_service.AgentRunResult(False, "", "stopped")
-    finally:
-        lock.release()
-        if chat_state._checkpointer is not None:
-            try:
-                await chat_state._checkpointer.adelete_thread(thread_id)
-            except Exception as e:  # 尽力而为：崩溃时残留的临时线程不自动清理（README 已知限制）
-                print(f"⚠️ [scheduled] 删除临时线程失败 (非致命): {type(e).__name__}")
+    # 日志上下文：_run_cancellable 创建任务时复制这里的 context，_scheduled_body 与 finally 里的日志都带 sid / uid / turn
+    with log_scope(user_id=user_id, session_id=thread_id, turn=new_turn_id()):
+        try:
+            turn_start = time.perf_counter()
+            result = await _run_cancellable(
+                _scheduled_body(agent, user_id, target_openid, thread_id, _scheduled_input(title, prompt, timezone)),
+                user_id,
+                thread_id,
+                turn_start,
+                source="scheduled",
+            )
+            # 被 /stop 取消的那一轮 _run_cancellable 返回 None
+            return result if result is not None else scheduler_service.AgentRunResult(False, "", "stopped")
+        finally:
+            lock.release()
+            if chat_state._checkpointer is not None:
+                try:
+                    await chat_state._checkpointer.adelete_thread(thread_id)
+                except Exception as e:  # 尽力而为：崩溃时残留的临时线程不自动清理（README 已知限制）
+                    print(f"⚠️ [scheduled] 删除临时线程失败 (非致命): {type(e).__name__}")
 
 
 async def _scheduled_body(

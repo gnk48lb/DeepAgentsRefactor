@@ -2,6 +2,7 @@
 
 只测接线：cloud 且开关为真时，process_message 期间 contextvars 里有一个以该用户 openid 调 _qq_push 的 sink，返回后已解绑；
 desktop / 开关关闭时不绑定。通道本身的语义见 test_progress_runtime.py，与 chat_service 的接线见 test_progress_chat.py。
+另外核对日志上下文的接线：handle_chat 为每条入站消息绑定 uid 与新的 turn，回复发送与失败兜底都在这个 scope 里。
 """
 
 import importlib.util
@@ -16,6 +17,7 @@ from nonebot.exception import FinishedException
 from app import config
 from app.runtime import progress
 from app.services.chat_service import ChatReply
+from app.utils import logctx
 
 ROOT = Path(__file__).resolve().parent.parent
 OPENID = "MEMBERAAA0001"
@@ -120,3 +122,58 @@ async def test_progress_push_failure_surfaces_only_to_the_channel(monkeypatch):
     monkeypatch.setattr(mod, "_qq_push", bad_push)
     with pytest.raises(Boom):
         await mod._progress_push(OPENID, "我先查一下资料，稍等。")
+
+
+class ScopedMatcher(FakeMatcher):
+    """finish 被调用时记下当时的日志字段：回复发送与失败兜底都应当还在 handle_chat 的 log_scope 里。"""
+
+    def __init__(self):
+        super().__init__()
+        self.fields_at_finish = None
+
+    async def finish(self, message=None):
+        self.fields_at_finish = logctx.current_fields()
+        await super().finish(message)
+
+
+async def _handle(monkeypatch, mod, process):
+    seen: dict = {}
+
+    async def wrapped(text, image_url=None, *, identity, **kw):
+        seen["fields"] = logctx.current_fields()
+        return await process(identity)
+
+    monkeypatch.setattr(mod.chat_service, "process_message", wrapped)
+    matcher = ScopedMatcher()
+    with pytest.raises(FinishedException):
+        await mod.handle_chat(matcher, c2c_event(OPENID))
+    return seen["fields"], matcher
+
+
+async def test_handle_chat_binds_user_and_a_fresh_turn_per_message(monkeypatch):
+    mod = _load_chat_plugin()
+    monkeypatch.setattr(mod.chat_service, "is_initialized", lambda: True)
+
+    async def ok(identity):
+        return ChatReply("最终回答。", [])
+
+    first, matcher = await _handle(monkeypatch, mod, ok)
+    second, _ = await _handle(monkeypatch, mod, ok)
+    assert first.user_id == OPENID and second.user_id == OPENID
+    assert first.session_id is None  # sid 在 process_message 里的 _process_unblocked 才绑定
+    assert len(first.turn) == 6 and len(second.turn) == 6 and first.turn != second.turn
+    assert matcher.fields_at_finish == first  # 回复发送在同一个 scope 里
+    assert logctx.current_fields() == (None, None, None)
+
+
+async def test_handle_chat_failure_fallback_runs_inside_the_scope(monkeypatch):
+    mod = _load_chat_plugin()
+    monkeypatch.setattr(mod.chat_service, "is_initialized", lambda: True)
+
+    async def boom(identity):
+        raise RuntimeError("boom")
+
+    fields, matcher = await _handle(monkeypatch, mod, boom)
+    assert "出了点问题" in str(matcher.sent[0])
+    assert matcher.fields_at_finish == fields and fields.user_id == OPENID and fields.turn is not None
+    assert logctx.current_fields() == (None, None, None)

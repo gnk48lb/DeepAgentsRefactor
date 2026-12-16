@@ -16,6 +16,7 @@ from app.services.chat_types import _BLOCKED_TEXT, ChatReply, _TurnHandle
 from app.utils.identity import (
     Identity,
 )
+from app.utils.logctx import log_scope
 
 
 def _busy_reply(turn: _TurnHandle | None) -> ChatReply:
@@ -93,32 +94,34 @@ async def _queue_followup(
         t0 = time.perf_counter()
         store = session_store.get_store()
         sid = store.get_active_session_id(user_id=uid)
-        data_uris, early = await _prepare_images(text, image_url, t0)  # 锁外下载 / 缩放图片
-        if early is not None or data_uris is None:
-            return early
-        my_seq = _emit_user_message(store, uid, sid, text, data_uris)
-        if my_seq is None:  # 没有 event_key，正常不会发生
-            return None
-        print(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
-        async with lock:  # 站在锁外等，handler 保持存活
-            _uncount()
-            info = store.get_session(sid, user_id=uid)
-            if info is None or info.processed_seq >= my_seq:
-                print(f"💬 [steering] 补充 seq {my_seq} 已被前一轮并入或丢弃，静默退出")
+        # 日志上下文：补充接管那一轮的 _failure_reply 也要在这个 sid 下运行
+        with log_scope(session_id=sid):
+            data_uris, early = await _prepare_images(text, image_url, t0)  # 锁外下载 / 缩放图片
+            if early is not None or data_uris is None:
+                return early
+            my_seq = _emit_user_message(store, uid, sid, text, data_uris)
+            if my_seq is None:  # 没有 event_key，正常不会发生
                 return None
-            user = store.get_user(uid)
-            if user is not None and user.blocked and not identity.is_owner:
-                return ChatReply(_BLOCKED_TEXT, [])
-            # 前一轮没吃到我（撞补跑上限 / 前一轮失败 / 到得太晚）：自己接管
-            print(f"💬 [steering] 补充 seq {my_seq} 没有被前一轮并入，接管并开新一轮")
-            turn_start = time.perf_counter()
-            cli_logger.log_turn_start(text, image_url)
-            try:
-                return await _run_cancellable(
-                    _run_taken_over(uid, sid, my_seq, turn_start, identity.raw_id), uid, sid, turn_start
-                )
-            except Exception as e:  # CancelledError 是 BaseException，不吞：调用方自己被取消照常传播
-                return _failure_reply(e, turn_start)
+            print(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
+            async with lock:  # 站在锁外等，handler 保持存活
+                _uncount()
+                info = store.get_session(sid, user_id=uid)
+                if info is None or info.processed_seq >= my_seq:
+                    print(f"💬 [steering] 补充 seq {my_seq} 已被前一轮并入或丢弃，静默退出")
+                    return None
+                user = store.get_user(uid)
+                if user is not None and user.blocked and not identity.is_owner:
+                    return ChatReply(_BLOCKED_TEXT, [])
+                # 前一轮没吃到我（撞补跑上限 / 前一轮失败 / 到得太晚）：自己接管
+                print(f"💬 [steering] 补充 seq {my_seq} 没有被前一轮并入，接管并开新一轮")
+                turn_start = time.perf_counter()
+                cli_logger.log_turn_start(text, image_url)
+                try:
+                    return await _run_cancellable(
+                        _run_taken_over(uid, sid, my_seq, turn_start, identity.raw_id), uid, sid, turn_start
+                    )
+                except Exception as e:  # CancelledError 是 BaseException，不吞：调用方自己被取消照常传播
+                    return _failure_reply(e, turn_start)
     finally:
         _uncount()
 

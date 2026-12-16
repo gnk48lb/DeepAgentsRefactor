@@ -20,6 +20,7 @@ from app import config
 from app.services import chat_service, scheduler_service
 from app.utils.files import defang_file_names, incoming_files_from_attachments
 from app.utils.identity import resolve_platform_user
+from app.utils.logctx import log_scope, new_turn_id
 from app.utils.text import URL_REGEX, defang_urls
 
 
@@ -400,66 +401,70 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None =
         _log_ignored("bad_user_id", f"[plugins.chat] 忽略一条用户 ID 格式不合法的私聊消息（长度 {len(raw_id)}）")
         return
 
-    # 提取消息中的图片和文本。图片收集全部（按 URL 去重保序）：恰好 1 张传 str，2 张及以上传 tuple，没有图传 None；
-    # 不给 process_message 加新的关键字（测试里有旧签名的 fake）。图片链接带签名，等同凭证，这里不打印、不记录
-    image_urls: list = []
-    text_parts = []
-    message = event.get_message()
+    # 日志上下文：一条入站消息一个 turn；包住解析、回复发送与文件交付（这些在 process_message 之外）
+    with log_scope(user_id=identity.user_id, turn=new_turn_id()):
+        # 提取消息中的图片和文本。图片收集全部（按 URL 去重保序）：恰好 1 张传 str，2 张及以上传 tuple，没有图传 None；
+        # 不给 process_message 加新的关键字（测试里有旧签名的 fake）。图片链接带签名，等同凭证，这里不打印、不记录
+        image_urls: list = []
+        text_parts = []
+        message = event.get_message()
 
-    for msg_seg in message:
-        if msg_seg.type in ["image", "attachment"]:
-            url = msg_seg.data.get("url")
-            if url and url not in image_urls:
-                image_urls.append(url)
-        elif msg_seg.type == "text":
-            text_parts.append(msg_seg.data.get("text", ""))
+        for msg_seg in message:
+            if msg_seg.type in ["image", "attachment"]:
+                url = msg_seg.data.get("url")
+                if url and url not in image_urls:
+                    image_urls.append(url)
+            elif msg_seg.type == "text":
+                text_parts.append(msg_seg.data.get("text", ""))
 
-    image_url = None if not image_urls else (image_urls[0] if len(image_urls) == 1 else tuple(image_urls))
-    raw_text = "".join(text_parts).strip()
+        image_url = None if not image_urls else (image_urls[0] if len(image_urls) == 1 else tuple(image_urls))
+        raw_text = "".join(text_parts).strip()
 
-    # 文件：QQ 的 file 段只留下载地址（丢了文件名和大小），所以文件名 / 大小取自 event.attachments；
-    # 下载地址带签名，等同凭证，这里不打印、不记录。只有确实带文件时才传 files，其余消息的调用与改动前完全一致
-    incoming_files = incoming_files_from_attachments(getattr(event, "attachments", None), message)
-    kwargs = {"files": incoming_files} if incoming_files else {}
+        # 文件：QQ 的 file 段只留下载地址（丢了文件名和大小），所以文件名 / 大小取自 event.attachments；
+        # 下载地址带签名，等同凭证，这里不打印、不记录。只有确实带文件时才传 files，其余消息的调用与改动前完全一致
+        incoming_files = incoming_files_from_attachments(getattr(event, "attachments", None), message)
+        kwargs = {"files": incoming_files} if incoming_files else {}
 
-    try:
-        progress_token = None
-        if config.progress_active():
-            # 只在这一次 process_message 期间绑定（contextvars）；process_message 的签名不能改
-            progress_token = chat_service.bind_progress_sink(functools.partial(_progress_push, identity.raw_id))
         try:
-            reply = await chat_service.process_message(text=raw_text, image_url=image_url, identity=identity, **kwargs)
-        finally:
-            if progress_token is not None:
-                chat_service.reset_progress_sink(progress_token)
-        if reply is None:
-            return
+            progress_token = None
+            if config.progress_active():
+                # 只在这一次 process_message 期间绑定（contextvars）；process_message 的签名不能改
+                progress_token = chat_service.bind_progress_sink(functools.partial(_progress_push, identity.raw_id))
+            try:
+                reply = await chat_service.process_message(
+                    text=raw_text, image_url=image_url, identity=identity, **kwargs
+                )
+            finally:
+                if progress_token is not None:
+                    chat_service.reset_progress_sink(progress_token)
+            if reply is None:
+                return
 
-        out_msg = Message()
-        if reply.text:
-            reply_text = reply.text
-            if len(reply_text) > config.QQ_MAX_REPLY_CHARS:
-                reply_text = reply_text[: config.QQ_MAX_REPLY_CHARS] + "\n（内容过长已截断）"
-            sanitize = defang_urls if reply.awaiting_approval else _strip_urls
-            text = sanitize(reply_text)
-            # 对话里交付的文件（不是 /export 的原子回复）：把本条回复已交付的文件名脱敏，正文里的 xx.pdf 可能被当成域名而整条被拒
-            if reply.files and not getattr(reply, "atomic_files", True) and config.QQ_FILE_SAFE_NAMES:
-                text = _defang_file_names(text, reply.files)
-            out_msg += MessageSegment.text(text)
-        for img_item in reply.images:
-            url = img_item.get("image_url", {}).get("url", "")
-            if url:
-                out_msg += _make_image_segment(url)
+            out_msg = Message()
+            if reply.text:
+                reply_text = reply.text
+                if len(reply_text) > config.QQ_MAX_REPLY_CHARS:
+                    reply_text = reply_text[: config.QQ_MAX_REPLY_CHARS] + "\n（内容过长已截断）"
+                sanitize = defang_urls if reply.awaiting_approval else _strip_urls
+                text = sanitize(reply_text)
+                # 对话里交付的文件（不是 /export 的原子回复）：把本条回复已交付的文件名脱敏，正文里的 xx.pdf 可能被当成域名而整条被拒
+                if reply.files and not getattr(reply, "atomic_files", True) and config.QQ_FILE_SAFE_NAMES:
+                    text = _defang_file_names(text, reply.files)
+                out_msg += MessageSegment.text(text)
+            for img_item in reply.images:
+                url = img_item.get("image_url", {}).get("url", "")
+                if url:
+                    out_msg += _make_image_segment(url)
 
-        if reply.files:
-            await _send_reply_with_files(
-                matcher, event, bot, reply.files, out_msg, atomic=getattr(reply, "atomic_files", True)
-            )
-            return  # 真实的 matcher.finish 一定抛 FinishedException，走不到这里；防止重复发送
-        await matcher.finish(out_msg)
+            if reply.files:
+                await _send_reply_with_files(
+                    matcher, event, bot, reply.files, out_msg, atomic=getattr(reply, "atomic_files", True)
+                )
+                return  # 真实的 matcher.finish 一定抛 FinishedException，走不到这里；防止重复发送
+            await matcher.finish(out_msg)
 
-    except FinishedException:
-        raise
-    except Exception:
-        traceback.print_exc()
-        await matcher.finish("处理时出了点问题，请稍后再试")
+        except FinishedException:
+            raise
+        except Exception:
+            traceback.print_exc()
+            await matcher.finish("处理时出了点问题，请稍后再试")

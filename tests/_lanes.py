@@ -17,6 +17,7 @@ ISOLATED = [
     "smoke_steering.py",
     "smoke_vision.py",
     "test_progress_chat.py",
+    "test_logging_context.py",
     # import 时改写 config 属性 / models 缓存，或依赖"谁先 import app.config"
     "smoke_knowledge.py",
     "smoke_memory.py",

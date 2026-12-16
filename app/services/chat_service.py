@@ -134,6 +134,7 @@ from app.utils.identity import (
     invalid_owner_ids,
     validate_user_id,
 )
+from app.utils.logctx import current_turn, log_scope, new_turn_id
 
 _ADMIN_ONLY_TEXT = "该命令仅管理员可用"
 
@@ -547,24 +548,26 @@ async def process_message(
         return ChatReply("身份无效，已拒绝。", [])
 
     uid = identity.user_id
-    user, created = session_store.get_store().touch_user(uid)
-    welcome = ""
-    if created:
-        print(
-            f"👤 [chat_service] 新用户首次出现：平台 ID={identity.raw_id}，内部 ID={uid}，"
-            f"身份={'管理员' if identity.is_owner else '成员'}"
-        )
-        if not identity.is_owner:
-            welcome = config.MEMBER_WELCOME_TEXT.strip()
+    # 日志上下文：沿用接入层（QQ 插件）分配的 turn，CLI 没有外层才新建；包住其后全部
+    with log_scope(user_id=uid, turn=current_turn() or new_turn_id()):
+        user, created = session_store.get_store().touch_user(uid)
+        welcome = ""
+        if created:
+            print(
+                f"👤 [chat_service] 新用户首次出现：平台 ID={identity.raw_id}，内部 ID={uid}，"
+                f"身份={'管理员' if identity.is_owner else '成员'}"
+            )
+            if not identity.is_owner:
+                welcome = config.MEMBER_WELCOME_TEXT.strip()
 
-    # 被 /block 的 member：固定回复，不进入任何后续流程（owner 不可被封禁，库里即使被改坏也不会把 owner 锁在门外）
-    if user.blocked and not identity.is_owner:
-        return ChatReply(_BLOCKED_TEXT, [])
+        # 被 /block 的 member：固定回复，不进入任何后续流程（owner 不可被封禁，库里即使被改坏也不会把 owner 锁在门外）
+        if user.blocked and not identity.is_owner:
+            return ChatReply(_BLOCKED_TEXT, [])
 
-    reply = await _process_with_files(text, image_url, identity, files)
-    if welcome and reply is not None:
-        reply = dataclasses.replace(reply, text=welcome + "\n\n" + reply.text)
-    return reply
+        reply = await _process_with_files(text, image_url, identity, files)
+        if welcome and reply is not None:
+            reply = dataclasses.replace(reply, text=welcome + "\n\n" + reply.text)
+        return reply
 
 
 async def _process_with_files(
@@ -652,6 +655,7 @@ async def _process_unblocked(text: str, image_url: str | Sequence[str] | None, i
     async with lock:
         turn_start = time.perf_counter()
         cli_logger.log_turn_start(text, image_url)
+        sid: str | None = None
         try:
             # 斜杠命令：放在 HITL 判断之前，这样 /reset 能一并丢弃挂起中的授权，/switch 也能在授权挂起时使用
             # 命令在锁内同步执行，不可被 /stop 取消
@@ -662,11 +666,15 @@ async def _process_unblocked(text: str, image_url: str | Sequence[str] | None, i
                 return reply
 
             sid = session_store.get_store().get_active_session_id(user_id=uid)
-            return await _run_cancellable(
-                _run_turn(uid, sid, text, image_url, turn_start, raw_id=identity.raw_id), uid, sid, turn_start
-            )
+            # 必须在 _run_cancellable 里的 asyncio.create_task 之前绑定（任务创建时复制 context）；
+            # except 在 with 之外，_failure_reply 要在 except 里再开一次（sid 为 None 时 log_scope 不覆盖）
+            with log_scope(session_id=sid):
+                return await _run_cancellable(
+                    _run_turn(uid, sid, text, image_url, turn_start, raw_id=identity.raw_id), uid, sid, turn_start
+                )
 
         except (
             Exception
         ) as e:  # GraphRecursionError / asyncio.TimeoutError 也是 Exception 的子类，由 _failure_reply 分流
-            return _failure_reply(e, turn_start)
+            with log_scope(session_id=sid):
+                return _failure_reply(e, turn_start)
