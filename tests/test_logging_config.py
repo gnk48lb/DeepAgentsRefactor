@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import contextlib
 import io
 import logging
 import logging.config
@@ -232,6 +233,10 @@ def log_dir(monkeypatch, tmp_path):
         lg = logging.getLogger(name)
         saved[name] = (lg.level, lg.propagate, list(lg.handlers), lg.__dict__.pop("setLevel", None))
     saved_hooks = (sys.excepthook, threading.excepthook, logging.raiseExceptions)
+    saved_state, lc._state = (
+        lc._state,
+        None,
+    )  # conftest 为了不让 import main.py 装真 handler，把 setup_logging 拦成了空操作；这里要测真的
     directory = tmp_path / "logs"
     monkeypatch.setattr(config, "APP_LOG_DIR", str(directory))
     for attr, value in {
@@ -249,9 +254,9 @@ def log_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(lc, "_stdout_is_tty", lambda: False)
     for name in lc.PROJECT_LOGGERS:  # 测试支撑 handler（如果装了）不参与：这里要精确断言终端输出
         logging.getLogger(name).handlers[:] = []
-    lc._reset_for_tests()
     yield directory
     lc._reset_for_tests()
+    lc._state = saved_state
     root.setLevel(saved_root[0])
     root.handlers[:] = saved_root[1]
     for name, (level, propagate, handlers, set_level) in saved.items():
@@ -875,3 +880,31 @@ async def test_asyncio_handler_logs_critical_then_calls_default_handler(log_dir,
     assert [m["name"] for m in critical] == ["bot", "bot"]
     assert "Task exception was never retrieved" in critical[0]["msg"]
     assert "ValueError: 没人 await" in _read(log_dir)
+
+
+# ---------------------------------------------------------------------------
+# 测试支撑（tests/_support.py + conftest.py 的 session fixture）
+# ---------------------------------------------------------------------------
+
+
+def test_support_handler_writes_message_only_to_the_current_stdout(capsys):
+    logging.getLogger("app.x").info("你好")
+    logging.getLogger("plugins.chat").debug("调试也要看得到")
+    assert capsys.readouterr().out.splitlines() == ["你好", "调试也要看得到"]
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        logging.getLogger("scripts").warning("警告")
+    assert buffer.getvalue().splitlines() == ["警告"]
+
+
+def test_support_handler_keeps_project_loggers_off_root():
+    """propagate=False：不会被 root 上的 handler（含 caplog）重复收一份；要用 caplog 的测试自己临时打开。"""
+    assert all(not logging.getLogger(n).propagate for n in ("app", "plugins", "cli", "bot", "scripts"))
+
+
+def test_setup_logging_is_a_noop_under_the_test_suite():
+    """smoke_scheduler / smoke_session_archive 会在进程里 import main.py；它顶层的 setup_logging 不能往测试进程装真 handler。"""
+    root = logging.getLogger()
+    before = (list(root.handlers), root.level, logging.getLogger("app").level)
+    lc.setup_logging("cli")
+    assert (list(root.handlers), root.level, logging.getLogger("app").level) == before

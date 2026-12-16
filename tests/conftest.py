@@ -36,6 +36,8 @@ os.environ["STORAGE_DIR"] = _TEST_STORAGE_DIR
 os.environ["WORKSPACE_DIR"] = os.path.join(_TEST_RUNTIME_DIR, "workspace")
 os.environ["LLM_METRICS_PATH"] = os.path.join(_TEST_STORAGE_DIR, "llm_metrics.jsonl")
 os.environ["MODAL_AUDIT_LOG"] = os.path.join(_TEST_STORAGE_DIR, "modal_audit.log")
+# 应用日志目录同理：就算哪个测试装了文件 handler，也只写进临时目录，不会弄脏仓库里的 logs/
+os.environ["APP_LOG_DIR"] = os.path.join(_TEST_RUNTIME_DIR, "logs")
 os.makedirs(_TEST_STORAGE_DIR, exist_ok=True)  # LLM 指标写入不会自己建目录；建好它，指标写入才真正被测试覆盖到
 for _k, _fname in {
     "SESSIONS_DB_PATH": "sessions.db",
@@ -56,6 +58,21 @@ collect_ignore = list(_lanes.ISOLATED) + list(_lanes.IGNORED)
 
 def pytest_report_header(config):
     return f"隔离道 {len(_lanes.ISOLATED)} 个文件不在默认收集里，每个要单独起进程；跑全量请用 tests/run_tests.py"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _project_log_handler():
+    """日志支撑：项目 logger 的输出落到当前 sys.stdout（旧测试靠 redirect_stdout / capsys 断言日志文本），
+    并让 setup_logging 在测试进程里成为空操作（见 _support.block_logging_setup）。
+    conftest 顶层不能 import app.*，所以这里延迟 import。"""
+    import _support
+    from app import logging_config
+
+    handler = _support.install_test_log_handler()
+    previous_state = _support.block_logging_setup()
+    yield
+    logging_config._state = previous_state
+    _support.uninstall_test_log_handler(handler)
 
 
 # ---------------------------------------------------------------------------
