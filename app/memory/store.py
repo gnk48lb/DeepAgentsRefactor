@@ -6,6 +6,7 @@ owner 沿用现有集合 user_memory_v2（零迁移，含旧集合平滑迁移�
 """
 
 import hashlib
+import logging
 import os
 import threading
 import time
@@ -18,6 +19,8 @@ from app.infra import models
 from app.infra.milvus_client import get_client
 from app.memory.guards import check_memory_text, normalize_text
 from app.utils.identity import OWNER_USER_ID, validate_user_id
+
+logger = logging.getLogger(__name__)
 
 _write_lock = threading.RLock()
 _last_id: int = 0
@@ -51,13 +54,13 @@ def _member_collection_names(c) -> list[str]:
     try:
         return sorted(n for n in c.list_collections() if n.startswith(prefix))
     except Exception as e:
-        print(f"⚠️ [记忆集合枚举失败]: {e}")
+        logger.warning(f"⚠️ [记忆集合枚举失败]: {e}", exc_info=True)
         return []
 
 
 def _create_memory_collection(c, name: str) -> None:
     """创建一个记忆集合 (Schema v2)：关闭 dynamic_field，显式声明全部标量字段。owner 与 member 集合共用。"""
-    print(f"--- [初始化] 正在创建长期记忆集合 '{name}' ---")
+    logger.info(f"--- [初始化] 正在创建长期记忆集合 '{name}' ---")
     schema = c.create_schema(auto_id=False, enable_dynamic_field=False)
     schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True)
     schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=1024)
@@ -79,7 +82,7 @@ def _create_memory_collection(c, name: str) -> None:
         schema=schema,
         index_params=index_params,
     )
-    print(f"✅ 长期记忆集合 '{name}' 初始化成功！")
+    logger.info(f"✅ 长期记忆集合 '{name}' 初始化成功！")
 
 
 def init_memory_collection() -> None:
@@ -110,7 +113,7 @@ def init_memory_collection() -> None:
 
             # 2. CLEAR_MEMORY_ON_STARTUP 逻辑
             if getattr(config, "CLEAR_MEMORY_ON_STARTUP", False):
-                print(f"--- [清理模式] 检测到 CLEAR_MEMORY_ON_STARTUP=True，清空记忆集合 '{v2_name}' ---")
+                logger.info(f"--- [清理模式] 检测到 CLEAR_MEMORY_ON_STARTUP=True，清空记忆集合 '{v2_name}' ---")
                 try:
                     c.delete(collection_name=v2_name, filter="id >= 0")
                     try:
@@ -118,10 +121,10 @@ def init_memory_collection() -> None:
                     except Exception:
                         pass
                 except Exception as ce:
-                    print(f"⚠️ [清空记忆异常]: {ce}")
+                    logger.warning(f"⚠️ [清空记忆异常]: {ce}", exc_info=True)
                 # 多用户：每个用户一个独立集合，一并清空（集合本身保留，下次写入沿用）
                 for member_name in _member_collection_names(c):
-                    print(f"--- [清理模式] 清空 member 记忆集合 '{member_name}' ---")
+                    logger.info(f"--- [清理模式] 清空 member 记忆集合 '{member_name}' ---")
                     try:
                         c.delete(collection_name=member_name, filter="id >= 0")
                         try:
@@ -129,7 +132,7 @@ def init_memory_collection() -> None:
                         except Exception:
                             pass
                     except Exception as ce:
-                        print(f"⚠️ [清空记忆异常]: {ce}")
+                        logger.warning(f"⚠️ [清空记忆异常]: {ce}", exc_info=True)
                 os.makedirs(config.STORAGE_DIR, exist_ok=True)
                 with open(flag_path, "w", encoding="utf-8") as f:
                     f.write(str(int(time.time())))
@@ -138,7 +141,7 @@ def init_memory_collection() -> None:
             # 3. 幂等平滑迁移
             old_name = config.MEMORY_COLLECTION_NAME
             if c.has_collection(old_name) and not os.path.exists(flag_path):
-                print(f"--- [记忆迁移] 检测到旧集合 '{old_name}' 且未迁移，开始迁移至 '{v2_name}' ---")
+                logger.info(f"--- [记忆迁移] 检测到旧集合 '{old_name}' 且未迁移，开始迁移至 '{v2_name}' ---")
                 # 先清除上次可能中断残留的 legacy 行
                 try:
                     c.delete(collection_name=v2_name, filter='source == "legacy"')
@@ -147,7 +150,7 @@ def init_memory_collection() -> None:
                     except Exception:
                         pass
                 except Exception as de:
-                    print(f"⚠️ [记忆迁移] 清理残留 legacy 行跳过: {de}")
+                    logger.warning(f"⚠️ [记忆迁移] 清理残留 legacy 行跳过: {de}", exc_info=True)
 
                 try:
                     c.load_collection(collection_name=old_name)
@@ -176,7 +179,7 @@ def init_memory_collection() -> None:
                         ok, reason = check_memory_text(txt)
                         status = "active" if ok else "deleted"
                         if not ok:
-                            print(
+                            logger.warning(
                                 f"⚠️ [记忆迁移] 旧记忆 (id={item.get('id')}) 文本不合规 ({reason})，置为 deleted: {txt[:50]}"
                             )
 
@@ -210,10 +213,10 @@ def init_memory_collection() -> None:
                 os.makedirs(config.STORAGE_DIR, exist_ok=True)
                 with open(flag_path, "w", encoding="utf-8") as f:
                     f.write(str(now))
-                print(f"✅ [记忆迁移完成] 共迁移 {migrated_count} 条记录，已生成标记文件 '{flag_path}'")
+                logger.info(f"✅ [记忆迁移完成] 共迁移 {migrated_count} 条记录，已生成标记文件 '{flag_path}'")
 
         except Exception as e:
-            print(f"❌ [记忆集合初始化失败]: {e}")
+            logger.exception(f"❌ [记忆集合初始化失败]: {e}")
 
 
 def _ensure_loaded(c, coll_name: str) -> None:
@@ -269,12 +272,12 @@ def search_memory(query: str, top_k: int = 3, min_score: float | None = None, *,
                 text = hit["entity"]["text"]
                 if score >= min_score:
                     memories.append(text)
-                    print(f"🧠 \033[96m[记忆检索]\033[0m 采用 (score={score:.3f} ≥ {min_score}): {text}")
+                    logger.debug(f"🧠 [记忆检索] 采用 (score={score:.3f} ≥ {min_score}): {text}")
                 else:
-                    print(f"🧠 \033[90m[记忆检索]\033[0m 丢弃 (score={score:.3f} < {min_score}): {text}")
+                    logger.debug(f"🧠 [记忆检索] 丢弃 (score={score:.3f} < {min_score}): {text}")
         return memories
     except Exception as e:
-        print(f"❌ [搜索记忆失败]: {e}")
+        logger.exception(f"❌ [搜索记忆失败]: {e}")
         return []
 
 
@@ -313,7 +316,7 @@ def recall_similar(text: str, top_k: int | None = None, *, user_id: str) -> list
                 )
         return candidates
     except Exception as e:
-        print(f"❌ [候选记忆召回失败]: {e}")
+        logger.exception(f"❌ [候选记忆召回失败]: {e}")
         return []
 
 
@@ -347,7 +350,7 @@ def add_memory(
             )
             for item in active_existing:
                 if normalize_text(item.get("text", "")) == norm_new:
-                    print(
+                    logger.info(
                         f"🧠 [记忆写入] ADD 丢弃 (已存在规范化完全相同的事实, id={item.get('id')}): '{item.get('text')}'"
                     )
                     return None
@@ -374,10 +377,10 @@ def add_memory(
                 c.flush(coll_name)
             except Exception:
                 pass
-            print(f"🧠 \033[92m[记忆写入] ADD 成功\033[0m (id={new_id}): {text}")
+            logger.info(f"🧠 [记忆写入] ADD 成功 (id={new_id}): {text}")
             return new_id
         except Exception as e:
-            print(f"❌ [添加记忆失败]: {e}")
+            logger.exception(f"❌ [添加记忆失败]: {e}")
             return None
 
 
@@ -404,7 +407,7 @@ def supersede_memory(
         c = get_client()
         coll_name = _resolve_collection(c, user_id, create=False)
         if coll_name is None:
-            print(f"🧠 [记忆写入] UPDATE 丢弃: 目标记忆 (id={old_id}) 不存在或状态非 active")
+            logger.info(f"🧠 [记忆写入] UPDATE 丢弃: 目标记忆 (id={old_id}) 不存在或状态非 active")
             return None
 
         old_rows = c.query(
@@ -413,7 +416,7 @@ def supersede_memory(
             output_fields=["id", "status", "text"],
         )
         if not old_rows or old_rows[0].get("status") != "active":
-            print(f"🧠 [记忆写入] UPDATE 丢弃: 目标记忆 (id={old_id}) 不存在或状态非 active")
+            logger.info(f"🧠 [记忆写入] UPDATE 丢弃: 目标记忆 (id={old_id}) 不存在或状态非 active")
             return None
 
         # 幂等检查：新文本与已有任一 active 记忆相同则丢弃
@@ -425,7 +428,9 @@ def supersede_memory(
         )
         for item in active_existing:
             if normalize_text(item.get("text", "")) == norm_new:
-                print(f"🧠 [记忆写入] UPDATE 丢弃 (已存在规范化相同记忆, id={item.get('id')}): '{item.get('text')}'")
+                logger.info(
+                    f"🧠 [记忆写入] UPDATE 丢弃 (已存在规范化相同记忆, id={item.get('id')}): '{item.get('text')}'"
+                )
                 return None
 
         new_id = _generate_id()
@@ -461,14 +466,14 @@ def supersede_memory(
                     pass
             except Exception:
                 pass
-            print(f"❌ [记忆更新失败 - 已回滚新行]: {ue}")
+            logger.warning(f"❌ [记忆更新失败 - 已回滚新行]: {ue}")
             raise ue
 
         try:
             c.flush(coll_name)
         except Exception:
             pass
-        print(f"🧠 \033[93m[记忆写入] UPDATE 成功\033[0m (old_id={old_id} -> new_id={new_id}): {new_text}")
+        logger.info(f"🧠 [记忆写入] UPDATE 成功 (old_id={old_id} -> new_id={new_id}): {new_text}")
         return new_id
 
 
@@ -480,7 +485,7 @@ def retire_memory(mem_id: int, *, evidence: str = "", user_id: str) -> bool:
             c = get_client()
             coll_name = _resolve_collection(c, user_id, create=False)
             if coll_name is None:
-                print(f"🧠 [记忆写入] DELETE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 active")
+                logger.info(f"🧠 [记忆写入] DELETE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 active")
                 return False
 
             old_rows = c.query(
@@ -489,7 +494,7 @@ def retire_memory(mem_id: int, *, evidence: str = "", user_id: str) -> bool:
                 output_fields=["id", "status"],
             )
             if not old_rows or old_rows[0].get("status") != "active":
-                print(f"🧠 [记忆写入] DELETE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 active")
+                logger.info(f"🧠 [记忆写入] DELETE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 active")
                 return False
 
             now = int(time.time())
@@ -509,10 +514,10 @@ def retire_memory(mem_id: int, *, evidence: str = "", user_id: str) -> bool:
                 c.flush(coll_name)
             except Exception:
                 pass
-            print(f"🧠 \033[91m[记忆写入] DELETE 成功\033[0m (id={mem_id}, evidence='{evidence}')")
+            logger.info(f"🧠 [记忆写入] DELETE 成功 (id={mem_id}, evidence='{evidence}')")
             return True
         except Exception as e:
-            print(f"❌ [删除记忆失败]: {e}")
+            logger.exception(f"❌ [删除记忆失败]: {e}")
             return False
 
 
@@ -524,7 +529,7 @@ def restore_memory(mem_id: int, *, user_id: str) -> bool:
             c = get_client()
             coll_name = _resolve_collection(c, user_id, create=False)
             if coll_name is None:
-                print(f"🧠 [记忆写入] RESTORE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 deleted")
+                logger.info(f"🧠 [记忆写入] RESTORE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 deleted")
                 return False
 
             old_rows = c.query(
@@ -533,7 +538,7 @@ def restore_memory(mem_id: int, *, user_id: str) -> bool:
                 output_fields=["id", "status"],
             )
             if not old_rows or old_rows[0].get("status") != "deleted":
-                print(f"🧠 [记忆写入] RESTORE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 deleted")
+                logger.info(f"🧠 [记忆写入] RESTORE 丢弃: 目标记忆 (id={mem_id}) 不存在或状态非 deleted")
                 return False
 
             now = int(time.time())
@@ -546,10 +551,10 @@ def restore_memory(mem_id: int, *, user_id: str) -> bool:
                 c.flush(coll_name)
             except Exception:
                 pass
-            print(f"🧠 \033[92m[记忆写入] RESTORE 成功\033[0m (id={mem_id})")
+            logger.info(f"🧠 [记忆写入] RESTORE 成功 (id={mem_id})")
             return True
         except Exception as e:
-            print(f"❌ [恢复记忆失败]: {e}")
+            logger.exception(f"❌ [恢复记忆失败]: {e}")
             return False
 
 
@@ -581,7 +586,7 @@ def list_memories(include_inactive: bool = False, *, user_id: str) -> list[dict[
         )
         return results or []
     except Exception as e:
-        print(f"❌ [列出记忆失败]: {e}")
+        logger.exception(f"❌ [列出记忆失败]: {e}")
         return []
 
 
@@ -602,8 +607,8 @@ def purge_memories(ids: list[int], *, user_id: str) -> int:
                 c.flush(coll_name)
             except Exception:
                 pass
-            print(f"⚠️ [记忆物理清除] 已物理删除 {len(int_ids)} 条记录: {int_ids}")
+            logger.info(f"⚠️ [记忆物理清除] 已物理删除 {len(int_ids)} 条记录: {int_ids}")
             return len(int_ids)
         except Exception as e:
-            print(f"❌ [物理清除记忆失败]: {e}")
+            logger.exception(f"❌ [物理清除记忆失败]: {e}")
             return 0
