@@ -16,6 +16,10 @@ from app import bootstrap
 
 bootstrap.apply()
 
+from app import logging_config
+
+logging_config.setup_logging("script")
+
 import argparse
 import sys
 from typing import Any

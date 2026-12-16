@@ -4,15 +4,16 @@ from app import bootstrap
 
 bootstrap.apply()
 
+from app import logging_config
+
+logging_config.setup_logging("cli")
+
 import argparse
 import asyncio
 import base64
 import collections
-import logging
 import os
 import threading
-
-logging.basicConfig(level=logging.WARNING, format="%(asctime)s - %(levelname)s - %(message)s")
 
 from app import config
 from app.services import chat_service, scheduler_service
