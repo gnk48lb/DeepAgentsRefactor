@@ -30,7 +30,8 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage
+from langgraph.types import Command
 
 from app import config
 from app.utils.text import extract_text
@@ -265,6 +266,24 @@ def _format_preview(obj: Any, max_chars: int | None = None) -> str:
 def _texts(obj: Any, max_chars: int | None = None) -> tuple[str, str]:
     """(文件用的全文, 终端用的预览)：两者都脱敏；全文是紧凑的 JSON、不截断，预览是缩进的 JSON、按上限截断。"""
     return _format_full(obj, None), _format_preview(obj, max_chars)
+
+
+def _report_of(output: Any) -> Any:
+    """子专家战报要记的内容：task 工具返回 Command(update={"messages": [...]}) 时只取最后一条 ToolMessage 的正文
+    （整个 Command 的 repr 与前一条「输出回复」重复）；content 不是 str（如内容块列表）时用 str() 兜底。
+    不是 Command、没有 ToolMessage、取值出错都原样返回。只读，不改 output。"""
+    try:
+        if not isinstance(output, Command) or not isinstance(output.update, dict):
+            return output
+        messages = output.update.get("messages")
+        if not isinstance(messages, (list, tuple)):
+            return output
+        for msg in reversed(messages):
+            if isinstance(msg, ToolMessage):
+                return msg.content if isinstance(msg.content, str) else str(msg.content)
+        return output
+    except Exception:
+        return output
 
 
 # ── 发记录：msg 给文件（标题 + 全文），ui 给终端（框线 / 颜色 / 预览）──
@@ -746,13 +765,14 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
 
             if not _tool_log.isEnabledFor(_INFO):
                 return
-            full, shown = _texts(output)
             if name == "task":
+                full, shown = _texts(_report_of(output))
                 target = f" ({subagent})" if subagent else ""
                 text = f"🏁 [子专家执行完毕{target}] (耗时 {elapsed:.2f}s)"
                 _emit_line(_tool_log, _INFO, text, "blue", shown=f"└── {text}")
                 _emit_box(_tool_log, _INFO, f"📋 [子专家战报摘要{target}]", full, shown, "blue")
             else:
+                full, shown = _texts(output)
                 _emit_box(_tool_log, _INFO, f"🟢 [工具返回] {name} (耗时 {elapsed:.2f}s)", full, shown, "green")
         except Exception:
             pass

@@ -10,6 +10,8 @@
   6  级别与 logger 名：每类事件各自在哪个 app.trace.* 上、什么级别；ERROR 带 exc_info，文件里有栈
   7  一整个回合：督导 -> 子专家 -> 工具 -> HITL 挂起 -> 恢复 -> 回复，文件里按顺序、同一个 turn / sid / uid
   8  server 模式（systemd，非 TTY）：INFO 的执行脉络不上 stderr，ERROR 以纯文本进 journald
+  9  子专家战报摘要：task 返回 Command 时只记最后一条 ToolMessage 的正文（content 不是 str 用 str() 兜底）；
+     不是 Command / 没有 ToolMessage / 取值出错都原样；普通工具的返回不受影响；不改 output
 """
 
 import logging
@@ -24,6 +26,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langgraph.errors import GraphInterrupt
+from langgraph.types import Command
 
 from app import config
 from app import logging_config as lc
@@ -537,3 +540,105 @@ def test_server_mode_keeps_the_trace_in_the_file_and_off_stderr(start_logging, h
     err = capsys.readouterr().err
     assert "[工具异常] read_file" in err and "参数不合法" in err  # ERROR 以纯文本进 journald
     assert "╭" not in err and "\x1b" not in err
+
+
+# ── 9 子专家战报摘要 ──
+
+
+def _finish_subagent(handler, output) -> None:
+    run = uuid.uuid4()
+    args = {"subagent_type": "MapAgent", "description": "查路线"}
+    handler.on_tool_start({"name": "task"}, str(args), run_id=run, inputs=args)
+    handler.on_tool_end(output, run_id=run)
+
+
+def _report_record(logs) -> logging.LogRecord:
+    (rec,) = [r for r in logs.records if "子专家战报摘要" in r.getMessage()]
+    return rec
+
+
+def _report_line(logs) -> str:
+    (line,) = [line for line in logs.lines if "子专家战报摘要" in line]
+    return line
+
+
+def test_subagent_report_of_a_command_is_only_the_last_tool_message(start_logging, handler, capsys):
+    logs = start_logging("cli")
+    messages = [
+        ToolMessage(content="早先的汇报 FIRST_x1", tool_call_id="a"),
+        AIMessage(content="中间的 AI 文本 MID_y2"),
+        ToolMessage(content="【内部专家汇报】最终战报 LAST_z3", tool_call_id="b"),
+    ]
+    cmd = Command(update={"files": {}, "messages": messages})
+    before = repr(cmd)
+    out_of(capsys)
+    _finish_subagent(handler, cmd)
+
+    assert repr(cmd) == before and cmd.update["messages"] is messages and len(messages) == 3, "不能改业务返回值"
+    assert _report_record(logs).getMessage().endswith(" | 【内部专家汇报】最终战报 LAST_z3")
+    assert _report_line(logs).endswith(" | 【内部专家汇报】最终战报 LAST_z3")
+    for absent in ("Command(", "FIRST_x1", "MID_y2"):
+        assert absent not in logs.text, absent
+    shown = out_of(capsys)
+    assert "子专家战报摘要" in shown and "LAST_z3" in shown
+    for absent in ("Command(", "FIRST_x1", "MID_y2"):
+        assert absent not in shown, absent
+
+
+def test_subagent_report_content_blocks_fall_back_to_str(start_logging, handler):
+    logs = start_logging("cli")
+    blocks = [{"type": "text", "text": "块状战报 BLOCK_q7"}]
+    _finish_subagent(handler, Command(update={"messages": [ToolMessage(content=blocks, tool_call_id="b")]}))
+    assert _report_record(logs).getMessage().endswith(" | " + str(blocks))
+    assert "Command(" not in logs.text
+
+
+class _BrokenUpdate(dict):
+    def get(self, *a, **k):
+        raise RuntimeError("broken update")
+
+
+class _LooksLikeCommand:
+    """有 update 字典、但不是 langgraph 的 Command：只认 Command，别的对象原样记录。"""
+
+    def __init__(self, update):
+        self.update = update
+
+    def __repr__(self) -> str:
+        return f"_LooksLikeCommand(update={self.update!r})"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "路线：机场捷运直达",
+        Command(update={"messages": [AIMessage(content="只有 AI 消息")]}),
+        Command(goto="somewhere"),
+        Command(update=_BrokenUpdate(messages=[ToolMessage(content="不该被取出", tool_call_id="b")])),
+        _LooksLikeCommand(update={"messages": [ToolMessage(content="不是 Command 不该被取出", tool_call_id="b")]}),
+    ],
+    ids=[
+        "plain-string",
+        "command-without-tool-message",
+        "command-without-update",
+        "update-raises",
+        "not-a-command-but-has-update",
+    ],
+)
+def test_subagent_report_of_anything_else_is_recorded_as_before(start_logging, handler, output):
+    logs = start_logging("cli")
+    before = repr(output)
+    _finish_subagent(handler, output)
+    full, _shown = cli_logger._texts(output)
+    assert _report_record(logs).getMessage().endswith(" | " + full)
+    assert repr(output) == before
+
+
+def test_plain_tool_returns_are_not_affected(start_logging, handler):
+    logs = start_logging("cli")
+    cmd = Command(update={"messages": [ToolMessage(content="写入完成 DONE_k9", tool_call_id="b")]})
+    run = uuid.uuid4()
+    handler.on_tool_start({"name": "write_file"}, "{}", run_id=run, inputs={"path": "x"})
+    handler.on_tool_end(cmd, run_id=run)
+    (rec,) = [r for r in logs.records if "[工具返回] write_file" in r.getMessage()]
+    assert rec.getMessage().endswith(" | " + cli_logger._texts(cmd)[0]) and "Command(" in rec.getMessage()
