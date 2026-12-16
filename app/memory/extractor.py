@@ -1,6 +1,7 @@
 """后台异步长期记忆两阶段提取、对账与版本化持久化 (所在层: L2)"""
 
 import asyncio
+import logging
 from typing import Any, TypeVar
 
 from langchain_core.output_parsers import PydanticOutputParser
@@ -17,6 +18,8 @@ from app.memory.injector import strip_memory_block
 from app.runtime import cli_logger
 from app.utils.identity import validate_user_id
 from app.utils.text import extract_text
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -121,7 +124,7 @@ async def _invoke_structured(prompt: str, schema: type[T]) -> T | None:
         content = extract_text(res.content)
         return parser.parse(content)
     except Exception as e:
-        print(f"⚠️ [结构化解析失败]: {e}")
+        logger.warning(f"⚠️ [结构化解析失败]: {e}", exc_info=True)
         return None
 
 
@@ -138,7 +141,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             return
 
         if len(clean_user_text) > config.MEMORY_EXTRACT_MAX_USER_CHARS:
-            print(
+            logger.info(
                 f"--- 🧠 [记忆提取跳过]: 用户消息过长 ({len(clean_user_text)} > {config.MEMORY_EXTRACT_MAX_USER_CHARS})，疑似第三方文本 ---"
             )
             return
@@ -150,7 +153,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
         )
         extract_result: ExtractionResult | None = await _invoke_structured(p1_prompt, ExtractionResult)
         if extract_result is None:
-            print("--- 🧠 [记忆提取失败]: 阶段1 LLM 解析失败，fail-closed 本轮不记录 ---")
+            logger.warning("--- 🧠 [记忆提取失败]: 阶段1 LLM 解析失败，fail-closed 本轮不记录 ---")
             return
 
         # 护栏校验阶段1产出的陈述
@@ -162,7 +165,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             if ok:
                 valid_statements.append({"kind": "assert", "text": f.text, "evidence": f.evidence})
             else:
-                print(f"🧠 [记忆护栏拦截] fact '{f.text}' 丢弃: {reason}")
+                logger.info(f"🧠 [记忆护栏拦截] fact '{f.text}' 丢弃: {reason}")
 
         for r in extract_result.retractions:
             if len(valid_statements) >= config.MEMORY_MAX_STATEMENTS_PER_TURN:
@@ -171,10 +174,10 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
             if ok:
                 valid_statements.append({"kind": "retract", "text": r.text, "evidence": r.evidence})
             else:
-                print(f"🧠 [记忆护栏拦截] retraction '{r.text}' 丢弃: {reason}")
+                logger.info(f"🧠 [记忆护栏拦截] retraction '{r.text}' 丢弃: {reason}")
 
         if not valid_statements:
-            print("--- 🧠 [记忆提取完成]: 未发现符合条件的长期事实或撤回请求 ---")
+            logger.info("--- 🧠 [记忆提取完成]: 未发现符合条件的长期事实或撤回请求 ---")
             return
 
         # 召回旧记忆候选
@@ -200,7 +203,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
                         user_id=user_id,
                     )
                 else:
-                    print(f"🧠 [记忆对账] 无候选旧记忆，撤回操作丢弃: {s['text']}")
+                    logger.info(f"🧠 [记忆对账] 无候选旧记忆，撤回操作丢弃: {s['text']}")
             return
 
         # 分支：有候选旧记忆，进入阶段2对账
@@ -225,7 +228,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
 
         reconcile_result: ReconcileResult | None = await _invoke_structured(p2_prompt, ReconcileResult)
         if reconcile_result is None:
-            print("--- 🧠 [记忆对账失败]: 阶段2 LLM 解析失败，fail-closed 本轮不执行写操作 ---")
+            logger.warning("--- 🧠 [记忆对账失败]: 阶段2 LLM 解析失败，fail-closed 本轮不执行写操作 ---")
             return
 
         # 护栏校验阶段2操作
@@ -266,7 +269,7 @@ async def extract_and_store_memory(user_text: str, *, user_id: str) -> None:
                         user_id=user_id,
                     )
             elif op == "NONE":
-                print(f"🧠 [记忆对账] {op_info['statement_alias']} 对账判定为 NONE，跳过")
+                logger.info(f"🧠 [记忆对账] {op_info['statement_alias']} 对账判定为 NONE，跳过")
 
     except Exception as e:
-        print(f"⚠️ \033[91m[后台记忆处理异常]\033[0m: {str(e)}")
+        logger.exception(f"⚠️ [后台记忆处理异常]: {str(e)}")

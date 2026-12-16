@@ -9,16 +9,27 @@
   5  store：吞掉异常后继续执行的 WARNING 带 exc_info（集合枚举失败、清空记忆异常、迁移清理残留跳过）；
      不是异常的 WARNING（旧记忆不合规置为 deleted）不带；初始化 / 清理 / 迁移 / 物理清除是 INFO
   6  任何记录里都没有 ANSI 转义
+  7  extractor：结构化解析失败是 WARNING 带 exc_info；阶段 1 / 2 的 fail-closed 是 WARNING（不带）；消息过长跳过是 INFO；
+     护栏拦截 / 提取完成未发现 / 无候选撤回丢弃 / 对账 NONE 是 INFO；后台兜底是 ERROR 带 exc_info；
+     UPDATE 回滚时整条链只有一条 ERROR（store 的 WARNING + extractor 外层的 ERROR）
 """
 
 import logging
 import re
+from types import SimpleNamespace
 
 import pytest
 
 from app import config
 from app.infra import models
-from app.memory import store
+from app.memory import extractor, store
+from app.memory.extractor import (
+    ExtractionResult,
+    FactStatement,
+    ReconcileAction,
+    ReconcileResult,
+    RetractionStatement,
+)
 
 OWNER = "owner"
 _CLAUSE = re.compile(r'^(\w+) (==|>=) ("[^"]*"|-?\d+)$')
@@ -320,6 +331,151 @@ def test_collection_creation_and_purge_are_info(fake, logs):
     assert msgs[-1] == (logging.INFO, "⚠️ [记忆物理清除] 已物理删除 2 条记录: [1, 2]")
 
 
-def test_store_source_has_no_print_and_no_ansi():
-    src = open(store.__file__, encoding="utf-8").read()
+@pytest.mark.parametrize("module", [store, extractor], ids=["store", "extractor"])
+def test_source_has_no_print_and_no_ansi(module):
+    src = open(module.__file__, encoding="utf-8").read()
     assert "print(" not in src and "\\033" not in src
+
+
+# ── 7 extractor ──
+
+
+def memory_records(caplog) -> list[logging.LogRecord]:
+    """store 与 extractor 两个 logger 的记录，按发生顺序。"""
+    recs = [r for r in caplog.records if r.name in ("app.memory.store", "app.memory.extractor")]
+    for r in recs:
+        assert "\x1b" not in r.getMessage(), r.getMessage()
+    return recs
+
+
+def script(monkeypatch, *results) -> list:
+    """阶段 1 / 阶段 2 的结构化输出依次取 results（None 表示解析失败）；返回剩余队列，便于断言调用次数。"""
+    queue = list(results)
+
+    async def fake_invoke(prompt, schema):
+        return queue.pop(0)
+
+    monkeypatch.setattr(extractor, "_invoke_structured", fake_invoke)
+    return queue
+
+
+def facts(*pairs) -> ExtractionResult:
+    return ExtractionResult(facts=[FactStatement(text=t, evidence=e) for t, e in pairs], retractions=[])
+
+
+class _UnparseableLLM:
+    async def ainvoke(self, prompt, config=None):
+        return SimpleNamespace(content="这不是 JSON")
+
+
+@pytest.fixture
+def roomy(monkeypatch):
+    monkeypatch.setattr(config, "MEMORY_EXTRACT_MAX_USER_CHARS", 2000)
+    monkeypatch.setattr(config, "MEMORY_MAX_STATEMENTS_PER_TURN", 5)
+
+
+async def test_unparseable_output_is_a_warning_with_the_exception_then_fail_closed(fake, logs, roomy, monkeypatch):
+    monkeypatch.setitem(models._cache, "extractor_llm", _UnparseableLLM())
+    await extractor.extract_and_store_memory("我住在台北市信义路", user_id=OWNER)
+    recs = memory_records(logs)
+    parse, closed = at(recs, logging.WARNING)
+    assert parse.name == "app.memory.extractor" and parse.getMessage().startswith("⚠️ [结构化解析失败]: ")
+    assert parse.exc_info is not None  # 异常在 _invoke_structured 里被吞掉
+    assert closed.getMessage() == "--- 🧠 [记忆提取失败]: 阶段1 LLM 解析失败，fail-closed 本轮不记录 ---"
+    assert closed.exc_info is None
+    assert not at(recs, logging.ERROR) and fake.rows[store.collection_name(OWNER)] == {}
+
+
+async def test_too_long_message_is_skipped_at_info(fake, logs, monkeypatch):
+    monkeypatch.setattr(config, "MEMORY_EXTRACT_MAX_USER_CHARS", 5)
+    queue = script(monkeypatch)  # 不该调用 LLM：调了就 pop 空队列 -> 落入兜底 -> ERROR
+    await extractor.extract_and_store_memory("这是一段很长的第三方文本", user_id=OWNER)
+    (rec,) = memory_records(logs)
+    assert rec.levelno == logging.INFO and rec.getMessage().startswith("--- 🧠 [记忆提取跳过]: 用户消息过长 (12 > 5)")
+    assert queue == []
+
+
+async def test_guard_rejections_and_nothing_found_are_info(fake, logs, roomy, monkeypatch):
+    script(
+        monkeypatch,
+        ExtractionResult(
+            facts=[FactStatement(text="用户住在台北", evidence="不存在的原话")],
+            retractions=[RetractionStatement(text="用户对海鲜过敏", evidence="也不存在")],
+        ),
+    )
+    await extractor.extract_and_store_memory("我住在台北", user_id=OWNER)
+    recs = memory_records(logs)
+    assert [r.levelno for r in recs] == [logging.INFO] * 3, [(r.levelname, r.getMessage()) for r in recs]
+    fact, retraction, done = (r.getMessage() for r in recs)
+    assert fact.startswith("🧠 [记忆护栏拦截] fact '用户住在台北' 丢弃: 证据护栏未通过")
+    assert retraction.startswith("🧠 [记忆护栏拦截] retraction '用户对海鲜过敏' 丢弃: 证据护栏未通过")
+    assert done == "--- 🧠 [记忆提取完成]: 未发现符合条件的长期事实或撤回请求 ---"
+
+
+async def test_no_candidates_adds_facts_and_drops_retractions_at_info(fake, logs, roomy, monkeypatch):
+    script(
+        monkeypatch,
+        ExtractionResult(
+            facts=[FactStatement(text="用户住在台北", evidence="住在台北")],
+            retractions=[RetractionStatement(text="用户的电话号码", evidence="忘掉我的电话")],
+        ),
+    )
+    await extractor.extract_and_store_memory("我住在台北，忘掉我的电话", user_id=OWNER)
+    msgs = [(r.name, r.levelno, r.getMessage()) for r in memory_records(logs) if r.levelno >= logging.INFO]
+    assert ("app.memory.extractor", logging.INFO, "🧠 [记忆对账] 无候选旧记忆，撤回操作丢弃: 用户的电话号码") in msgs
+    added = [m for m in msgs if m[0] == "app.memory.store" and "ADD 成功" in m[2]]
+    assert len(added) == 1 and added[0][1] == logging.INFO and added[0][2].endswith(": 用户住在台北")
+    assert not [m for m in msgs if m[1] >= logging.WARNING]
+
+
+async def test_stage_two_fail_closed_is_a_warning_and_writes_nothing(fake, logs, roomy, monkeypatch):
+    add_owner_row(fake, 1, "用户住在新北")
+    script(monkeypatch, facts(("用户住在台北", "住在台北")), None)
+    await extractor.extract_and_store_memory("我住在台北", user_id=OWNER)
+    recs = memory_records(logs)
+    (warn,) = at(recs, logging.WARNING)
+    assert warn.getMessage() == "--- 🧠 [记忆对账失败]: 阶段2 LLM 解析失败，fail-closed 本轮不执行写操作 ---"
+    assert warn.exc_info is None and not at(recs, logging.ERROR)
+    assert list(fake.rows[store.collection_name(OWNER)]) == [1]
+
+
+async def test_reconcile_none_is_info(fake, logs, roomy, monkeypatch):
+    add_owner_row(fake, 1, "用户住在台北")
+    script(
+        monkeypatch,
+        facts(("用户住在台北", "住在台北")),
+        ReconcileResult(actions=[ReconcileAction(statement="S1", op="NONE")]),
+    )
+    await extractor.extract_and_store_memory("我住在台北", user_id=OWNER)
+    recs = memory_records(logs)
+    nones = [r for r in recs if "对账判定为 NONE" in r.getMessage()]
+    assert [(r.levelno, r.getMessage()) for r in nones] == [(logging.INFO, "🧠 [记忆对账] S1 对账判定为 NONE，跳过")]
+    assert not [r for r in recs if r.levelno >= logging.WARNING]
+
+
+async def test_rolled_back_update_counts_as_one_error(fake, logs, roomy, monkeypatch):
+    add_owner_row(fake, 1, "用户住在新北")
+    fake.fail.add("upsert")
+    script(
+        monkeypatch,
+        facts(("用户住在台北", "住在台北")),
+        ReconcileResult(actions=[ReconcileAction(statement="S1", op="UPDATE", target="M1")]),
+    )
+    await extractor.extract_and_store_memory("我搬家了，现在住在台北", user_id=OWNER)  # fail-closed：不向外抛
+    recs = memory_records(logs)
+    (warn,) = at(recs, logging.WARNING)
+    assert warn.name == "app.memory.store" and warn.exc_info is None
+    (err,) = [r for r in recs if r.levelno >= logging.ERROR]
+    assert err.name == "app.memory.extractor" and err.getMessage() == "⚠️ [后台记忆处理异常]: fake upsert failed"
+    assert err.exc_info is not None and err.exc_info[0] is RuntimeError
+
+
+async def test_background_failure_is_error_with_the_exception(fake, logs, monkeypatch):
+    def boom(text):
+        raise ValueError("strip failed")
+
+    monkeypatch.setattr(extractor, "strip_memory_block", boom)
+    assert await extractor.extract_and_store_memory("我住在台北", user_id=OWNER) is None
+    (rec,) = memory_records(logs)
+    assert rec.levelno == logging.ERROR and rec.getMessage() == "⚠️ [后台记忆处理异常]: strip failed"
+    assert rec.exc_info is not None and rec.exc_info[0] is ValueError
