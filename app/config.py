@@ -512,3 +512,62 @@ MCP_STARTUP_TIMEOUT_SECONDS = 180
 
 # 网页抓取文本上限
 WEBPAGE_MAX_CHARS = 30000
+
+
+# ── 日志体系（app/logging_config.py 装配；变量说明见 .env.example）──
+# 只在这里读环境变量。级别与是否落盘随运行模式（cli / server / script）有不同默认值，这里只做规范化：
+# 空串 / "auto" 表示没指定，由 logging_config 按模式解析。非法值一律回落或夹紧，不在 import 时崩溃。
+# 变量名不叫 LOG_LEVEL：会撞 NoneBot 自己的 log_level（VPS 的 .env 里已经有 LOG_LEVEL=INFO）。
+_APP_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+def _env_log_level(name: str) -> str:
+    """规范成 DEBUG / INFO / WARNING / ERROR / CRITICAL 之一（WARN 当 WARNING）；空或非法返回 ""，表示按运行模式取默认。"""
+    value = (os.getenv(name) or "").strip().upper()
+    if value == "WARN":
+        value = "WARNING"
+    return value if value in _APP_LOG_LEVELS else ""
+
+
+def _env_log_file(name: str) -> str:
+    """规范成 "1" / "0" / "auto"；空或非法按 auto。"""
+    value = (os.getenv(name) or "").strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return "1"
+    if value in ("0", "false", "no", "off"):
+        return "0"
+    return "auto"
+
+
+def _env_clamped_int(name: str, default: int, low: int, high: int) -> int:
+    """非数字回退到默认值，数字夹紧到 [low, high]。"""
+    return min(max(_env_int(name, default), low), high)
+
+
+def _env_log_record_max(name: str, default: int) -> int:
+    """0 = 不限；负数与非数字回退到默认值；过小的正数夹到 100（再小连截断标记都放不下）。"""
+    value = _env_int(name, default)
+    if value < 0:
+        return default
+    return 0 if value == 0 else max(value, 100)
+
+
+def _env_name_list(name: str) -> tuple[str, ...]:
+    """逗号分隔的名字列表：去空白、去空项、去重，保持书写顺序。"""
+    seen: dict[str, None] = {}
+    for part in (os.getenv(name) or "").split(","):
+        part = part.strip()
+        if part:
+            seen.setdefault(part)
+    return tuple(seen)
+
+
+APP_LOG_LEVEL = _env_log_level("APP_LOG_LEVEL")  # "" = cli 取 DEBUG，server / script 取 INFO
+APP_LOG_FILE = _env_log_file("APP_LOG_FILE")  # auto：server 落盘，cli / script 不落盘
+# 日志目录相对项目根；不放 storage/（会被 backup.sh 打包）
+APP_LOG_DIR = _resolve_path((os.getenv("APP_LOG_DIR") or "").strip() or "logs")
+APP_LOG_RETENTION_DAYS = _env_clamped_int("APP_LOG_RETENTION_DAYS", 30, 1, 365)
+APP_LOG_MAX_TOTAL_MB = _env_clamped_int("APP_LOG_MAX_TOTAL_MB", 200, 10, 10240)
+APP_LOG_RECORD_MAX_CHARS = _env_log_record_max("APP_LOG_RECORD_MAX_CHARS", 200000)  # 文件里单条记录的字符上限，0 = 不限
+APP_LOG_THINKING = (os.getenv("APP_LOG_THINKING") or "0").strip().lower() in ("1", "true", "yes", "on")
+APP_LOG_VERBOSE = _env_name_list("APP_LOG_VERBOSE")  # 排障用：把这些第三方 logger 放开到 DEBUG
