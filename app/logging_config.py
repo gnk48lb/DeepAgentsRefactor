@@ -13,6 +13,8 @@ app/ 内部的业务模块只写 `logger = logging.getLogger(__name__)`，不 im
   2026-12-14 08:15:03.123 INFO     app.services.chat_round  sid=1a2b3c4d uid=owner turn=9f8e7d | 消息
 消息里的换行写成字面量 \\n（同时防止用户原话伪造日志行）；异常栈的续行以 TAB 开头。时间用进程本地时间。
 
+记录可以带 extra={"ui": {...}}：只有终端 formatter 读它（画框线 / 横幅 / 着色），文件 formatter 不看，文件里永远是 msg 本身。
+
 所有 handler 都挂在 root logger 上，项目 logger 向上传播到它；第三方 logger 只有 WARNING+ 才会被记下（见 _ThirdPartyGate）。
 不桥接 NoneBot / loguru：它们的输出继续进 journald。
 """
@@ -164,6 +166,19 @@ class FileFormatter(logging.Formatter):
 
 
 _RESET = "\033[0m"
+_BOLD = "\033[1m"
+# extra["ui"]["color"] 给颜色的名字，转义码只在这里：调用方（cli_logger）不碰 ANSI
+_UI_COLORS = {
+    "gray": "\033[90m",
+    "red": "\033[91m",
+    "green": "\033[92m",
+    "yellow": "\033[93m",
+    "blue": "\033[94m",
+    "magenta": "\033[95m",
+    "cyan": "\033[96m",
+}
+_BOX_WIDTH = 70  # 与迁移前 print_box / print_banner 的默认宽度一致
+_BANNER_WIDTH = 72
 _LEVEL_COLORS = {
     logging.DEBUG: "\033[90m",
     logging.INFO: "\033[92m",
@@ -177,14 +192,65 @@ class ConsoleFormatter(logging.Formatter):
     """终端用：`HH:MM:SS 级别 来源模块 | 消息`；消息里的换行保留（和原来的 print 一致）。
 
     color 由 handler 在每次 emit 时按当前 stream 决定；show_time=False 给 journald 用（它自己带时间戳）。
+    boxes=True（本机终端）时认记录上的 extra["ui"]，画成框线 / 横幅 / 着色的一行；journald 与脚本的 stderr 传 False，
+    一律输出纯文本的消息本身。
     """
 
-    def __init__(self, *, show_time: bool = True) -> None:
+    def __init__(self, *, show_time: bool = True, boxes: bool = True) -> None:
         super().__init__()
         self.show_time = show_time
+        self.boxes = boxes
         self.color = False
 
+    def _meta(self, record: logging.LogRecord) -> str:
+        """框线标题栏里的 `HH:MM:SS 级别 来源模块`（show_time=False 时没有时间）。"""
+        parts = [_timestamp(record, with_date=False)] if self.show_time else []
+        return " ".join([*parts, f"{record.levelname:<5}", record.name])
+
+    def _render_ui(self, record: logging.LogRecord, ui: dict[str, Any]) -> str | None:
+        """按 ui 提示渲染：kind 为 line / box / banner，color 是颜色名。kind 不认识就返回 None，调用方退回普通的一行。
+        内容渲染前先脱敏；不附异常栈（栈只进文件）。"""
+        kind = ui.get("kind")
+        color = _UI_COLORS.get(str(ui.get("color", "")), "") if self.color else ""
+        reset = _RESET if color else ""
+        meta = self._meta(record)
+        if kind == "line":
+            text = redact(record.getMessage())
+            bold = ui.get("bold")
+            if color:
+                if isinstance(bold, str) and bold and bold in text:
+                    text = text.replace(bold, f"{_BOLD}{bold}{_RESET}{color}", 1)
+                text = f"{color}{text}{_RESET}"
+            level = f"{record.levelname:<8}"
+            if self.color:
+                level = f"{_LEVEL_COLORS.get(record.levelno, '')}{level}{_RESET}"
+            prefix = f"{_timestamp(record, with_date=False)} " if self.show_time else ""
+            return ("\n" if ui.get("gap") else "") + f"{prefix}{level} {record.name} | {text}"
+        if kind == "box":
+            title = redact(str(ui.get("title", ""))).strip()
+            body = redact(str(ui.get("body", "")))
+            lines = body.splitlines() if body else ["(无内容)"]
+            bar = f"╭─ {meta} ─ {title} "
+            dashes = max(4, _BOX_WIDTH - len(title) - 6 - len(meta) - 3)
+            top = f"{color}{bar}{'─' * dashes}{reset}"
+            bottom = f"{color}╰{'─' * max(20, len(bar) + dashes - 2)}{reset}"
+            return "\n".join([top, *(f"{color}│{reset}  {line}" for line in lines), bottom])
+        if kind == "banner":
+            lines = [redact(str(line)) for line in ui.get("lines") or []]
+            top = f"{color}╔═ {meta} {'═' * max(4, _BANNER_WIDTH - 1 - len(meta) - 3)}{reset}"
+            bottom = f"{color}╚{'═' * (_BANNER_WIDTH - 1)}{reset}"
+            return "\n".join(["", top, *(f"{color}║{reset}  {line}" for line in lines), bottom])
+        return None
+
     def format(self, record: logging.LogRecord) -> str:
+        ui = getattr(record, "ui", None) if self.boxes else None
+        if isinstance(ui, dict):
+            try:
+                rendered = self._render_ui(record, ui)
+            except Exception:  # 渲染出错就退回普通的一行，不能丢记录
+                rendered = None
+            if rendered is not None:
+                return rendered
         level = f"{record.levelname:<8}"
         if self.color:
             level = f"{_LEVEL_COLORS.get(record.levelno, '')}{level}{_RESET}"
@@ -444,11 +510,11 @@ def _remember_logger(state: _State, logger: logging.Logger) -> None:
 def _build_console_handler(mode: str) -> logging.Handler:
     if mode == "server" and not _stdout_is_tty():
         # systemd：只把项目 logger 的 WARNING+ 以纯文本写到 stderr，进 journald
-        handler = _ConsoleHandler("stderr", ConsoleFormatter(show_time=False), color_ok=False)
+        handler = _ConsoleHandler("stderr", ConsoleFormatter(show_time=False, boxes=False), color_ok=False)
         handler.setLevel(logging.WARNING)
         handler.addFilter(_ProjectOnly())
     elif mode == "script":
-        handler = _ConsoleHandler("stderr", ConsoleFormatter(), color_ok=False)
+        handler = _ConsoleHandler("stderr", ConsoleFormatter(boxes=False), color_ok=False)
     else:
         handler = _ConsoleHandler("stdout", ConsoleFormatter(), color_ok=True)
     handler.addFilter(_ConsoleSwitch())

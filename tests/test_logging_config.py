@@ -674,6 +674,153 @@ def test_tty_server_console_keeps_third_party_warnings(log_dir, monkeypatch, cap
     assert "第三方 WARNING" in capsys.readouterr().out
 
 
+# ── 终端渲染 extra["ui"]（cli_logger 的框线 / 横幅 / 着色走这里）──
+
+_FIXED_TIME = time.mktime((2026, 12, 16, 12, 0, 0, 0, 0, -1))
+_META = "12:00:00 INFO  app.trace.tool"  # 29 列：时间、级别（补到 5 位）、来源模块
+
+
+def _ui_record(level=logging.INFO, name="app.trace.tool", msg="纯文本摘要", ui=None, exc_info=None):
+    record = logging.LogRecord(name, level, __file__, 1, msg, (), exc_info)
+    record.created, record.msecs = _FIXED_TIME, 0
+    if ui is not None:
+        record.ui = ui
+    return record
+
+
+def test_ui_box_title_bar_carries_time_level_and_source():
+    ui = {"kind": "box", "title": "T", "body": "第一行\n第二行", "color": "yellow"}
+    out = lc.ConsoleFormatter().format(_ui_record(ui=ui))
+    assert out.split("\n") == [
+        f"╭─ {_META} ─ T " + "─" * 31,  # 70 - 标题 1 - 6 - 标题栏 29 - 3
+        "│  第一行",
+        "│  第二行",
+        "╰" + "─" * 66,
+    ]
+    assert "纯文本摘要" not in out  # 终端看框里的预览，不是 msg
+    empty = lc.ConsoleFormatter().format(_ui_record(ui={"kind": "box", "title": "T", "body": ""}))
+    assert empty.split("\n")[1] == "│  (无内容)"
+
+
+def test_ui_banner_has_a_blank_line_before_and_the_meta_in_the_top_bar():
+    ui = {"kind": "banner", "lines": ["📥 [新请求]", "用户输入: 你好"], "color": "cyan"}
+    out = lc.ConsoleFormatter().format(_ui_record(name="app.trace.turn", ui=ui))
+    meta = "12:00:00 INFO  app.trace.turn"
+    assert out.split("\n") == ["", f"╔═ {meta} " + "═" * 39, "║  📥 [新请求]", "║  用户输入: 你好", "╚" + "═" * 71]
+
+
+def test_ui_line_is_the_usual_console_line_with_optional_gap_and_bold():
+    ui = {"kind": "line", "color": "magenta", "bold": "MainAgent", "gap": True}
+    record = _ui_record(name="app.trace.llm", msg="🤖 [LLM 调用结束] MainAgent (耗时 1.00s)", ui=ui)
+    plain = lc.ConsoleFormatter().format(record)
+    assert plain == "\n12:00:00 INFO     app.trace.llm | 🤖 [LLM 调用结束] MainAgent (耗时 1.00s)"
+    colored = lc.ConsoleFormatter()
+    colored.color = True
+    out = colored.format(record)
+    assert "\x1b[95m🤖 [LLM 调用结束] \x1b[1mMainAgent\x1b[0m\x1b[95m (耗时 1.00s)\x1b[0m" in out  # 只有 agent 名加粗
+    assert out.startswith("\n12:00:00 \x1b[92mINFO    \x1b[0m app.trace.llm | ")  # 级别列按级别着色，和普通记录一样
+
+
+def test_ui_colors_are_names_and_only_applied_on_a_color_terminal():
+    fmt = lc.ConsoleFormatter()
+    fmt.color = True
+    box = fmt.format(_ui_record(ui={"kind": "box", "title": "T", "body": "内容", "color": "yellow"}))
+    top, body, bottom = box.split("\n")
+    assert top.startswith("\x1b[93m╭─ ") and top.endswith("─\x1b[0m")
+    assert body == "\x1b[93m│\x1b[0m  内容"  # 只有竖线着色，正文保持原色（与迁移前一致）
+    assert bottom.startswith("\x1b[93m╰") and bottom.endswith("\x1b[0m")
+    unknown = fmt.format(_ui_record(ui={"kind": "box", "title": "T", "body": "内容", "color": "pink"}))
+    assert "\x1b[9" not in unknown.split("\n")[0] and "内容" in unknown  # 不认识的颜色名：不上色，也不出错
+    off = lc.ConsoleFormatter().format(_ui_record(ui={"kind": "box", "title": "T", "body": "内容", "color": "yellow"}))
+    assert "\x1b" not in off
+
+
+def test_ui_is_redacted_before_drawing(monkeypatch):
+    monkeypatch.setenv("SOME_SERVICE_API_KEY", _FAKE_ENV_SECRET)
+    secret_line = f"Authorization: Bearer abc.def-123 key={_FAKE_ENV_SECRET} 平台 ID：{_OPENID}"
+    fmt = lc.ConsoleFormatter()
+    box = fmt.format(_ui_record(ui={"kind": "box", "title": f"标题 {_FAKE_ENV_SECRET}", "body": secret_line}))
+    banner = fmt.format(_ui_record(ui={"kind": "banner", "lines": [secret_line]}))
+    line = fmt.format(_ui_record(msg=secret_line, ui={"kind": "line"}))
+    for out in (box, banner, line):
+        assert _FAKE_ENV_SECRET not in out and "abc.def-123" not in out and _OPENID not in out, out
+        assert "Bearer ***" in out or "标题" in out
+    assert f"平台 ID：{_OPENID[:8]}" in box
+    blob = "A" * 300  # 整段 base64：整体替换
+    assert "<Base64 Data, len=300>" in fmt.format(_ui_record(ui={"kind": "box", "title": "T", "body": blob}))
+
+
+def test_ui_records_do_not_append_the_traceback_but_plain_records_do():
+    try:
+        raise RuntimeError("boom-detail")
+    except RuntimeError:
+        exc = sys.exc_info()
+    ui = {"kind": "box", "title": "❌ [工具异常] read_file", "body": "错误类型: RuntimeError"}
+    boxed = lc.ConsoleFormatter().format(_ui_record(level=logging.ERROR, ui=ui, exc_info=exc))
+    assert "Traceback" not in boxed and "boom-detail" not in boxed  # 终端观感与迁移前一致；栈在文件里
+    plain = lc.ConsoleFormatter().format(_ui_record(level=logging.ERROR, exc_info=exc))
+    assert "Traceback" in plain and "boom-detail" in plain
+
+
+@pytest.mark.parametrize(
+    "ui",
+    [
+        "不是字典",
+        {"kind": "mystery"},
+        {"title": "没有 kind"},
+        {"kind": "banner", "lines": 5},
+        {"kind": "box", "title": object()},
+    ],
+)
+def test_malformed_ui_falls_back_to_the_plain_line(ui):
+    out = lc.ConsoleFormatter().format(_ui_record(ui=ui))
+    if isinstance(ui, dict) and ui.get("kind") == "box":
+        assert out.startswith("╭─")  # 标题不是字符串也能画（str() 兜底），不抛
+    else:
+        assert out == "12:00:00 INFO     app.trace.tool | 纯文本摘要"
+
+
+def test_ui_on_the_real_console_and_file(log_dir, monkeypatch, capsys):
+    monkeypatch.setattr(config, "APP_LOG_FILE", "1")
+    lc.setup_logging("cli")
+    ui = {"kind": "box", "title": "🔧 [工具执行] web_search", "body": "参数: 预览", "color": "yellow"}
+    logging.getLogger("app.trace.tool").info("🔧 [工具执行] web_search | 参数: 全文全文全文", extra={"ui": ui})
+    out = capsys.readouterr().out
+    assert out.startswith("╭─ ") and "app.trace.tool ─ 🔧 [工具执行] web_search" in out and "│  参数: 预览" in out
+    assert "全文全文全文" not in out and "\x1b" not in out  # 非 TTY：框线照画，不上色；终端看预览，不是 msg
+    (record,) = [m for m in _records(log_dir, "cli.log") if m["name"] == "app.trace.tool"]
+    assert (
+        record["msg"] == "🔧 [工具执行] web_search | 参数: 全文全文全文"
+    )  # 文件只认 msg：单行纯文本，没有框线、没有 ui
+    assert not set("╭╰│╔╚║─═") & set(_read(log_dir, "cli.log"))
+    fake = _FakeTty()
+    monkeypatch.setattr(sys, "stdout", fake)
+    logging.getLogger("app.trace.tool").info("x", extra={"ui": ui})
+    assert fake.getvalue().startswith("\x1b[93m╭─ ")  # TTY：框线按颜色名着色
+
+
+def test_ui_is_plain_text_on_journald_and_script_stderr(log_dir, capsys):
+    lc.setup_logging("server")  # 非 TTY：stderr、只收项目 WARNING+、不画框
+    ui = {"kind": "box", "title": "❌ [工具异常] read_file", "body": "错误类型: ValueError"}
+    logging.getLogger("app.trace.tool").error("❌ [工具异常] read_file | 错误类型: ValueError", extra={"ui": ui})
+    assert capsys.readouterr().err == "ERROR    app.trace.tool | ❌ [工具异常] read_file | 错误类型: ValueError\n"
+    lc._reset_for_tests()
+    lc.setup_logging("script")
+    logging.getLogger("scripts").info("脚本里的一行", extra={"ui": {"kind": "box", "title": "T", "body": "b"}})
+    assert re.fullmatch(r"\d{2}:\d{2}:\d{2} INFO     scripts \| 脚本里的一行\n", capsys.readouterr().err)
+
+
+def test_cli_debug_off_still_shows_error_boxes_but_not_info_boxes(log_dir, monkeypatch, capsys):
+    lc.setup_logging("cli")
+    monkeypatch.setattr(config, "CLI_DEBUG", "0")
+    info = {"kind": "box", "title": "🔧 [工具执行] a", "body": "b"}
+    error = {"kind": "box", "title": "❌ [工具异常] a", "body": "b", "color": "red"}
+    logging.getLogger("app.trace.tool").info("info 记录", extra={"ui": info})
+    logging.getLogger("app.trace.tool").error("error 记录", extra={"ui": error})
+    out = capsys.readouterr().out
+    assert "工具执行" not in out and "❌ [工具异常] a" in out  # ConsoleSwitch：CLI_DEBUG=0 时终端只留 WARNING+
+
+
 # ── 脱敏 ──
 
 
