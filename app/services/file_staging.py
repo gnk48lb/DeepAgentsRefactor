@@ -18,6 +18,7 @@ QQ 把每个文件作为单独一条消息推送（文字内容为空），用�
 
 import asyncio
 import hashlib
+import logging
 import os
 import shutil
 import time
@@ -43,6 +44,8 @@ from app.utils.files import (
     validate_session_subdir,
 )
 from app.utils.identity import OWNER_USER_ID, Identity
+
+logger = logging.getLogger(__name__)
 
 _MAX_REDIRECTS = 3
 _CLEANUP_INTERVAL_SECONDS = 3600
@@ -263,7 +266,7 @@ async def _download(
 
 def _log_download_failure(exc: BaseException) -> None:
     """日志只写异常类型名：不写异常文本、路径、查询串（里面有签名），连主机名也不写。"""
-    print(f"⚠️ [file] 下载失败（非致命）: {type(exc).__name__}")
+    logger.warning(f"⚠️ [file] 下载失败（非致命）: {type(exc).__name__}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -465,12 +468,12 @@ async def _stage_incoming(files: list[IncomingFile], *, identity: Identity, sess
             except FileStageError as e:
                 errors.append(e.user_message)
             except Exception as e:  # CancelledError 是 BaseException，不会被吞
-                print(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
+                logger.warning(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
                 errors.append(f"文件「{shown}」处理失败，请稍后重新发送。")
     except Exception as e:
-        print(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
+        logger.warning(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
         errors.append("文件处理失败，请稍后重新发送。")
-    print(
+    logger.info(
         f"📎 [file] user={_uid8(uid)} role={'owner' if is_owner else 'member'} staged={len(staged)} "
         f"failed={len(errors)} bytes={total_bytes} ms={int((time.monotonic() - started) * 1000)}"
     )
@@ -564,7 +567,8 @@ async def collect_pending_notices(session_id: str, user_id: str, *, upto_seq: in
                 current_gen = await asyncio.wait_for(
                     asyncio.to_thread(modal_sandbox.session_sandbox_generation, user_id, session_id), 15
                 )
-            except Exception:
+            except Exception as e:
+                logger.warning(f"⚠️ [file] 查询云端沙箱代标识失败（非致命，本轮文件按已失效处理）: {type(e).__name__}")
                 current_gen = None
         notices: list[FileNotice] = []
         for ev in picked:
@@ -582,7 +586,7 @@ async def collect_pending_notices(session_id: str, user_id: str, *, upto_seq: in
             notices.append(FileNotice(name=str(p.get("name", "")), size=size, path=path, ts=ev.ts, available=available))
         return notices
     except Exception as e:
-        print(f"⚠️ [file] 读取待注入文件清单失败（非致命）: {type(e).__name__}")
+        logger.warning(f"⚠️ [file] 读取待注入文件清单失败（非致命）: {type(e).__name__}")
         return []
 
 
@@ -665,7 +669,8 @@ def inject_files_block(messages: list, block: str) -> list:
         else:
             return messages
         return [*messages[:-1], last.model_copy(update={"content": new_content})]
-    except Exception:
+    except Exception as e:
+        logger.warning(f"⚠️ [file] 注入文件清单块失败（非致命，本轮不带清单）: {type(e).__name__}")
         return messages
 
 
@@ -686,7 +691,7 @@ def clear_session_inbox(session_id: str) -> None:
             return
         shutil.rmtree(target)
     except Exception as e:
-        print(f"⚠️ [file] 清理会话 inbox 失败（非致命）: {type(e).__name__}")
+        logger.warning(f"⚠️ [file] 清理会话 inbox 失败（非致命）: {type(e).__name__}")
 
 
 def _newest_mtime(directory: str) -> float:

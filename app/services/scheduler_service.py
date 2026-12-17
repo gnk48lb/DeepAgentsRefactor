@@ -14,6 +14,7 @@
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from app.infra import schedule_store, session_store
 from app.utils import schedule_time
 from app.utils.identity import OWNER_USER_ID
 from app.utils.text import URL_REGEX
+
+logger = logging.getLogger(__name__)
 
 _MAX_IDLE_SLEEP = 30.0  # 没有更近的到点时刻时，最久睡多久（也是外部写入没通知到时的兜底）
 _CLAIM_BATCH_MAX = 20
@@ -111,10 +114,10 @@ class _Scheduler:
             self.startup_notices = self.store.recover_stale_runs(now, cli=self.cli)
             self.store.purge_done(now)
         except Exception as e:
-            print(f"[scheduler] 启动时的恢复 / 清理失败: {type(e).__name__}")
+            logger.warning(f"[scheduler] 启动时的恢复 / 清理失败: {type(e).__name__}")
         self.store.add_change_listener(self.notify)
         self.main_task = asyncio.create_task(self._run_loop(), name="scheduler-loop")
-        print(
+        logger.info(
             f"⏰ [scheduler] 已启动（{'CLI' if self.cli else 'QQ'}），恢复了 {len(self.startup_notices)} 个被中断的一次性任务"
         )
 
@@ -132,7 +135,7 @@ class _Scheduler:
         for run_id in list(self.inflight):
             self._finish(run_id, "failed", error="cancelled", count_failure=False)
         self.inflight.clear()
-        print("⏰ [scheduler] 已停止")
+        logger.info("⏰ [scheduler] 已停止")
 
     def detach(self) -> None:
         try:
@@ -157,7 +160,7 @@ class _Scheduler:
             try:
                 delay = self._tick()
             except Exception as e:  # 存储暂时出错不能让循环死掉
-                print(f"[scheduler] 调度一轮出错: {type(e).__name__}")
+                logger.warning(f"[scheduler] 调度一轮出错: {type(e).__name__}")
                 delay = 5.0
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=delay)
@@ -201,13 +204,13 @@ class _Scheduler:
     # ── 执行一次 ──────────────────────────────────────────────
 
     def _finish(self, run_id: int, status: str, **kwargs) -> schedule_store.Job | None:
-        """收尾一个 run；存储出错只打印，不向上抛（任务已被删除时 finish_run 本身返回 None）。"""
+        """收尾一个 run；存储出错只记一条 WARNING，不向上抛（任务已被删除时 finish_run 本身返回 None）。"""
         if status == "failed" and "max_failures" not in kwargs:
             kwargs["max_failures"] = config.SCHEDULER_MAX_CONSECUTIVE_FAILURES
         try:
             return self.store.finish_run(run_id, status, now=self.clock(), **kwargs)
         except Exception as e:
-            print(f"[scheduler] 收尾 run 失败: {type(e).__name__}")
+            logger.warning(f"[scheduler] 收尾 run 失败: {type(e).__name__}")
             return None
 
     async def _execute(self, claim: schedule_store.Claim) -> None:
@@ -218,7 +221,7 @@ class _Scheduler:
             self._finish(claim.run_id, "failed", error="cancelled", count_failure=False)
             raise
         except Exception as e:
-            print(f"[scheduler] job={_tag(job.id)} 执行异常: {type(e).__name__}")
+            logger.warning(f"[scheduler] job={_tag(job.id)} 执行异常: {type(e).__name__}")
             self._finish(claim.run_id, "failed", error=f"exception:{type(e).__name__}")
         finally:
             self.inflight.pop(claim.run_id, None)
@@ -229,13 +232,13 @@ class _Scheduler:
         try:
             info = session_store.get_store().get_user(job.user_id)
         except Exception as e:  # 查不到就不推：宁可少发一条，也不向被封禁的用户推送
-            print(f"[scheduler] 查询用户封禁状态失败，本次跳过: {type(e).__name__}")
+            logger.warning(f"[scheduler] 查询用户封禁状态失败，本次跳过: {type(e).__name__}")
             return True
         return bool(info and info.blocked)
 
     async def _execute_inner(self, claim: schedule_store.Claim) -> None:
         job, run_id = claim.job, claim.run_id
-        print(f"⏰ [scheduler] 触发 job={_tag(job.id)} user={_tag(job.user_id)} mode={job.mode}")
+        logger.info(f"⏰ [scheduler] 触发 job={_tag(job.id)} user={_tag(job.user_id)} mode={job.mode}")
         if self._is_blocked(job):
             self._finish(run_id, "skipped", error="blocked")
             return
@@ -257,10 +260,10 @@ class _Scheduler:
             self._record_push_event(job, run_id, body)
             self._finish(run_id, "ok")
         elif outcome.kind == "permanent":
-            print(f"[scheduler] 推送被拒收，暂停任务 job={_tag(job.id)} openid={_tag(job.target_openid)}")
+            logger.warning(f"[scheduler] 推送被拒收，暂停任务 job={_tag(job.id)} openid={_tag(job.target_openid)}")
             self._finish(run_id, "failed", error="push_refused", pause_reason="push_refused", count_failure=False)
         else:
-            print(f"[scheduler] 推送失败 job={_tag(job.id)} kind={outcome.kind}")
+            logger.warning(f"[scheduler] 推送失败 job={_tag(job.id)} kind={outcome.kind}")
             self._finish(run_id, "failed", error=f"push_{outcome.kind}")
 
     async def _run_agent(self, claim: schedule_store.Claim, deadline: float) -> AgentRunResult:
@@ -285,7 +288,7 @@ class _Scheduler:
             except TimeoutError:
                 return AgentRunResult(False, "", "timeout")
             except Exception as e:
-                print(f"[scheduler] job={_tag(job.id)} run_turn 抛出异常: {type(e).__name__}")
+                logger.warning(f"[scheduler] job={_tag(job.id)} run_turn 抛出异常: {type(e).__name__}")
                 return AgentRunResult(False, "", "error")
             if not isinstance(result, AgentRunResult):
                 return AgentRunResult(False, "", "error")
@@ -303,7 +306,7 @@ class _Scheduler:
         job = claim.job
         counted = error not in ("busy", "stopped")
         updated = self._finish(claim.run_id, "failed", error=error, count_failure=counted)
-        print(f"[scheduler] agent 任务失败 job={_tag(job.id)} error={error}")
+        logger.warning(f"[scheduler] agent 任务失败 job={_tag(job.id)} error={error}")
         if error == "stopped":
             return  # 用户自己 /stop 的，不必再通知
         paused = bool(updated and updated.status == "paused" and updated.paused_reason == "failures")
@@ -323,7 +326,7 @@ class _Scheduler:
         except schedule_store.ScheduleStoreError:
             pass  # 任务已被删除 / 已完成
         except Exception as e:
-            print(f"[scheduler] 暂停被拒收的任务失败: {type(e).__name__}")
+            logger.warning(f"[scheduler] 暂停被拒收的任务失败: {type(e).__name__}")
 
     async def _send_missed_notice(self, job: schedule_store.Job) -> None:
         clock_text = schedule_time.fmt_local(job.next_run_at, job.timezone)[-5:]
@@ -333,10 +336,10 @@ class _Scheduler:
             self.clock() + config.SCHEDULER_MISFIRE_GRACE_SECONDS,
         )
         if not outcome.ok:
-            print(f"[scheduler] 错过通知没有发出 job={_tag(job.id)} kind={outcome.kind}")
+            logger.warning(f"[scheduler] 错过通知没有发出 job={_tag(job.id)} kind={outcome.kind}")
 
     def _record_push_event(self, job: schedule_store.Job, run_id: int, body: str) -> None:
-        """把推送内容写进用户当前活动会话的事件日志（不是入站事件，不触发 wake）。写失败只打印。"""
+        """把推送内容写进用户当前活动会话的事件日志（不是入站事件，不触发 wake）。写失败只记一条 WARNING。"""
         try:
             store = session_store.get_store()
             session_id = store.get_active_session_id(user_id=job.user_id)
@@ -347,7 +350,7 @@ class _Scheduler:
                 key=f"sp:{run_id}",
             )
         except Exception as e:
-            print(f"[scheduler] 写入定时推送事件失败: {type(e).__name__}")
+            logger.warning(f"[scheduler] 写入定时推送事件失败: {type(e).__name__}")
 
     # ── 推送 ──────────────────────────────────────────────────
 
@@ -378,10 +381,10 @@ class _Scheduler:
                 raise
             except PushError as e:
                 kind = e.kind
-                print(f"[scheduler] 推送失败 openid={_tag(openid)} kind={kind} code={e.code}")
+                logger.warning(f"[scheduler] 推送失败 openid={_tag(openid)} kind={kind} code={e.code}")
             except Exception as e:  # push 实现里没归类的异常按临时错误处理
                 kind = "transient"
-                print(f"[scheduler] 推送异常 openid={_tag(openid)} {type(e).__name__}")
+                logger.warning(f"[scheduler] 推送异常 openid={_tag(openid)} {type(e).__name__}")
             if kind == "permanent":
                 return _PushOutcome(False, "permanent")
             if kind in ("dedupe", "too_long", "url_rejected"):
