@@ -36,7 +36,8 @@ EXPECTED = [
     ("agents/experts/desktop_agent.py", "请求授权...", "info", False),
     ("agents/experts/desktop_agent.py", "用户已授权执行高危按键", "info", False),
     ("agents/experts/desktop_agent.py", "用户拒绝了高危按键", "info", False),
-    ("agents/experts/desktop_agent.py", "正在执行操作", "info", False),
+    # 每次工具调用一条，与 app.trace.tool 的回调记录重复：和 [Tool Call] 一样记 DEBUG（Phase 7 用户复核）
+    ("agents/experts/desktop_agent.py", "正在执行操作", "debug", False),
     ("agents/experts/code_agent.py", "SandboxOutputsMiddleware warning", "warning", True),
     ("agents/experts/file_agent.py", "[run_host_command] 已拒绝", "warning", False),
     ("runtime/progress.py", "已发送第", "info", False),

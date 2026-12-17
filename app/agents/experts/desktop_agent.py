@@ -300,7 +300,7 @@ def build_desktop_agent_subgraph(
                 )
         else:
             # 正常非高危操作
-            logger.info(f"  🤖 [DesktopAgent] 正在执行操作: {tool_name}, 参数: {args}")
+            logger.debug(f"  🤖 [DesktopAgent] 正在执行操作: {tool_name}, 参数: {args}")
             tool = tool_map.get(tool_name)
             if tool is None:
                 result = f"工具 '{tool_name}' 未找到。"
