@@ -92,7 +92,8 @@ src = [".", "tests"]                     # isort 把 tests/ 下的 _support / _f
 line-length = 120                        # 现有代码 98.4% 的行 ≤120 字符；88 会多折行一倍多（实测见 wave1 计划）
 
 [tool.ruff.lint]
-select = ["F821", "F811", "F401", "W", "I", "UP", "B", "ASYNC"]
+# T20：app/、plugins/、bot.py 里不许再有 print（日志一律 logging.getLogger(__name__)，见 README 2.18）；用户可见输出的入口与脚本在下面豁免
+select = ["F821", "F811", "F401", "W", "I", "UP", "B", "ASYNC", "T20"]
 ignore = [
     # 中文全角标点 / 长行：仓库的注释与文案本来就是中文，这几条只会制造噪音（目前没选 E / RUF，写在这里防止以后选进来）
     "E501", "RUF001", "RUF002", "RUF003",
@@ -103,9 +104,13 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 # tests 里的存量债务，清一类删一类
-"tests/**" = ["B007", "B011", "B018", "B023", "B904", "B905", "ASYNC110", "ASYNC240"]
-# 沙箱镜像里的脚本，CI 不扫 deploy/，留给后续波次
-"deploy/**" = ["B904"]
+"tests/**" = ["B007", "B011", "B018", "B023", "B904", "B905", "ASYNC110", "ASYNC240", "T201"]
+# 沙箱镜像里的脚本，CI 不扫 deploy/，留给后续波次；deploy/sandbox/delivery/ 的 stdout 是单行 JSON 协议
+"deploy/**" = ["B904", "T201"]
+# print 是用户可见输出、不是日志：CLI 界面、运维脚本、MCP 服务（stdout 是协议通道）
+"main.py" = ["T201"]
+"scripts/**" = ["T201"]
+"mcp_servers/**" = ["T201"]
 # 三引号提示词里的行尾空格是内容的一部分，不能改
 "app/knowledge/query_transform.py" = ["W291"]
 
