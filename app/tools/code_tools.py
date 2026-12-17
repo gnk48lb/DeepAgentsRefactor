@@ -7,7 +7,7 @@
   4. 绝不向外抛出异常，所有错误均转为对模型和用户友好的说明文本。
 """
 
-import traceback
+import logging
 import typing
 
 from langchain_core.tools import StructuredTool, tool
@@ -18,6 +18,8 @@ from app.infra.sandbox import SandboxUnavailable
 from app.runtime import outbox
 from app.utils.files import format_file_size, guess_mime, sanitize_filename
 from app.utils.images import encode_image_bytes
+
+logger = logging.getLogger(__name__)
 
 
 def publish_images(
@@ -98,13 +100,13 @@ def _run_code(get_sandbox: typing.Callable[[], typing.Any], code: str, *, worksp
 
     get_sandbox 在调用时才取沙箱（测试会在运行时替换它）；绝不向外抛异常。
     """
-    print(f"\n[Tool Call: execute_python_code] 代码长度: {len(code)} 字符")
+    logger.debug(f"[Tool Call: execute_python_code] 代码长度: {len(code)} 字符")
     try:
         res = get_sandbox().run_python(code)
     except SandboxUnavailable as e:
         return f"代码执行沙箱不可用：\n{e}"
     except Exception as e:
-        traceback.print_exc()
+        logger.exception(f"[Tool Error] execute_python_code 沙箱执行遇到未预期异常: {type(e).__name__}")
         return f"沙箱执行遇到未预期异常：{type(e).__name__}: {e}"
 
     # 处理只读工作区提示（只有 owner 的 Docker 版有 /workspace）
@@ -169,10 +171,10 @@ def _run_code(get_sandbox: typing.Callable[[], typing.Any], code: str, *, worksp
     summary_text = "\n\n".join(sections)
 
     # 记录终端日志
-    print(f"  stdout: {res.stdout[:200]}")
+    logger.debug(f"  stdout: {res.stdout[:200]}")
     if stderr_text:
-        print(f"  stderr: {stderr_text[:200]}")
-    print(f"  images: {len(res.images)} 张 (已发送: {len(sent_image_names)} 张)")
+        logger.debug(f"  stderr: {stderr_text[:200]}")
+    logger.debug(f"  images: {len(res.images)} 张 (已发送: {len(sent_image_names)} 张)")
 
     # 多模态组装：有图片时返回 list，模型可查看缩略图自检
     if model_image_blocks:

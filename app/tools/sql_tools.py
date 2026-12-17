@@ -1,11 +1,14 @@
 """只读数据库查询工具 (所在层: L3)"""
 
+import logging
 import re
 
 import pymysql
 from langchain_core.tools import tool
 
 from app import config
+
+logger = logging.getLogger(__name__)
 
 # 系统库：member 现在也能驱动 MediaAgent 生成 SQL，不允许借 SELECT 去读 MySQL 的元数据 / 账号表。
 # 引用一个库只能写成 `库名.表名`，所以匹配“库名后面紧跟点”（允许反引号与空白，大小写不敏感）
@@ -50,7 +53,7 @@ def _prepare_select_sql(sql: str) -> str:
 @tool("execute_sql")
 def execute_sql(sql_query: str) -> str:
     """执行 SQL SELECT 查询并返回结果。当需要精确过滤/多条件筛选/统计计算（如女优身高、罩杯统计、发行年份过滤等）本库 MySQL 数据时调用。数据库没有题材/标签字段，题材标签请改用 av_graph_rag。"""
-    print(f"\n[Tool Call: execute_sql] SQL: {sql_query}")
+    logger.debug(f"[Tool Call: execute_sql] SQL: {sql_query}")
 
     try:
         sql_query = _prepare_select_sql(sql_query)

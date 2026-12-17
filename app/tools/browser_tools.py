@@ -1,10 +1,14 @@
 """网页抓取与浏览器自动化工具 (所在层: L3)"""
 
+import logging
+
 from langchain_core.tools import tool
 
 from app import config
 from app.infra.browser_service import fetch_generic_webpage_content, run_browser_task
 from app.utils.context import get_request_context, require_owner
+
+logger = logging.getLogger(__name__)
 
 
 @tool
@@ -25,7 +29,9 @@ async def execute_complex_browser_action(instruction: str) -> str:
         require_owner()
     except (PermissionError, RuntimeError) as e:
         ctx = get_request_context()
-        print(f"🚫 [execute_complex_browser_action] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
+        logger.warning(
+            f"🚫 [execute_complex_browser_action] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}"
+        )
         return "Error: execute_complex_browser_action 仅管理员可用，已拒绝执行。"
     # 这里直接调用原有的服务函数，传入配置好的 VLM
     return await run_browser_task(instruction)

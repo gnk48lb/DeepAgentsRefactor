@@ -7,6 +7,7 @@
 注意：工具函数在 LangChain 的线程池里执行，请求上下文靠 contextvars 传进来（见 app/utils/context.py）。
 """
 
+import logging
 import time
 import unicodedata
 
@@ -17,6 +18,8 @@ from app.infra import schedule_store
 from app.utils import schedule_time
 from app.utils.context import RequestContext, get_request_context
 from app.utils.identity import OWNER_USER_ID, resolve_platform_user
+
+logger = logging.getLogger(__name__)
 
 TITLE_MAX_CHARS = 40
 PROMPT_MAX_CHARS = {"reminder": 200, "agent": 800}
@@ -80,7 +83,7 @@ def _target_openid(ctx: RequestContext) -> tuple[str | None, str]:
 
 
 def _store_error(action: str, e: Exception) -> str:
-    print(f"[schedule_tools] {action}失败: {type(e).__name__}")
+    logger.error(f"[schedule_tools] {action}失败: {type(e).__name__}")
     return f"{action}失败：定时任务存储暂时不可用，请稍后再试。"
 
 
@@ -118,7 +121,7 @@ def create_scheduled_task(
         每周一三五 9 点是 "0 9 * * 1,3,5"，每月 1 号 10 点是 "0 10 1 * *"。相邻两次触发至少隔 30 分钟，不支持秒与 @daily 这类别名。
     返回创建结果或失败原因；失败时按原因修正参数，不要用同样的参数重试。
     """
-    print("\n[Tool Call: create_scheduled_task]")
+    logger.debug("[Tool Call: create_scheduled_task]")
     ctx, refused = _caller()
     if ctx is None:
         return f"创建失败：{refused}"
@@ -186,7 +189,7 @@ def create_scheduled_task(
         if store.take_first_hint(ctx.user_id):
             text += "\n" + _FIRST_HINT
     except Exception as e:
-        print(f"[schedule_tools] 记录首次提示失败: {type(e).__name__}")
+        logger.warning(f"[schedule_tools] 记录首次提示失败: {type(e).__name__}")
     return text
 
 
@@ -195,7 +198,7 @@ def list_scheduled_tasks(placeholder: str = "default") -> str:
     """列出当前用户的全部定时任务：序号、任务名、编号、状态、周期、下次触发时间与上次结果（最多 20 条）。
     用户问“我有哪些提醒 / 定时任务”，或要取消某个任务之前先看一遍编号时调用。只能看到用户自己的任务。
     本工具不需要任何参数，placeholder 可忽略。"""
-    print("\n[Tool Call: list_scheduled_tasks]")
+    logger.debug("[Tool Call: list_scheduled_tasks]")
     ctx, refused = _caller()
     if ctx is None:
         return refused
@@ -216,7 +219,7 @@ def cancel_scheduled_task(task_ref: str) -> str:
     """取消（删除）当前用户的一个定时任务。task_ref 是 list_scheduled_tasks 里的序号（如 "2"），
     或编号的前 4 位以上（如 "ab12cd34"）。取消前先调用 list_scheduled_tasks 确认是哪一个，不要凭记忆猜编号。
     只能取消用户自己的任务；正在执行的那一次仍会照常跑完，之后不再触发。"""
-    print("\n[Tool Call: cancel_scheduled_task]")
+    logger.debug("[Tool Call: cancel_scheduled_task]")
     ctx, refused = _caller()
     if ctx is None:
         return f"取消失败：{refused}"

@@ -1,8 +1,8 @@
 """知识库检索与外部信息查询工具 (所在层: L3)"""
 
+import logging
 import os
 import re
-import traceback
 from datetime import datetime
 
 from langchain_community.tools.tavily_search import TavilySearchResults
@@ -16,6 +16,8 @@ from app.knowledge.search import execute_hybrid_search, rerank_candidates
 from app.utils import schedule_time
 from app.utils.images import compress_image_to_base64
 
+logger = logging.getLogger(__name__)
+
 _DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 
 
@@ -28,7 +30,7 @@ def _data_file(rel: str) -> str:
         return ""
     norm = rel.replace("\\", "/")
     if norm.startswith("/") or _DRIVE_PREFIX.match(norm) or os.path.isabs(norm):
-        print(f"[Tool Warn] 知识库元数据里的路径不是相对路径，已忽略: {rel!r}")
+        logger.warning(f"[Tool Warn] 知识库元数据里的路径不是相对路径，已忽略: {rel!r}")
         return ""
     base = os.path.normpath(config.DATA_DIR)
     full = os.path.normpath(os.path.join(base, norm))
@@ -37,7 +39,7 @@ def _data_file(rel: str) -> str:
     except ValueError:  # 不同盘符等：不可能在 DATA_DIR 里面
         inside = False
     if not inside:
-        print(f"[Tool Warn] 知识库元数据里的路径越出了数据目录，已忽略: {rel!r}")
+        logger.warning(f"[Tool Warn] 知识库元数据里的路径越出了数据目录，已忽略: {rel!r}")
         return ""
     return full
 
@@ -68,7 +70,7 @@ def _build_context(best_hits) -> tuple[list[str], list[str]]:
                         text = f.read()
                         read_success = True
             except Exception as e:
-                print(f"Failed to read full summary from {full_summary_path}: {e}")
+                logger.warning(f"Failed to read full summary from {full_summary_path}: {e}", exc_info=True)
 
             if read_success and source_path:
                 seen_summary_paths.add(source_path)
@@ -102,7 +104,7 @@ def is_below_threshold(best_hits: list, min_score: float) -> bool:
 @tool
 def rag(query: str):
     """检索本地知识库（Milvus）。库内只有三类资料：①《英魂之刃》——火神战姬、范海辛两个英雄的属性成长与技能介绍，以及 2月6日（15.3）、3月20日（15.9）、4月3日（15.11）、4月17日（V16.0）四份平衡调整公告；② 五道家常菜谱——煎饺、茶叶蛋、腊肉蛋炒饭、炸薯条、西红柿炒鸡蛋；③ 少量聊天图片的文字描述。历史、科学、地理、其他游戏、其他菜系都不在库内，问这些不要调用本工具。公告只有日期和版本号、没有年份。每次委派最多只能调用本工具 1 次：把要问的多个方面合并进一个 query（如"火神战姬 Q技能 W技能 力量智力敏捷成长"），不要拆成多次查询。"""
-    print(f"\n[Tool Call: rag] Original Query: {query}")
+    logger.debug(f"[Tool Call: rag] Original Query: {query}")
 
     try:
         client = get_client()
@@ -112,20 +114,20 @@ def rag(query: str):
         queries_to_search = [query]
         if getattr(config, "ENABLE_QUERY_TRANSFORM", False):
             strategy = query_transform.route_query(query)
-            print(f"--> [Query Transform] Strategy selected: {strategy}")
+            logger.debug(f"--> [Query Transform] Strategy selected: {strategy}")
 
             if strategy == "hyde":
                 hypo_doc = query_transform.generate_hyde(query)
-                print(f"    - HyDE Document: {hypo_doc[:50]}...")
+                logger.debug(f"    - HyDE Document: {hypo_doc[:50]}...")
                 queries_to_search.append(hypo_doc)
             elif strategy == "step_back":
                 step_back_q = query_transform.generate_step_back(query)
-                print(f"    - Step-Back Query: {step_back_q}")
+                logger.debug(f"    - Step-Back Query: {step_back_q}")
                 queries_to_search.append(step_back_q)
             elif strategy == "multi_query":
                 alt_qs = query_transform.generate_multi_query(query)
                 for i, alt_q in enumerate(alt_qs):
-                    print(f"    - Alt Query {i + 1}: {alt_q}")
+                    logger.debug(f"    - Alt Query {i + 1}: {alt_q}")
                 queries_to_search.extend(alt_qs)
 
         # 2. 多路并发/顺序检索
@@ -140,7 +142,7 @@ def rag(query: str):
         unique_hits = list(all_hits.values())
 
         if not unique_hits:
-            print("[Tool Result] No relevant context found in Milvus.")
+            logger.info("[Tool Result] No relevant context found in Milvus.")
             return "No relevant information found in the knowledge base."
 
         # 3. 执行本地重排 (Reranking)
@@ -156,11 +158,11 @@ def rag(query: str):
 
         # 每次检索打印前 3 名分数便于调参
         score_logs = [f"{s:.4f}" if s is not None else "None" for s, _ in best_hits[:3]]
-        print(f"[RAG Rerank] Top-{len(score_logs)} 分数: {score_logs} (阈值: {config.RAG_MIN_RERANK_SCORE})")
+        logger.info(f"[RAG Rerank] Top-{len(score_logs)} 分数: {score_logs} (阈值: {config.RAG_MIN_RERANK_SCORE})")
 
         # 阈值判断：rerank 分数可用且最高分低于阈值时，返回固定文案
         if is_below_threshold(best_hits, config.RAG_MIN_RERANK_SCORE):
-            print(f"[Tool Result] 最高重排分数低于阈值 {config.RAG_MIN_RERANK_SCORE}，判定为无相关知识。")
+            logger.info(f"[Tool Result] 最高重排分数低于阈值 {config.RAG_MIN_RERANK_SCORE}，判定为无相关知识。")
             return "No relevant information found in the knowledge base."
 
         context_docs, image_paths = _build_context(best_hits)
@@ -188,15 +190,14 @@ def rag(query: str):
             )
             multimodal_content.append({"type": "text", "text": final_text})
 
-            print(f"[Tool Result] Reranked Top-{top_k} context (Multimodal, {len(image_paths)} images included)")
+            logger.info(f"[Tool Result] Reranked Top-{top_k} context (Multimodal, {len(image_paths)} images included)")
             return multimodal_content
         else:
-            print(f"[Tool Result] Reranked Top-{top_k} context: {context[:200]}...")
+            logger.debug(f"[Tool Result] Reranked Top-{top_k} context: {context[:200]}...")
             return context
 
     except Exception as e:
-        print(f"[Tool Error] Search failed: {e}")
-        traceback.print_exc()
+        logger.exception(f"[Tool Error] Search failed: {e}")
         return f"Error searching knowledge base: {e}"
 
 
@@ -206,7 +207,7 @@ _WEEKDAYS_CN = ["星期一", "星期二", "星期三", "星期四", "星期五",
 @tool
 def get_current_time(placeholder: str = "default") -> str:
     """获取当前的日期、时间和星期（业务时区，即 DEFAULT_TIMEZONE）。用于回答今天几号、星期几、现在几点、今年是哪一年、距离某个日期还有几天等问题。本工具不需要任何参数，placeholder 可忽略。"""
-    print("\n[Tool Call: get_current_time]")
+    logger.debug("[Tool Call: get_current_time]")
     now = datetime.now(schedule_time.get_tz())
     off = now.strftime("%z")  # 例如 +0800
     return f"{now.strftime('%Y-%m-%d %H:%M:%S')} {_WEEKDAYS_CN[now.weekday()]} (UTC{off[:3]}:{off[3:]})"
@@ -215,7 +216,7 @@ def get_current_time(placeholder: str = "default") -> str:
 @tool
 def web_search(query: str) -> str:
     """搜索全网实时信息或百科。两种情况用它：①问题落在本地知识库收录范围之外（公开事实、百科知识、历史、科学、地理、其他游戏、其他菜系等），直接调用，不必先查 rag；②问题在收录范围内但 rag 明确没查到时，用它兜底。确实搜不到就如实说未查到，不要编造。"""
-    print(f"\n[Tool Call: web_search] Query: {query}")
+    logger.debug(f"[Tool Call: web_search] Query: {query}")
     api_key = (getattr(config, "TAVILY_API_KEY", None) or "").strip()
     if not api_key:
         return "Error: 未配置 TAVILY_API_KEY，网络搜索不可用。"

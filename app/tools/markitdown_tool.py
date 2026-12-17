@@ -6,6 +6,7 @@
 
 import asyncio
 import ipaddress
+import logging
 import os
 import re
 from pathlib import Path
@@ -15,6 +16,8 @@ from langchain_core.tools import BaseTool, StructuredTool
 
 from app import config
 from app.utils.context import get_request_context, require_owner
+
+logger = logging.getLogger(__name__)
 
 
 async def normalize_uri(
@@ -140,7 +143,7 @@ def build_tools(mcp_tools: list[BaseTool], workspace_dir: str | Path) -> list[Ba
             require_owner()
         except (PermissionError, RuntimeError) as e:
             ctx = get_request_context()
-            print(f"🚫 [convert_to_markdown] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
+            logger.warning(f"🚫 [convert_to_markdown] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
             return "convert_to_markdown 调用被拒绝：仅管理员可用。"
         try:
             mapped = await normalize_uri(uri, workspace_dir=workspace_dir)
