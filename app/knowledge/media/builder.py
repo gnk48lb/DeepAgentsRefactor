@@ -28,7 +28,7 @@ GRAPH_SCHEMA_STATEMENTS = [
 def ensure_graph_schema(driver) -> None:
     """确保 Neo4j 唯一性约束与索引已创建（幂等）。
 
-    Neo4j 不可用或约束创建失败时只打印警告，不得影响系统启动或数据构建。
+    Neo4j 不可用或约束创建失败时只记一条 WARNING，不得影响系统启动或数据构建。
     """
     if driver is None:
         return
@@ -38,7 +38,7 @@ def ensure_graph_schema(driver) -> None:
                 session.run(stmt)
         logger.info("✅ Neo4j 图数据库唯一性约束与索引已就绪。")
     except Exception as e:
-        print(f"⚠️ 警告：Neo4j 约束创建失败或服务不可用 (非致命): {e}")
+        logger.warning(f"⚠️ 警告：Neo4j 约束创建失败或服务不可用 (非致命): {e}")
 
 
 def init_av_graph_rag():
@@ -66,17 +66,17 @@ def init_av_graph_rag():
         if is_empty:
             data_file = config.MEDIA_SOURCE_FILE
             if os.path.exists(data_file):
-                print(f"--- [初始化] 专有媒体库 '{coll_name}' 为空，正在从 {data_file} 构建数据... ---")
+                logger.info(f"--- [初始化] 专有媒体库 '{coll_name}' 为空，正在从 {data_file} 构建数据... ---")
                 db_builder.build_from_file(data_file)
-                print(f"✅ 专有媒体库数据构建完成。")
+                logger.info(f"✅ 专有媒体库数据构建完成。")
             else:
-                print(f"⚠️ 警告：未找到专有媒体库源文件 {data_file}，跳过构建。")
+                logger.warning(f"⚠️ 警告：未找到专有媒体库源文件 {data_file}，跳过构建。")
         else:
             ensure_graph_schema(db_builder.neo4j_driver)
-            print(f"✅ 专有媒体库 '{coll_name}' 已就绪。")
+            logger.info(f"✅ 专有媒体库 '{coll_name}' 已就绪。")
 
     except Exception as e:
-        print(f"❌ [专有媒体库初始化失败]: {e}")
+        logger.exception(f"❌ [专有媒体库初始化失败]: {e}")
     finally:
         if db_builder is not None:
             db_builder.close()
@@ -98,7 +98,7 @@ class MediaDataBuilder:
             try:
                 self.neo4j_driver.close()
             except Exception as e:
-                logger.warning(f"关闭 Neo4j driver 异常: {e}")
+                logger.warning(f"关闭 Neo4j driver 异常: {e}", exc_info=True)
             finally:
                 self.neo4j_driver = None
 
@@ -368,7 +368,7 @@ def rebuild_graph_from_file(file_path: str, *, batch_size: int = 500, driver=Non
             try:
                 driver.close()
             except Exception as e:
-                logger.warning(f"关闭 Neo4j driver 异常: {e}")
+                logger.warning(f"关闭 Neo4j driver 异常: {e}", exc_info=True)
 
 
 if __name__ == "__main__":

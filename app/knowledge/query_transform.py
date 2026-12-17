@@ -1,11 +1,14 @@
 """知识库检索查询改写与路由策略 (所在层: L2)"""
 
+import logging
 import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.infra import models
 from app.utils.text import extract_text
+
+logger = logging.getLogger(__name__)
 
 
 def route_query(query: str) -> str:
@@ -30,7 +33,7 @@ Return ONLY the strategy name (hyde, step_back, multi_query, or none). Do not ou
             return "none"
         return strategy
     except Exception as e:
-        print(f"[Query Router Error] {e}")
+        logger.warning(f"[Query Router Error] {e}", exc_info=True)
         return "none"
 
 

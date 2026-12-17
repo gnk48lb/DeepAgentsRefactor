@@ -1,6 +1,7 @@
 """多模态文档解析与切分加载器 (所在层: L2)"""
 
 import hashlib
+import logging
 import os
 
 import fitz  # PyMuPDF
@@ -14,6 +15,8 @@ from app import config
 from app.infra import models
 from app.utils.images import compress_image_to_base64
 from app.utils.text import extract_text
+
+logger = logging.getLogger(__name__)
 
 
 def get_file_sha256(byte_data: bytes) -> str:
@@ -57,9 +60,9 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                         if not os.path.exists(img_path):
                             with open(img_path, "wb") as f:
                                 f.write(img_bytes)
-                            print(f"Extracted PDF page to {img_path}")
+                            logger.debug(f"Extracted PDF page to {img_path}")
                 except Exception as e:
-                    print(f"Error processing PDF {file_path}: {e}")
+                    logger.exception(f"Error processing PDF {file_path}: {e}")
             elif ext in [".png", ".jpg", ".jpeg"]:
                 with open(file_path, "rb") as f:
                     img_bytes = f.read()
@@ -76,7 +79,7 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                 if not os.path.exists(img_path):
                     with open(img_path, "wb") as f:
                         f.write(img_bytes)
-                    print(f"Copied image to {img_path}")
+                    logger.debug(f"Copied image to {img_path}")
 
     # VLM 扫描 PIPELINE_IMAGES_DIR 中活跃的图片
     for root, _, files in os.walk(config.PIPELINE_IMAGES_DIR):
@@ -93,7 +96,7 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                 if os.path.exists(summary_path):
                     continue
 
-                print(f"Generating VLM summary for {file_path}...")
+                logger.debug(f"Generating VLM summary for {file_path}...")
                 base64_img = compress_image_to_base64(file_path)
                 if not base64_img:
                     continue
@@ -120,10 +123,10 @@ def process_pdfs_and_images(source_dir=None, is_incremental=False):
                     with open(summary_path, "w", encoding="utf-8") as f:
                         f.write(f"<!-- image_path: {rel_img_path} -->\n\n")
                         f.write(content_res)
-                    print(f"✅ Saved summary to {summary_path}")
+                    logger.debug(f"✅ Saved summary to {summary_path}")
                     newly_created_hashes.add(file_base)
                 except Exception as e:
-                    print(f"❌ Failed to generate summary for {file_path}: {e}")
+                    logger.exception(f"❌ Failed to generate summary for {file_path}: {e}")
 
     return newly_created_hashes if is_incremental else active_hashes
 
@@ -186,7 +189,7 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
                         break
 
                 if not found_image:
-                    print(f"⚠️ [Loader] 找不到摘要 {rel_path} 对应的原图，将作为普通文本处理。")
+                    logger.warning(f"⚠️ [Loader] 找不到摘要 {rel_path} 对应的原图，将作为普通文本处理。")
                     content_type = "text"
 
             md_header_splits = markdown_splitter.split_text(content_md)
@@ -234,17 +237,14 @@ def load_and_split_markdown(data_dir=None, is_incremental=False):
                     chunk_counter += 1
 
         except Exception as e:
-            print(f"Error processing file {file_path}: {e}")
-            import traceback
-
-            traceback.print_exc()
+            logger.exception(f"Error processing file {file_path}: {e}")
 
     return docs
 
 
 if __name__ == "__main__":
     docs = load_and_split_markdown()
-    print(f"Loaded {len(docs)} document chunks.")
+    logger.info(f"Loaded {len(docs)} document chunks.")
     if docs:
-        print("Sample metadata:", docs[0].metadata)
-        print("Sample content:", docs[0].page_content[:100], "...")
+        logger.debug(f"Sample metadata: {docs[0].metadata}")
+        logger.debug(f"Sample content: {docs[0].page_content[:100]} ...")

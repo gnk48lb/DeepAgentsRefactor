@@ -1,8 +1,12 @@
 """知识库混合检索与重排序逻辑 (所在层: L2)"""
 
+import logging
+
 from pymilvus import AnnSearchRequest, RRFRanker
 
 from app.infra import models
+
+logger = logging.getLogger(__name__)
 
 
 def execute_hybrid_search(
@@ -42,7 +46,7 @@ def rerank_candidates(query: str, candidates: list, hits: list, top_k: int = 10)
     try:
         scores = models.reranker.predict(pairs)
     except models.RerankerUnavailable as e:
-        print(f"⚠️ 警告：Reranker 服务不可用 ({e})，退回输入顺序。")
+        logger.warning(f"⚠️ 警告：Reranker 服务不可用 ({e})，退回输入顺序。")
         return [(None, hit) for hit in hits[:top_k]]
 
     scored_hits = list(zip(scores, hits, strict=False))
