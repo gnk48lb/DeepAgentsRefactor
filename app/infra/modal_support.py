@@ -12,6 +12,8 @@ from typing import Any
 
 from app import config
 
+logger = logging.getLogger(__name__)
+
 # 传给沙箱的环境变量只有这四项；绝不放任何凭证
 _ENV_WHITELIST = {
     "PYTHONUNBUFFERED": "1",
@@ -151,9 +153,10 @@ def _shash(session_id: Any) -> str:
 
 
 def _console(message: str) -> None:
-    """给运营者看的控制台提示（脱敏；不含明文用户 / 会话 ID）。"""
+    """给运营者看的提示（脱敏；不含明文用户 / 会话 ID），记一条 WARNING。
+    不带 exc_info：栈里的异常正文不经过 _redact，带上会把令牌形状漏进日志。"""
     try:
-        print(_redact(message))
+        logger.warning(_redact(message))
     except Exception:
         pass
 

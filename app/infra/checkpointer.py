@@ -9,6 +9,7 @@ Interrupt、Command）都在内置安全清单里或是纯 dict，重启恢复�
 """
 
 import asyncio
+import logging
 import os
 
 import aiosqlite
@@ -16,6 +17,8 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app import config
+
+logger = logging.getLogger(__name__)
 
 # Phase 0 对 langgraph-checkpoint-sqlite 3.1.x 源码核对过的表：两张表都带 (thread_id, checkpoint_ns)
 _CHECKPOINT_TABLES = ("checkpoints", "writes")
@@ -52,7 +55,7 @@ async def close_checkpointer(saver: AsyncSqliteSaver | None) -> None:
     except ValueError:
         pass  # 已关闭
     except Exception as e:
-        print(f"⚠️ 警告：checkpointer 关闭失败 (非致命): {e}")
+        logger.warning(f"⚠️ 警告：checkpointer 关闭失败 (非致命): {e}", exc_info=True)
 
 
 async def prune_nested_checkpoints(saver: AsyncSqliteSaver, thread_id: str) -> int:
@@ -61,7 +64,7 @@ async def prune_nested_checkpoints(saver: AsyncSqliteSaver, thread_id: str) -> i
     为什么只动嵌套命名空间：DesktopAgent 截图的 base64 会让子专家 checkpoint 迅速膨胀，
     而一轮正常结束后这些嵌套状态不会再被读取。根命名空间保留全部历史：不要清理它，
     也不要调用 saver.aprune()（官方文档提醒，朴素 keep_latest 在用了 DeltaChannel 的图上会让状态静默重建为空）。
-    任何异常只打印警告并返回 0，绝不影响对话。
+    任何异常只记一条 WARNING 并返回 0，绝不影响对话。
     """
     try:
         deleted = 0
@@ -76,5 +79,5 @@ async def prune_nested_checkpoints(saver: AsyncSqliteSaver, thread_id: str) -> i
             await conn.commit()
         return deleted
     except Exception as e:
-        print(f"⚠️ 警告：嵌套 checkpoint 清理失败 (非致命): {e}")
+        logger.warning(f"⚠️ 警告：嵌套 checkpoint 清理失败 (非致命): {e}", exc_info=True)
         return 0

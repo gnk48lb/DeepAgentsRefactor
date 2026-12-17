@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+import logging
 import os
 import urllib.parse
 
 import httpx
 
 from app import config
+
+logger = logging.getLogger(__name__)
 
 # browser_use 只在 init_browser / run_browser_task 里惰性导入：cloud 形态的 knowledge_tools 只需要本模块的
 # fetch_generic_webpage_content，不该因此把整套 browser-use 依赖加载进云端进程。
@@ -33,8 +36,8 @@ async def init_browser():
 
         user_data_dir = config.BROWSER_PROFILE_DIR
 
-        print(f"\n[BrowserService] 🚀 正在启动可见模式浏览器...")
-        print(f"[BrowserService] 📂 数据目录: {user_data_dir}")
+        logger.info(f"[BrowserService] 🚀 正在启动可见模式浏览器...")
+        logger.info(f"[BrowserService] 📂 数据目录: {user_data_dir}")
 
         # 确保目录存在
         os.makedirs(user_data_dir, exist_ok=True)
@@ -48,9 +51,9 @@ async def init_browser():
             )
             # 显式启动浏览器进程
             await _browser.start()
-            print("[BrowserService] ✅ 浏览器进程启动成功，窗口应已弹出。")
+            logger.info("[BrowserService] ✅ 浏览器进程启动成功，窗口应已弹出。")
         except Exception as e:
-            print(f"[BrowserService] ❌ 浏览器启动失败: {str(e)}")
+            logger.warning(f"[BrowserService] ❌ 浏览器启动失败: {str(e)}")
             _browser = None
             raise e
     return _browser
@@ -64,9 +67,9 @@ async def close_browser() -> None:
     if _browser is not None:
         try:
             await _browser.kill()
-            print("[BrowserService] ✅ 浏览器进程已关闭。")
+            logger.info("[BrowserService] ✅ 浏览器进程已关闭。")
         except Exception as e:
-            print(f"[BrowserService] ❌ 关闭浏览器失败: {e}")
+            logger.warning(f"[BrowserService] ❌ 关闭浏览器失败: {e}", exc_info=True)
         finally:
             _browser = None
 
@@ -151,7 +154,7 @@ async def run_browser_task(task_description: str) -> str:
             task_description,
         )
 
-        print(f"[BrowserService] 📝 任务描述中的路径已全自动绝对化:\n-> {task_description_abs}")
+        logger.debug(f"[BrowserService] 📝 任务描述中的路径已全自动绝对化:\n-> {task_description_abs}")
 
         # 生成完备的白名单
         available_paths = await asyncio.to_thread(_collect_workspace_files, workspace_raw, workspace_abs)
@@ -179,10 +182,8 @@ async def run_browser_task(task_description: str) -> str:
             return final_result
         return "Browser task completed, but no specific text was returned."
     except Exception as e:
-        import traceback
-
         error_msg = f"BrowserAgent 执行失败: {str(e)}"
-        print(f"\n[BrowserAgent Error]\n{traceback.format_exc()}")
+        logger.exception(f"[BrowserAgent Error] {error_msg}")
         return error_msg
 
 

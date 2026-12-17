@@ -2,9 +2,9 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
-import sys
 from pathlib import Path
 
 import anyio
@@ -14,6 +14,8 @@ from langchain_mcp_adapters.tools import load_mcp_tools
 from mcp.shared.exceptions import McpError
 
 from app import config
+
+logger = logging.getLogger(__name__)
 
 # ── 常量 ────────────────────────────────────────────────────────────────────
 
@@ -34,7 +36,7 @@ _runners: dict[str, "_ServerRunner"] = {}
 def _resolve_placeholder(value: str) -> str:
     """把字符串中的 ${VAR_NAME} 占位符替换为真实值。
 
-    查找顺序：config 模块属性 → os.environ → 原样保留（打印警告）。
+    查找顺序：config 模块属性 → os.environ → 原样保留（记一条 WARNING）。
     """
 
     def _replace(match: re.Match) -> str:
@@ -45,10 +47,7 @@ def _resolve_placeholder(value: str) -> str:
         env_val = os.environ.get(var_name)
         if env_val is not None:
             return env_val
-        print(
-            f"  ⚠️  警告：占位符 '${{{var_name}}}' 未在 config 或环境变量中找到，已保留原样。",
-            file=sys.stderr,
-        )
+        logger.warning(f"  ⚠️  警告：占位符 '${{{var_name}}}' 未在 config 或环境变量中找到，已保留原样。")
         return match.group(0)
 
     return re.sub(r"\$\{([^}]+)\}", _replace, value)
@@ -264,18 +263,18 @@ async def initialize_mcp() -> None:
     global _mcp_client, _all_mcp_tools, _runners
 
     if _all_mcp_tools is not None:
-        print("  MCP 已初始化，跳过。")
+        logger.info("  MCP 已初始化，跳过。")
         return
 
-    print(f"  - 加载 MCP 配置文件：{_CONFIG_PATH}")
+    logger.info(f"  - 加载 MCP 配置文件：{_CONFIG_PATH}")
     mcp_config = _load_mcp_config()
 
     server_names = list(mcp_config.keys())
-    print(f"  - 发现 {len(server_names)} 个 MCP 服务：{', '.join(server_names)}")
+    logger.info(f"  - 发现 {len(server_names)} 个 MCP 服务：{', '.join(server_names)}")
 
     _mcp_client = MultiServerMCPClient(mcp_config)
 
-    print("  - 正在连接 MCP 服务器并拉取工具列表...")
+    logger.info("  - 正在连接 MCP 服务器并拉取工具列表...")
 
     # 为所有服务启动专属后台 runner
     _runners = {}
@@ -304,10 +303,10 @@ async def initialize_mcp() -> None:
             wrapped = [_wrap_tool(t, sname) for t in runner.tools.values()]
             all_wrapped.extend(wrapped)
             server_tool_counts[sname] = len(wrapped)
-            print(f"    ✓ [{sname}] 获取到 {len(wrapped)} 个工具")
+            logger.info(f"    ✓ [{sname}] 获取到 {len(wrapped)} 个工具")
         else:
             err_msg = _format_exception(runner.last_error) if runner.last_error else "未知错误"
-            print(f"    ✗ [{sname}] 工具拉取失败：{err_msg}", file=sys.stderr)
+            logger.warning(f"    ✗ [{sname}] 工具拉取失败：{err_msg}")
             server_tool_counts[sname] = 0
 
     if not all_wrapped:
@@ -317,10 +316,10 @@ async def initialize_mcp() -> None:
     _all_mcp_tools = all_wrapped
 
     # ── 汇总打印 ──────────────────────────────────────────────────────────────
-    print(f"✅ MCP 工具初始化完成，共获取 {len(_all_mcp_tools)} 个工具：")
+    logger.info(f"✅ MCP 工具初始化完成，共获取 {len(_all_mcp_tools)} 个工具：")
     for sname in server_names:
         tools_of_server = [t for t in _all_mcp_tools if getattr(t, "__mcp_server__", "") == sname]
-        print(f"  [{sname}] ({len(tools_of_server)} 个)：{', '.join(t.name for t in tools_of_server)}")
+        logger.info(f"  [{sname}] ({len(tools_of_server)} 个)：{', '.join(t.name for t in tools_of_server)}")
 
 
 async def shutdown_mcp() -> None:
@@ -329,7 +328,7 @@ async def shutdown_mcp() -> None:
     if not _runners and _all_mcp_tools is None:
         return
 
-    print("🛑 正在关闭所有 MCP 服务 Runner...")
+    logger.info("🛑 正在关闭所有 MCP 服务 Runner...")
     runners_to_stop = list(_runners.values())
     if runners_to_stop:
         await asyncio.gather(*(r.stop() for r in runners_to_stop), return_exceptions=True)
@@ -337,7 +336,7 @@ async def shutdown_mcp() -> None:
     _runners = {}
     _all_mcp_tools = None
     _mcp_client = None
-    print("✅ 所有 MCP 服务已安全关闭。")
+    logger.info("✅ 所有 MCP 服务已安全关闭。")
 
 
 # ── 公开 API ──────────────────────────────────────────────────────────────────

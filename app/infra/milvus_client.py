@@ -1,5 +1,6 @@
 """Milvus 客户端单例管理 (所在层: L1)"""
 
+import logging
 import os
 import threading
 
@@ -7,6 +8,8 @@ from pymilvus import MilvusClient
 
 from app import config
 from app.infra import lite_manifest
+
+logger = logging.getLogger(__name__)
 
 client = None
 _lock = threading.Lock()
@@ -47,6 +50,6 @@ def close_client() -> None:
                 try:
                     client.close()
                 except Exception as e:
-                    print(f"[MilvusClient] ❌ 关闭客户端异常: {e}")
+                    logger.warning(f"[MilvusClient] ❌ 关闭客户端异常: {e}", exc_info=True)
                 finally:
                     client = None

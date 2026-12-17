@@ -11,6 +11,7 @@ create_job / list_jobs / resolve / cancel_job / pause_job / resume_job 与它交
 日志与错误信息里不放任务正文；对外展示的 job id 只取前 8 位。
 """
 
+import logging
 import re
 import sqlite3
 import threading
@@ -23,6 +24,8 @@ from app import config
 from app.infra.sqlite_base import SqliteStore
 from app.utils import schedule_time
 from app.utils.identity import validate_user_id
+
+logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION = 1
 CLI_TARGET = "cli"  # target_openid 的保留值：只由 main.py --run-scheduler 的 CLI 调度器领取
@@ -200,7 +203,7 @@ class ScheduleStore(SqliteStore):
             try:
                 callback()
             except Exception as e:
-                print(f"[WARN] schedule_store: 变更监听器出错: {type(e).__name__}")
+                logger.warning(f"[WARN] schedule_store: 变更监听器出错: {type(e).__name__}")
 
     # ── 创建 / 查询 ───────────────────────────────────────────
 

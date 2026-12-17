@@ -3,6 +3,7 @@
 import codecs
 import inspect
 import io
+import logging
 import posixpath
 import threading
 from typing import TYPE_CHECKING, Any
@@ -31,6 +32,8 @@ from app.infra.modal_support import (
 )
 from app.infra.sandbox import OutputsResult, RunResult, SandboxFile, SandboxImage, SandboxUnavailable, StreamingBuffer
 from app.utils import delivery as file_rules
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from app.infra.modal_sandbox import ModalSandboxPool
@@ -603,7 +606,7 @@ class ModalSandbox:
                 except Exception:
                     pass
 
-            print(
+            logger.info(
                 f"[Modal Run #{self._run_count}] exit={run.exit_code} duration={run.duration:.2f}s "
                 f"stdout={len(stdout_text)}chars stderr={len(stderr_text)}chars images={len(images)}"
             )

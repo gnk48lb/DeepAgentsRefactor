@@ -10,6 +10,7 @@
 import atexit
 import base64
 import io
+import logging
 import os
 import posixpath
 import tarfile
@@ -30,6 +31,8 @@ from deepagents.backends.sandbox import BaseSandbox
 from PIL import Image
 
 from app import config
+
+logger = logging.getLogger(__name__)
 
 
 class SandboxUnavailable(RuntimeError):
@@ -766,7 +769,7 @@ class DockerSandbox(BaseSandbox):
                 except Exception:
                     pass
 
-            print(
+            logger.info(
                 f"[Sandbox Run #{self._run_count}] exit={exit_code} "
                 f"duration={duration:.2f}s stdout={len(stdout_text)}chars "
                 f"stderr={len(stderr_text)}chars images={len(images)}"
