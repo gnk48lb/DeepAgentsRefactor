@@ -408,12 +408,15 @@ sudo rm /etc/systemd/system/gnk48-bot.service && sudo systemctl daemon-reload
    cd /home/ubuntu/gnk48-agent && uv run python scripts/verify_cloud_data.py --no-compare
    # 预期：没有 FAIL；Milvus 的 knowledge 不是 0，知识库元数据路径一项的路径数大于 0
    ```
-6. 启动并看日志：
+6. 启动并看日志。启动信息与每一轮的执行脉络写在应用自己的日志文件 `logs/bot.log` 里；journald 里只有 `wait_for_db.sh`、NoneBot / uvicorn 自己的输出和我们的 WARNING 及以上（见根目录 README 2.18）：
    ```bash
    sudo systemctl start gnk48-bot
    journalctl -u gnk48-bot -f
    # 预期：先看到 wait_for_db.sh 的“Neo4j(127.0.0.1:7687) 与 MySQL(127.0.0.1:8964) 都已就绪”，
-   #       然后是“🌐 [chat_service] 部署形态: cloud”和“✅ [Database] 全局数据环境初始化就绪。”（Ctrl+C 退出日志跟随，不会停服务）
+   #       然后是 NoneBot 自己的启动行（Ctrl+C 退出日志跟随，不会停服务）
+   tail -n 50 -f /home/ubuntu/gnk48-agent/logs/bot.log
+   # 预期：一行启动横幅（server 模式、pid、git 短 sha），之后是“🌐 [chat_service] 部署形态: cloud”
+   #       和“✅ [Database] 全局数据环境初始化就绪。”（Ctrl+C 退出）
    ```
 7. 在 QQ 里给机器人发消息，并发 `/whoami`（应显示“部署形态：cloud”）。
 8. **一切正常后才**设置开机自启（这是整份手册里唯一一处）：
@@ -461,10 +464,23 @@ rm -rf /home/ubuntu/gnk48-agent
 
 ```bash
 systemctl status gnk48-bot --no-pager
-journalctl -u gnk48-bot -f                                    # 实时日志，Ctrl+C 退出
+journalctl -u gnk48-bot -f                                    # journald：wait_for_db.sh、NoneBot 自己的输出与 WARNING 及以上；Ctrl+C 退出
 journalctl -u gnk48-bot --since "1 hour ago" --no-pager | tail -n 50
 systemctl show gnk48-bot -p NRestarts -p MemoryCurrent        # 重启次数与当前内存
 ```
+
+**应用日志：** bot 自己的日志在 `/home/ubuntu/gnk48-agent/logs/`，由服务用户 ubuntu 在第一次启动时创建（不在 `storage/` 里，不进 `backup.sh` 的备份；已在 `.gitignore` 里，不会让 `update.sh` 觉得工作区不干净）。当天写 `bot.log`，每天零点切分成 `bot.log.YYYY-MM-DD`，保留 30 天，整个目录总量不超过 200 MB，超出时从最旧的切分文件删起，当天的文件不删（`APP_LOG_RETENTION_DAYS` / `APP_LOG_MAX_TOTAL_MB`，`.env` 里不写就是这两个默认值）。一条记录一行，带 `sid=`（会话号前 8 位）、`uid=`、`turn=`（一条消息一个）。NoneBot / uvicorn 自己的输出仍只在 journald，不进 `bot.log`。
+
+```bash
+cd /home/ubuntu/gnk48-agent
+tail -f logs/bot.log                                          # 实时看，Ctrl+C 退出
+uv run python scripts/log_view.py --list-sessions --since 1d  # 最近一天有哪些会话：首末时间、turn 数、WARNING / ERROR 数
+uv run python scripts/log_view.py --sid <会话号前 8 位> --full # 一次对话的完整脉络（含栈）
+uv run python scripts/log_view.py --level WARNING --since 2h  # 最近两小时的告警
+du -sh logs                                                   # 日志占用
+```
+
+排障需要更细的记录（`[Tool Call]`、查询改写原文、代码 stdout 预览、模型的思考文本）时，在 `.env` 里临时加 `APP_LOG_LEVEL=DEBUG` 或 `APP_LOG_THINKING=1`，`sudo systemctl restart gnk48-bot`；用完删掉再重启（DEBUG 量很大）。其余 `APP_LOG_*` 见根目录 README 2.18 与 `.env.example`。
 
 **更新：** `deploy/cloud/update.sh [--ref REF] [--yes]`。流程：检查工作区干净、有 `.env` → 拉取并对比 → 打印新增的提交与改动文件并询问 → 记录当前提交到 `/home/ubuntu/gnk48-data/last_good_commit` → 停服务 → 冷备份 → 合并（分支）或 `checkout --detach`（tag / 提交号）→ `uv sync --locked` → 启动 → 最多等 30 秒确认 active 并打印最近 20 行日志。启动失败不会自动回退，按提示运行 `rollback.sh`。工作区有未提交改动时它会拒绝，不会去动你的改动；仓库里的 `gnk48-bot.service` 与 `/etc` 里的不一致时只打印提醒和重装命令，不改 `/etc`。服务原本没在运行、也没设置开机自启时，更新代码后不会把它启动起来（避免切换日之前误把 bot 拉起来）。
 
@@ -516,3 +532,7 @@ docker stats --no-stream gnk48-neo4j gnk48-mysql
 | QQ 不回复 | `journalctl -u gnk48-bot -f` 里有没有连接成功的日志；`OWNER_USER_IDS` 与 `QQ_BOTS` 对不对 | 确认 Windows 上没有同时在跑 bot（两处不能同时连）；`QQ_IS_SANDBOX` 要与机器人环境一致 |
 | `update.sh` 说工作区有未提交的改动 | `git status --short` | 先把改动提交、还原或另存，再更新；脚本不会去动它们 |
 | `sudo -n systemctl ...` 失败 | `sudo -n true` | 需要 ubuntu 用户免密 sudo；没有就先找我，不要改成会卡在密码提示上的写法 |
+| 启动信息（部署形态、Database 就绪）在 journald 里看不到 | 这是预期的 | INFO 级的启动信息与回合脉络只写 `logs/bot.log`：`tail -n 50 /home/ubuntu/gnk48-agent/logs/bot.log` |
+| `logs/` 里没有 `bot.log`，或 journald 里有“无法写日志文件”“写日志失败” | `ls -la /home/ubuntu/gnk48-agent/logs`；`.env` 里有没有写 `APP_LOG_DIR` / `APP_LOG_FILE=0` | 目录要归 ubuntu 且可写；不要用 sudo 手动建它（属主会变成 root），删掉让服务自己建；写日志失败不影响 bot 本身 |
+| 要找某一次对话的全部记录 | `uv run python scripts/log_view.py --list-sessions --since 1d` 找到会话号 | `uv run python scripts/log_view.py --sid <前 8 位> --full`；只知道时间就用 `--since` / `--until` 加 `--grep` |
+| `logs/` 占用变大 | `du -sh /home/ubuntu/gnk48-agent/logs` | 超过 `APP_LOG_MAX_TOTAL_MB`（默认 200）后，启动与每次切分时会自动从最旧的删起；排障开过 `APP_LOG_LEVEL=DEBUG` / `APP_LOG_THINKING=1` 记得关掉 |
