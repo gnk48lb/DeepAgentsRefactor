@@ -530,6 +530,66 @@ Modal 的默认值随镜像 v2 一起调整：CPU `(0.25, 4.0)`、内存 `(512, 
 
 **范围**：不改 `sessions.db` schema，不新增会话事件类型，不动被动回复与文件交付逻辑。已知限制见第 9 节。对应的离线测试是 `tests/test_progress_runtime.py`、`tests/test_progress_prompt.py`、`tests/test_progress_plugin.py`、`tests/test_progress_chat.py` 与 `tests/smoke_cloud_mode.py` 的 C10 步骤 ⑥，见第 8 节。
 
+### 2.18 日志体系
+
+统一用标准库 `logging`（不引入 loguru / structlog / rich）。装配全在 `app/logging_config.py`，**只由入口调用**：`bot.py` 装 server、`main.py` 装 cli、调用 `bootstrap.apply()` 的 7 个运维脚本装 script；`app/` 里的模块只写 `logger = logging.getLogger(__name__)`，禁止 import `app.logging_config`（`tests/smoke_architecture.py` 校验）。`app/`、`plugins/`、`bot.py` 里不再有 `print`（ruff 的 `T20` 门禁拦住；`traceback.print_exc()` 也已清零）；`main.py` 的 CLI 界面、`scripts/`、`mcp_servers/`（stdout 是 MCP 协议通道）、`deploy/sandbox/delivery/`（stdout 是单行 JSON 协议）仍用 `print`——那些是给人看的输出，不是日志。项目 logger 的根集合是 `app`、`plugins`、`cli`、`bot`、`scripts`；Modal 审计日志 `gnk48.modal_audit` 独立（`propagate=False`），不受这里影响。
+
+**三种运行模式**
+
+| | cli（`main.py`） | server（`bot.py`） | script（运维脚本） |
+|---|---|---|---|
+| 项目 logger 级别（`APP_LOG_LEVEL` 留空时） | DEBUG | INFO | INFO |
+| 控制台 | stdout；框线与颜色（只在 TTY 且没有 `NO_COLOR` 时上色） | stdout 是 TTY（本机手动 `python bot.py`）时同 cli；否则（systemd）只把项目 logger 的 WARNING 及以上写到 stderr、纯文本，进 journald | stderr，纯文本，INFO 及以上 |
+| 文件（`APP_LOG_FILE=auto`） | 不写；`APP_LOG_FILE=1` 时写 `logs/cli.log` | 写 `logs/bot.log` | 不写（`APP_LOG_FILE=1` 时写 `logs/script.log`） |
+
+`CLI_DEBUG` 只管终端：为 0 时控制台只留 WARNING 及以上，**不影响落盘**；每次输出时现读。`CLI_DEBUG_MAX_CHARS`、`CLI_METRICS`、`LLM_METRICS_PATH` 与 `storage/llm_metrics.jsonl` 的含义都不变。所以 VPS 上 INFO 级的启动信息与回合脉络只在 `logs/bot.log`，journald 里只剩 `wait_for_db.sh`、NoneBot / uvicorn 自己的输出（它们走 loguru，没有桥接）和我们的 WARNING 及以上。
+
+**文件格式**：一条记录一行，进程本地时间、UTF-8、无 ANSI、无框线字符，级别列定宽：
+
+```text
+2026-12-17 14:03:21.049 INFO     app.trace.turn  sid=3f9a1c2e uid=owner turn=a1b2c3 | 📥 [新请求] … 用户输入: …
+```
+
+消息里的换行写成两个字符 `\n`（用户原话伪造不出新的一行）；traceback 等多行内容的续行以 TAB 开头。单条记录超过 `APP_LOG_RECORD_MAX_CHARS`（默认 200000，0 = 不限）时在截断处写 `…(记录共 N 字符，已截断)`。
+
+**上下文字段 sid / uid / turn**：由挂在每个 handler 上的 Filter 补上（记录上显式 `extra` → `app/utils/logctx.py` 的 `log_scope` → 只读的 `RequestContext` → `-`）。`sid` 显示会话号前 8 位；`uid` 是 `owner` / `cli-…` 原样、QQ openid 前 8 位；`turn` 是每条入站消息一个的 6 位十六进制。`log_scope` 打在 `plugins/chat.py` 的 `handle_chat`、`chat_service.process_message` / `_process_unblocked`、`chat_steering._queue_followup` 与 `chat_scheduled.run_scheduled_turn`；**日志绝不为自己提前设置 `RequestContext`**（它是 `require_owner()` 的权限门控）。`asyncio.to_thread`、LangChain 同步回调、后台 `create_task` 都继承这些字段；裸 `threading.Thread`（Modal / 宿主机命令的读管道线程）不继承，记录里是 `sid=-`。
+
+**Agent 执行脉络**（`app/runtime/cli_logger.py`）：logger 按类别是 `app.trace.turn`（新请求 / 回合收尾）、`app.trace.llm`、`app.trace.tool`（工具与子专家委派）、`app.trace.hitl`、`app.trace.memory`、`app.trace.thinking`。一个事件一条记录：`msg` 是脱敏后的全文（文件里写它），`extra={"ui": {...}}` 带终端的渲染提示（框线 / 横幅 / 着色的一行，颜色写名字不写 ANSI 码）。终端预览的截断（`CLI_DEBUG_MAX_CHARS` 默认 600，回合开始 300、回合收尾 400、HITL 500）只在终端做，文件里是全文。「LLM 调用开始」只记 agent、model 与消息条数，**发给模型的 prompt / messages 不写**。思考文本走 `app.trace.thinking`（DEBUG），默认不进文件；LLM / 工具异常是 ERROR 并带栈（终端的框不画栈）；`GraphInterrupt` 仍按“挂起”记 INFO。
+
+**级别规则**（Phase 4 定下，后续推广到全部模块）：
+- 失败后返回空 / `None` / `False` 或放弃该操作：ERROR，在 except 里用 `logger.exception`；
+- 吞掉异常后继续执行：WARNING + `exc_info=True`；re-raise 之前的那条：WARNING 不带栈（由吞掉它的外层记 ERROR，同一个异常只记一次）；
+- 可预期的环境问题（连接被拒、服务不可用、可选依赖或模型缺失，例如 Neo4j 没启动、Reranker 不可用、某个 MCP 服务起不来）：WARNING，不带栈，保留原文里的 `{e}`；
+- 初始化 / 就绪 / 关闭 / 迁移 / 加载，以及业务决策流（记忆 ADD / UPDATE / DELETE、护栏、对账、steering 并入、调度触发、HITL、`[Modal Run #n]` / `[Sandbox Run #n]`、RAG 的分数摘要）：INFO；
+- 逐条明细、数据 dump、与回调重复的 `[Tool Call: …]`、改写原文、stdout 预览：DEBUG；
+- 37 处“故意脱敏”的记录只写异常类型名（不写异常正文），不带栈，也不换成 `logger.exception`——有测试断言日志里不出现异常正文。
+
+**轮转、容量与可靠性**：`TimedRotatingFileHandler` 每天零点切分（当天写 `bot.log`，历史是 `bot.log.2026-12-14`），保留 `APP_LOG_RETENTION_DAYS`（30）天；启动时与每次切分后再按 `APP_LOG_MAX_TOTAL_MB`（200）从最旧的切分文件删起，永不删当天文件；不压缩。写日志失败只在 stderr 提示一次，绝不影响业务。日志目录在项目根的 `logs/`（`APP_LOG_DIR`，已在 `.gitignore` 里——`update.sh` 要求工作区干净；不放进 `storage/`，那里会被 `backup.sh` 打包）。
+
+**第三方噪音**：root logger 是 WARNING；每个 handler 上还有一个按 logger 名过滤的 Filter，不在项目根集合里且低于 WARNING 的记录一律丢掉——`nonebot.run()` 里 uvicorn 的 `dictConfig` 会把 `uvicorn.access` 重设回 INFO，只靠 `setLevel` 压不住。排障时用 `APP_LOG_VERBOSE=httpx,langgraph` 把指定的第三方 logger 放开到 DEBUG。
+
+**脱敏**：两种 formatter 输出前统一做，对消息和异常栈都生效——base64（data URI 与长串）、`Bearer …`、`sk-…`、`api_key / token / secret / password=…`、环境变量里以 `_KEY / _TOKEN / _SECRET / _PASSWORD` 结尾的值；紧跟在 `平台 ID：` / `平台 ID=` / `内部 ID：` / `内部 ID=` 之后的 openid 只留前 8 位（不做裸 32 位匹配，免得误伤会话号）。`/whoami` 的回复文本一字不改。
+
+**启动横幅与崩溃**：`setup_logging` 末尾写一行 INFO 横幅（模式、pid、级别、日志目录、Python 版本、git 短 sha）。server 模式另装 `sys.excepthook`、`threading.excepthook` 与 asyncio 的 exception handler（在 `bot.py` 的 `driver.on_startup` 里装），先记一条带栈的 CRITICAL 再交回原处理，崩溃前最后一个栈也留在文件里。
+
+**怎么看日志**：`scripts/log_view.py`（纯标准库，不 import `app.*`，Windows / Linux 都能跑），默认读 `logs/bot.log*`（含切分文件），每条记录折叠成一行，`--full` 原样输出：
+
+```bash
+uv run python scripts/log_view.py --list-sessions --since 2d     # 最近两天有哪些会话：首末时间、turn 数、WARNING / ERROR 数
+uv run python scripts/log_view.py --sid 3f9a1c2e --full          # 一个会话（连同同一 turn 里还没有会话号的记录），原样输出
+uv run python scripts/log_view.py --turn a1b2c3                  # 一条消息的完整脉络
+uv run python scripts/log_view.py --level WARNING --since 2h     # 最近两小时的告警
+uv run python scripts/log_view.py --file logs/cli.log --tail 50  # 看本机 CLI 的日志（要先 APP_LOG_FILE=1）
+```
+
+另有 `--uid`、`--grep`（正则，匹配整条记录含栈）与 `--until`。VPS 上实时看用 `tail -f logs/bot.log`。
+
+**排障时放开更多**（改 `.env` 后重启进程生效，不支持运行时热切换）：`APP_LOG_LEVEL=DEBUG`（server 下 `[Tool Call]`、改写原文、stdout 预览这些 DEBUG 才会进文件，量大，用完改回）；`APP_LOG_THINKING=1`（只把 `app.trace.thinking` 放到 DEBUG，思考文本写进文件，不连带放开别的 DEBUG）；`APP_LOG_VERBOSE=<第三方 logger 名,…>`。8 个 `APP_LOG_*` 的默认值与取值范围见 4.2 与 `.env.example`，写错的值回落或夹紧，不会在启动时崩溃。
+
+**测试**：`tests/conftest.py` 让 `setup_logging` 在测试进程里成为空操作，并装上 `tests/_support.py` 的 `StdoutLogHandler`（项目 logger 的输出落到当前 `sys.stdout`，旧测试的 `redirect_stdout` / `capsys` 断言照旧成立）。新测试收记录时直接把 handler 挂在被测 logger 上，不用 `caplog`（它的捕获 handler 在 `app` 与 root 上各有一份，打开 `propagate` 会把同一条记录收两次）。对应的测试文件见第 8 节。
+
+**刻意不做**：JSON 格式、运行时热切换级别、输入 prompt / messages 落盘、NoneBot / loguru 桥接、异步 QueueHandler、日志压缩、每用户独立的日志文件。
+
 ---
 
 ## 3. 目录结构
@@ -543,10 +603,12 @@ DeepAgentsRefactor/
 ├── app/                      # 核心业务逻辑
 │   ├── config.py             # L0: 全局配置中心 (路径与环境变量规范)
 │   ├── bootstrap.py          # 启动环境补丁 (stdout/stderr UTF-8、第三方日志降噪、Windows os.rename 兜底)
+│   ├── logging_config.py     # 日志装配（只由入口调用）：三种模式的 handler / formatter、第三方过滤、轮转与容量、脱敏、崩溃钩子（见 2.18）
 │   ├── utils/                # L0: 通用基础工具
 │   │   ├── text.py           # 纯文本抽取与规范化
 │   │   ├── images.py         # 图像压缩、MIME 类型推导与 Base64 编码
 │   │   ├── context.py        # 请求上下文（RequestContext，基于 contextvars）与 require_owner 门控（只用标准库）
+│   │   ├── logctx.py         # 日志上下文字段 sid / uid / turn：log_scope()、new_turn_id()（只用标准库）
 │   │   ├── identity.py       # 用户身份：平台 openid / CLI 名字 -> 内部 user_id，validate_user_id 白名单
 │   │   ├── schedule_time.py  # 定时任务的时间解析与计算：业务时区、in_minutes / run_at / cron 校验（cronsim）、next_fire、describe（只用标准库与 cronsim）
 │   │   └── delivery.py       # 文件成果交付（cloud）：/work/outputs/ 里哪些文件可以交给用户的判定规则（白名单、静默忽略、说明、大小与笼统文件名），调用时现读 config
@@ -556,7 +618,7 @@ DeepAgentsRefactor/
 │   │   ├── steering.py       # 运行中插话（cloud）：SteerSession、pull_pending、SteeringMiddleware（步骤边界并入补充）
 │   │   ├── progress.py       # 阶段性进度汇报（cloud）：ProgressChannel（延迟 / 委派门控 / 护栏 / 熔断）、sanitize 与模板兜底、contextvars 绑定、ProgressMiddleware（只用 awrap_model_call，不增加图节点）
 │   │   ├── image_stash.py    # 用户图片的进程内暂存（LRU + 空闲滑动 TTL）、水合窗口规则与 VisionHydrationMiddleware（发给模型的瞬间还原图片，图状态里只有文字占位）
-│   │   └── cli_logger.py     # 终端 ANSI 彩色日志与角色识别审计
+│   │   └── cli_logger.py     # Agent 执行脉络（LLM / 工具 / 委派 / HITL / 回合）的 logging 记录与角色识别：文件写全文，终端画框线预览
 │   ├── infra/                # L1: 基础设施与外设服务
 │   │   ├── models.py         # LLM / 向量模型 / 重排器惰性单例
 │   │   ├── milvus_client.py  # Milvus 客户端单例工厂
@@ -653,6 +715,7 @@ DeepAgentsRefactor/
 │   └── chat.py               # QQ 机器人消息接收（只处理好友私聊 C2C，user_openid -> Identity）与 ChatService 调度
 ├── scripts/                  # 运维与工具脚本
 │   ├── login_setup.py        # 浏览器自动化持久化登录引导脚本
+│   ├── log_view.py           # 日志查看：按 sid / uid / turn / 级别 / 时间 / 关键字过滤 logs/bot.log*，--list-sessions（纯标准库）
 │   ├── manage_memory.py      # Milvus 长期记忆管理工具 (list/delete/restore，--user 选择操作谁的记忆)
 │   ├── manage_sessions.py    # 会话管理工具 (list/show/unarchive/delete，list 支持 --user 与 --archived；看到并恢复用户 /archive 的会话；彻底删除会话与其 checkpoint)
 │   ├── build_modal_image.py  # 构建并发布 Modal 云端沙箱镜像，并在临时沙箱里验收（手动运行；--check-only 只验收）
@@ -676,7 +739,7 @@ DeepAgentsRefactor/
 │   ├── conftest.py           # pytest 全局离线环境钉死、隔离道过滤与旧冒烟测试兼容钩子
 │   ├── run_tests.py          # pytest 统一调度入口（先并发 shared 再多进程 isolated，含收集对账）
 │   ├── _lanes.py             # pytest 共享道/隔离道分道清单与 30 个套件预期用例数
-│   ├── _support.py           # 测试公用辅助（owner_context() / member_context()）
+│   ├── _support.py           # 测试公用辅助（owner_context() / member_context()；StdoutLogHandler 与让 setup_logging 在测试里为空操作的哨兵）
 │   ├── _fake_modal.py        # 忠实的 FakeModal（复刻真实 SDK 的签名与会让天真实现出错的行为），所有 Modal 相关测试靠它离线运行
 │   ├── smoke_amap_contract.py# 高德工具快照与契约冒烟测试
 │   ├── smoke_amap_http.py    # 高德工具 HTTP 异常与密钥脱敏测试
@@ -709,7 +772,21 @@ DeepAgentsRefactor/
 │   ├── test_progress_runtime.py # 进度汇报（2.17）原生 pytest：sanitize、ProgressChannel（假时钟）、中间件、真实主图集成、节点 / 递归步数回归、配置（共享道）
 │   ├── test_progress_prompt.py  # 进度汇报：with_progress_section 纯插入、旧常量不动、禁用词、锚点唯一（共享道）
 │   ├── test_progress_plugin.py  # 进度汇报：QQ 插件对推送函数的绑定 / 解绑（共享道）
-│   └── test_progress_chat.py    # 进度汇报：真实图 + 真实 chat_service.process_message 的端到端（隔离道）
+│   ├── test_progress_chat.py    # 进度汇报：真实图 + 真实 chat_service.process_message 的端到端（隔离道）
+│   ├── test_logging_config.py # 日志装配（2.18）：模式矩阵、幂等、轮转与容量、第三方过滤、脱敏、截断、终端渲染（共享道）
+│   ├── test_logging_context.py # 日志上下文 sid / uid / turn：并发用户分开、跨线程 / 回调 / 后台任务、/stop 还原（隔离道）
+│   ├── test_log_view.py # scripts/log_view.py：过滤、--sid 带同 turn、折叠宽度、--list-sessions（共享道）
+│   ├── test_cli_logger_characterization.py # cli_logger 改道前钉住的信息项（共享道）
+│   ├── test_cli_logger_logging.py # cli_logger 改道后：文件全文 / 终端预览、不写输入侧、思考、工具耗时（共享道）
+│   ├── test_memory_logging.py # 记忆模块的级别与内容（假 Milvus client，共享道）
+│   ├── test_services_logging.py # 服务层 chat 家族 / task_commands / startup 的级别与内容（共享道）
+│   ├── test_scheduler_file_staging_logging.py # scheduler_service 与 file_staging 的级别（共享道）
+│   ├── test_plugin_logging.py # QQ 插件与 main.py 的级别、顶层兜底带栈（共享道）
+│   ├── test_knowledge_logging.py # 知识库模块的级别（共享道）
+│   ├── test_tools_logging.py # 工具层：AST 钉住每处日志调用的级别与栈（共享道）
+│   ├── test_agents_runtime_logging.py # agents / runtime / utils：AST 钉住级别、无 ANSI（共享道）
+│   └── test_infra_logging.py # 基础设施层：AST 钉住级别、_console 先脱敏不带栈（共享道）
+├── logs/                     # 应用日志（server 默认写 bot.log，按天切分、保留 30 天、总量 200 MB；已忽略）
 ├── storage/                  # 运行时持久化目录（Milvus DB、sessions.db、checkpoints.db、浏览器配置等，已忽略）
 ├── workspace/                # FileAgent 操作工作区（已忽略）
 ├── bot.py                    # NoneBot2 QQ 机器人启动入口
@@ -739,6 +816,7 @@ uv sync
 - `STORAGE_DIR`（可选，默认 `storage/`）：运行时数据目录，主要给测试隔离用，日常不用改。它只管宿主机命令审计日志 `host_shell_audit.log`、记忆迁移标记等；BM25 索引、浏览器配置目录 `browser_profile`、outbox 调试目录 `outbox_debug` 仍固定在 <项目根>/storage，不跟随它；数据库、LLM 指标、Modal 审计各有自己的变量（`*_DB_PATH`、`LLM_METRICS_PATH`、`MODAL_AUDIT_LOG`）。
 - `HOST_SHELL_*`（可选）：FileAgent 宿主机命令的超时、输出上限（含内存里缓存原始输出的硬上限 `HOST_SHELL_HARD_CAP_BYTES`，默认 16 MiB）、命令长度上限与额外放行的环境变量名，见 2.10 与 `.env.example`。
 - `CLI_METRICS`（可选，默认 `1`）/ `LLM_METRICS_PATH`（可选，默认 `storage/llm_metrics.jsonl`）：LLM / 回合指标是否落盘（每行一条 JSON，独立于 `CLI_DEBUG`）与落盘路径。
+- `APP_LOG_LEVEL` / `APP_LOG_FILE` / `APP_LOG_DIR` / `APP_LOG_RETENTION_DAYS` / `APP_LOG_MAX_TOTAL_MB` / `APP_LOG_RECORD_MAX_CHARS` / `APP_LOG_THINKING` / `APP_LOG_VERBOSE`（可选，全部有默认值，不写也能跑）：项目 logger 级别（留空 = cli 取 DEBUG、server 与 script 取 INFO）、是否写日志文件（`auto` = 只有 server 写 `logs/bot.log`；`1` / `0` 强制开关）、日志目录（默认项目根的 `logs/`）、保留天数（30，夹紧到 1–365）、日志目录总量上限（200 MB，夹紧到 10–10240）、单条记录字符上限（200000，0 = 不限）、思考文本是否写进文件（默认 0）、要放开到 DEBUG 的第三方 logger 名（逗号分隔）。**不叫 `LOG_LEVEL`**：那是 NoneBot 自己的变量，管的是 NoneBot / uvicorn 的输出。见 2.18。
 - `RAG_MIN_RERANK_SCORE`（可选，默认 0.1）：重排最高分低于它时，`rag` 工具判定“知识库无相关内容”；Reranker 不可用降级时不做阈值过滤。
 - `SESSIONS_DB_PATH` / `CHECKPOINT_DB_PATH` / `CHECKPOINT_PRUNE_NESTED`（可选）：会话库、checkpoint 库路径与嵌套 checkpoint 清理开关，默认 `storage/sessions.db`、`storage/checkpoints.db`、开启，见 2.11。
 - `SESSION_EXPORT_MAX_BYTES`（可选，默认 2097152，即 2 MiB）：`/export` 导出的 Markdown 文件大小上限（字节），非法值回落默认，越界夹紧到 64 KiB ~ 10 MiB。默认取 2 MiB 是因为 QQ 真机只实测过 2 MB 的直传，调大前先自己验证，见 2.4。
@@ -1023,6 +1101,19 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 - `tests/test_progress_plugin.py`（4 个用例，共享道）：cloud 且开关打开时 `handle_chat` 绑定的推送函数以该用户的 openid 调 `_qq_push`、返回后已解绑；desktop 与开关关闭时不绑定。
 - `tests/test_progress_chat.py`（11 个用例，**隔离道**，import 时替换 `sys.modules`，已登记在 `tests/_lanes.py` 的 `ISOLATED`）：真实图 + 真实 `chat_service.process_message`，覆盖慢委派的进度先于最终回复且只有 1 条、快委派 0 条、模板兜底、过时进度不发、desktop / 开关关闭 / 没有推送函数时静默、`/stop` 撤销待发进度、推送失败不影响回复且只试一次、最终回复为空时进度句不会被当成回复、两个用户并发互不串。
 - `tests/test_env_example.py`（3 个用例，共享道）：防配置漂移。用 `ast` 静态扫描 `app/config.py` 读取的全部环境变量（含 `_env_int` / `_llm_provider` 这类辅助函数），逐个核对已出现在 `.env.example`（含被注释掉的写法）；确需豁免的写进该文件的 `ALLOWLIST`。
+- `tests/test_logging_config.py`（126 个用例，共享道）：日志装配（2.18）：各模式的默认值矩阵与幂等；文件里没有 `\x1b`；非法 `APP_LOG_LEVEL` 回落；`prune_logs` 从最旧删起、不删当天、异常被吞；`APP_LOG_VERBOSE` / `APP_LOG_THINKING`；记录超限截断带标记、设 0 不截；脱敏正反例（锚定前缀的 openid 只留 8 位，会话号原样）；第三方 INFO 被挡、WARNING 通过，模拟 uvicorn 的 `dictConfig` 重设之后依然被挡；显式 `extra={"sid": …}` 不抛 `KeyError`；终端 formatter 渲染 `extra["ui"]`。
+- `tests/test_logging_context.py`（11 个用例，**隔离道**，已登记在 `tests/_lanes.py`）：两个用户交错的回合日志按 sid / uid 完全分开；字段穿过 `asyncio.to_thread`、LangChain 同步回调与后台 `create_task`；`/stop` 之后上下文还原；`_failure_reply` 在会话 scope 里且 ERROR 带真实异常；「新请求」也带 sid（只读 peek，peek 失败不影响消息）。
+- `tests/test_log_view.py`（62 个用例，共享道）：`scripts/log_view.py`：按 sid / uid / turn / 级别 / 时间 / 关键字过滤、TAB 续行归上一条、`--sid` 带上同 turn 的记录、80 / 120 列下的折叠与标注、`--list-sessions` 对齐。
+- `tests/test_cli_logger_characterization.py`（22 个用例，共享道）：`cli_logger` 改道（print → logging）之前先在旧代码上钉住的信息项（agent 名、model、耗时、tokens、工具名与参数、返回、委派目标、HITL、最终回复），改道后一字未改仍全绿。
+- `tests/test_cli_logger_logging.py`（29 个用例，共享道）：改道之后：4000–200000 字的工具返回在文件里完整、终端截到 600 字；「LLM 调用开始」的记录与文件里都没有输入侧内容；`APP_LOG_THINKING=0` 时文件里没有思考文本；`CLI_DEBUG=0` 时终端无 INFO 而文件照写；文件里没有 `\x1b` 与框线字符；一次“主管 → 子专家 → 工具 → HITL 挂起 → 恢复 → 回复”在文件里按序出现且 turn 相同；`CLI_DEBUG=0` 下仍算得出工具耗时；子专家战报摘要。
+- `tests/test_memory_logging.py`（32 个用例，共享道）：记忆模块（假 Milvus client，不需要 milvus-lite）：ADD / UPDATE / DELETE / RESTORE 各一条 INFO、逐候选打分 DEBUG、失败 ERROR 带栈、回滚 WARNING 不带栈、两条 INFO 摘要（阶段 1 护栏、阶段 2 对账计划）。
+- `tests/test_services_logging.py`（24 个用例，共享道）：服务层：`_failure_reply` 四个分支的级别与栈；新用户首次出现的 ID 只截 openid；故意脱敏的点不带栈不含正文；新补的三条 WARNING；八个文件里没有 print。
+- `tests/test_scheduler_file_staging_logging.py`（10 个用例，共享道）：`scheduler_service` 一律 WARNING 不带栈（定时任务失败的 ERROR 只在 `chat_scheduled` 记一次）；`file_staging` 新补的两条 WARNING。
+- `tests/test_plugin_logging.py`（11 个用例，共享道）：QQ 插件：初始化 / 调度器启停 / 关闭 / `handle_chat` 兜底是 ERROR 带栈；QQ 外部调用失败是不带栈的 WARNING；logger 名固定为 `plugins.chat`；`main.py` 的「运行出错」print 保留并另记一条带栈的 ERROR。
+- `tests/test_knowledge_logging.py`（15 个用例，共享道）：知识库：Neo4j / Reranker 不可用是不带栈的 WARNING；初始化失败 / 单文件失败 / 生成摘要失败是 ERROR 带栈；逐文件明细 DEBUG。
+- `tests/test_tools_logging.py`（57 个用例，共享道）：工具层：用源码 AST 钉住每一处日志调用的级别与是否带栈（不多不少），外加 rag / 沙箱 / av_graph_rag / 定时任务工具 / execute_sql / 浏览器拒绝的行为用例。
+- `tests/test_agents_runtime_logging.py`（31 个用例，共享道）：agents / runtime / utils：AST 钉住级别（DesktopAgent「正在执行操作」是 DEBUG、HITL 是 INFO）、没有 ANSI 与行首换行；图片压缩失败与时区回落的行为。
+- `tests/test_infra_logging.py`（43 个用例，共享道）：基础设施层：AST 钉住级别；`modal_support._console` 先脱敏、WARNING、不带栈；关闭失败与嵌套 checkpoint 清理失败带栈；监听器出错只打类型名；MCP 占位符缺失。
 
 `tests/smoke_cloud_mode.py` 的 C10 末尾追加了步骤 ⑥（`PROGRESS_ENABLED=True` 时 cloud 主图中间件为 [ToolCallLimit, VisionHydration, Steering, Progress]、提示词等于 `with_progress_section(对应常量)`、与 steering 开关互相独立、scheduled 图与 desktop 图不挂）。其余旧套件的基线是“没有进度”：`tests/conftest.py` 与 `smoke_cloud_mode.py` 文件头都钉了 `PROGRESS_ENABLED=false`。变异自检（做过，都变红）：去掉 `_run` 里的委派门控等待、去掉 `aclose` 里 drain 的 `BaseException` 防护、中间件改回 `abefore_model` + `aafter_model`、`_final_text_of` 改回旧取法、`wake` 的 `finally` 里去掉 `aclose`。
 
@@ -1103,3 +1194,7 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 60. **模型拒图时该图被丢弃**: 请求带图而模型返回 400 / 413 / 422 时，这次发出去的图片会被踢出暂存，需要用户重新发送；中间件只看状态码，网关因为别的原因返回 400 时同样会丢掉图片。
 61. **未经真实网关验证的部分**: Gemini provider 的图片路径（`ChatGoogleGenerativeAI` 收 `image_url` data URI）与 Magpie 多模态前缀缓存的命中情况都没有用真实 Key / 网关验证过，只验证了离线链路；窗口大小（`VISION_HYDRATE_RECENT_MESSAGES`）建议上线后参考 `storage/llm_metrics.jsonl` 的 `cache_read` / `cache_creation` 再调整。
 62. **阶段性进度汇报的几处边界**（见 2.17）: 进度句（主管写在 `task` 调用同一条回复里的那句话）会留在 checkpoint 历史里，可能轻微影响后续轮的措辞；进度走无 `msg_id` 的主动推送，依赖用户没有关闭“允许主动发送消息”（同第 41 条，关闭后的错误码没量到；推送失败只会本轮不再发进度，不影响回复）；模型可能“只说不做”——写了进度句却没发 `task`，这条回复就是最终回复，用户只会收到那句话；相同的模板文本跨轮重复发送是否会被平台去重（40054005）没有实测（2.12 只测过间隔 1 秒的相同内容没被去重）；一期不覆盖 CodeAgent 的内部进度，它的长任务期间仍可能只有委派前那一条；延迟 8 秒、间隔 20 秒、每轮 2 条都是经验值。
+63. **日志里有几种记录的 sid 是 `-`**（见 2.18）: 用户第一次发消息、还没有任何会话时，「新请求」那条记录还没有会话号；`/new`、`/switch` 自身的记录带的是切换前的会话号；Modal 与宿主机命令的读管道线程是裸 `threading.Thread`，不继承上下文；启动横幅与启动期的记录没有 turn。按 turn 仍串得起来，`log_view.py --sid` 会把同一 turn 里没有会话号的记录一并带上。
+64. **VPS 的 journald 里不再有回合脉络**: systemd 下（stdout 不是 TTY）控制台只写项目 logger 的 WARNING 及以上；启动信息（部署形态、Database 就绪等）与每一轮的执行脉络只在 `logs/bot.log`。NoneBot / uvicorn 自己的输出走 loguru，仍在 journald、不进 `bot.log`（没有桥接）；NoneBot 的 `LOG_LEVEL` 与 `APP_LOG_LEVEL` 互不相关。
+65. **server 默认不写 DEBUG，改级别要重启**: `[Tool Call]`、查询改写原文、代码 stdout 预览、loader 的逐文件明细与思考文本默认不进 `bot.log`（工具执行本身仍有 `app.trace.tool` 的回调记录）；要看就把 `APP_LOG_LEVEL=DEBUG` 或 `APP_LOG_THINKING=1` 写进 `.env` 并重启，不支持运行时热切换。
+66. **日志在调用线程里同步写盘**: 没有 QueueHandler；写失败只在 stderr 提示一次、不影响业务；切分文件不压缩，靠保留天数与总量上限淘汰。

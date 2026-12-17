@@ -4,7 +4,7 @@
 
 ## 1. 项目是什么
 
-GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理：声明式主 Agent 用 `task` 工具把子任务委派给七类领域专家，敏感专家走 HITL 人工授权。介绍见 README 第 1 节，架构总览见第 2 节（2.1–2.17 按功能分节）。
+GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理：声明式主 Agent 用 `task` 工具把子任务委派给七类领域专家，敏感专家走 HITL 人工授权。介绍见 README 第 1 节，架构总览见第 2 节（2.1–2.18 按功能分节）。
 
 ## 2. 目录地图与分层（只能向下 import）
 
@@ -24,6 +24,7 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 - `app.config` 任何层都能 import，但只能 `import app.config`：禁止 `from app.config import X`、禁止裸 `import config`、禁止相对导入。
 - 同层平级子包互不 import（`runtime` ↔ `infra`、`knowledge` ↔ `memory`）；`tools/*_tools.py` 之间、`agents/experts/*` 之间互不 import。
 - `app/` 内部禁止 import `app.bootstrap`，它只由 `main.py` / `bot.py` 在最顶层调用。
+- `app/` 内部同样禁止 import `app.logging_config`（顶层单文件，与 `bootstrap.py` 同级、不在分层表里）：日志装配只由入口调用（`bot.py`、`main.py`、调用 `bootstrap.apply()` 的运维脚本）；业务模块只写 `logger = logging.getLogger(__name__)`，日志上下文用 `app/utils/logctx.py` 的 `log_scope`，级别规则见 README 2.18。
 - `mcp_servers/` 独立，禁止 import `app.*`。
 - 除 `app/tools/amap/__init__.py` 外，子包 `__init__.py` 必须为空。
 
@@ -32,7 +33,7 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 - `plugins/`：NoneBot2 接入层（`chat.py`）；`bot.py` 是 QQ 生产入口，`main.py` 是本地 CLI 入口（见 README 第 5 节）。
 - `scripts/` 运维脚本；`deploy/` 部署与沙箱镜像；`skills/`、`skills_member/` 专家技能（后者只读且物理分离，见 README 2.7）。
 - `tests/` 离线测试（pytest；见下面第 3、4 节）。
-- `data/`、`storage/`、`workspace/`、`scratch/`：运行时数据，已被 git 忽略。
+- `data/`、`storage/`、`workspace/`、`scratch/`、`logs/`：运行时数据，已被 git 忽略（`logs/` 是应用日志，见 README 2.18）。
 
 ## 3. 常用命令
 
@@ -65,13 +66,15 @@ uv run --group test --with mypy==2.4.1 mypy                      # 类型检查�
    - `app/agents/prompts.py` 的主管提示词 → `tests/smoke_orchestrator.py` 的 `_MAIN_PROMPT_SHA256` / `_STAGE1_MEMBER_PROMPT_SHA256`，以及 `tests/smoke_cloud_mode.py` 的 `_PRE_*_SHA256`；
    - `execute_python_code` 的工具描述 → `tests/smoke_sandbox.py` 的 `_OWNER_TOOL_DESCRIPTION_SHA256`。
    只有**有意**的改动才重算哈希，并在常量旁写清改了什么、为什么；优先"追加新段落、不改写旧常量"，这样旧基线仍能证明其余部分逐字节未动。
-4. **功能改动同步更新 README 对应小节**：第 2 节按功能分 2.1–2.17，第 3 节是目录结构，第 8 节列测试套件，第 9 节列已知限制。保持别处"见 README 第 X 节"的引用仍然有效。
+4. **功能改动同步更新 README 对应小节**：第 2 节按功能分 2.1–2.18，第 3 节是目录结构，第 8 节列测试套件，第 9 节列已知限制。保持别处"见 README 第 X 节"的引用仍然有效。
 5. 改配置项时同步改 `.env.example`（含默认值与取值范围注释），并让非法值回落或夹紧而不是在 import 时崩溃。
 
 ## 5. 禁止项
 
 - **不得修改 `.env`、`storage/`、`data/`。** `.env` 含密钥，三个目录都是运行时数据且已被 git 忽略；要加配置就改 `.env.example` 并在 README 4.2 说明。
 - **不得让 `app/` 里任何模块 import `app.bootstrap`。**
+- 不得让 `app/` 里任何模块 import `app.logging_config`。
+- 不得在 `app/`、`plugins/`、`bot.py` 里用 `print` 或 `traceback.print_exc()` 写日志，一律用 `logging.getLogger(__name__)`。`print` 由 ruff 的 T20 拦住；`print_exc` T20 拦不住，靠评审。`main.py` 的 CLI 界面、`scripts/`、`mcp_servers/`、`deploy/` 里的 `print` 是用户可见输出，已在 `pyproject.toml` 里豁免。
 - 不得在 `app/` 内用相对导入、`from app.config import X` 或裸 `import config`；不得让 `mcp_servers/` import `app.*`。
 - 不得违反 L0–L5 单向依赖与同层隔离（见第 2 节）。
 
