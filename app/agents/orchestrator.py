@@ -16,6 +16,7 @@ cloud 形态（DEPLOY_MODE=cloud，config.is_cloud_mode()，调用时现读）�
 desktop 形态（默认）的构建顺序、调用次数与传给 create_deep_agent 的提示词常量与引入 cloud 之前完全一致。
 """
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -75,6 +76,8 @@ from app.tools import (
     session_tools,
 )
 
+logger = logging.getLogger(__name__)
+
 # 与 provider 无关的第二道保险:主管永远不写文件。
 # HarnessProfile.excluded_tools 按 provider 名字注册(google_genai/openai/anthropic),
 # 换成没注册的 provider 时写工具会静默回来;permissions 是工具层的硬拒绝,与 provider 无关。
@@ -96,7 +99,7 @@ def _register_harness_profiles():
                 ),
             )
         except Exception as e:
-            print(f"[-] Warning: Failed to register harness profile for {_provider}: {e}")
+            logger.warning(f"[-] Warning: Failed to register harness profile for {_provider}: {e}", exc_info=True)
 
 
 _register_harness_profiles()
@@ -133,7 +136,7 @@ async def _local_subagents() -> tuple[CompiledSubAgent, CompiledSubAgent, Compil
     markitdown_tools = mcp_service.get_tools_by_server("markitdown")
     file_extra = markitdown_tool.build_tools(markitdown_tools, config.WORKSPACE_DIR)
     if not file_extra:
-        print("⚠️ 警告：FileAgent 未获取到 convert_to_markdown 工具，请检查 uvx 与 markitdown-mcp 环境！")
+        logger.warning("⚠️ 警告：FileAgent 未获取到 convert_to_markdown 工具，请检查 uvx 与 markitdown-mcp 环境！")
 
     file_agent_runnable = file_agent.build_file_agent_runnable(
         llm=models.worker_llm,
@@ -498,7 +501,7 @@ async def build_main_agents(
     amap.validate_config()
     amap_tools = amap.get_tools()
     if not amap_tools:
-        print("⚠️ 警告：MapAgent 没有任何高德工具，地图/天气查询将不可用！")
+        logger.warning("⚠️ 警告：MapAgent 没有任何高德工具，地图/天气查询将不可用！")
 
     # 确保 MCP 服务已初始化（cloud 不加载任何本机 MCP：desktop、markitdown）
     if not cloud:

@@ -11,6 +11,7 @@ HarnessProfile.excluded_tools（隐藏 write_file/edit_file/delete/execute）不
 本模块不 import app.infra.models / app.agents.experts.desktop_agent，方便离线烟测（不需要任何 API Key）。
 """
 
+import logging
 import os
 from pathlib import Path
 
@@ -27,6 +28,8 @@ from app.agents.budget import build_budget_middleware, tool_limit_for
 from app.agents.prompts import WORKER_BASE_PROMPT
 from app.infra import host_shell
 from app.utils.context import get_request_context, require_owner
+
+logger = logging.getLogger(__name__)
 
 NAME = "FileAgent"
 
@@ -204,7 +207,7 @@ def make_workspace_tools(workspace_dir: str) -> list:
             require_owner()
         except (PermissionError, RuntimeError) as e:
             ctx = get_request_context()
-            print(f"🚫 [run_host_command] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
+            logger.warning(f"🚫 [run_host_command] 已拒绝（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
             return "Error: run_host_command 仅管理员可用，已拒绝执行。"
         if timeout < 0 or timeout > config.HOST_SHELL_MAX_TIMEOUT_SECONDS:
             return (

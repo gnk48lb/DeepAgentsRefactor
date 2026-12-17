@@ -18,6 +18,7 @@
 
 import asyncio
 import contextvars
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -28,6 +29,8 @@ from langchain_core.messages import AIMessage
 
 from app import config
 from app.utils.text import URL_REGEX, extract_text
+
+logger = logging.getLogger(__name__)
 
 ProgressSink = Callable[[str], Awaitable[None]]
 
@@ -183,7 +186,7 @@ class ProgressChannel:
             self.last_text, self.last_sent_at = text, self.clock()
             try:
                 await asyncio.wait_for(self.sink(text), timeout=self.sink_timeout)
-                print(
+                logger.info(
                     f"📣 [progress] 已发送第 {self.sent} 条进度（来源={source}，{len(text)} 字，会话 {self.session_id[:8]}）"
                 )
             except Exception as e:  # CancelledError 是 BaseException，不吞：/stop 照常生效
@@ -192,7 +195,9 @@ class ProgressChannel:
                     e, "kind", None
                 )  # scheduler_service.PushError.kind：permanent 多半是用户关了“允许主动发送消息”
                 reason = f"{type(e).__name__}/{kind}" if kind else type(e).__name__
-                print(f"⚠️ [progress] 进度推送失败（非致命，本轮不再尝试）: {reason}（会话 {self.session_id[:8]}）")
+                logger.warning(
+                    f"⚠️ [progress] 进度推送失败（非致命，本轮不再尝试）: {reason}（会话 {self.session_id[:8]}）"
+                )
             finally:
                 self._inflight = None
 
@@ -321,7 +326,7 @@ class ProgressMiddleware(AgentMiddleware):
         try:
             _observe(channel, response)
         except Exception as e:  # 进度永远不能影响图
-            print(f"⚠️ [progress] 解析模型响应失败（非致命）: {type(e).__name__}")
+            logger.warning(f"⚠️ [progress] 解析模型响应失败（非致命）: {type(e).__name__}")
         return response
 
 

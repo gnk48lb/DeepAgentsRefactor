@@ -13,6 +13,7 @@ cronsim 的实测边界（tests/smoke_scheduler.py 场景 A 把它们固化成�
 我们自己的校验在它前面，冲突时以我们的为准：恰好 5 段、不接受 @ 别名与秒 / 年字段、字符集受限。
 """
 
+import logging
 import re
 import threading
 import time
@@ -23,6 +24,8 @@ from zoneinfo import ZoneInfo
 from cronsim import CronSim, CronSimError
 
 from app import config
+
+logger = logging.getLogger(__name__)
 
 MAX_IN_MINUTES = 525600  # 一年
 RUN_AT_MIN_LEAD_SECONDS = 10  # run_at 必须比现在晚至少这么多秒
@@ -76,7 +79,9 @@ def get_tz(name: str | None = None) -> tzinfo:
             tz = ZoneInfo(key)
         except Exception:  # ZoneInfoNotFoundError / 非法 key 的 ValueError / 缺 tzdata 的 OSError
             tz = datetime.now().astimezone().tzinfo or UTC
-            print(f"[WARN] schedule_time: 时区 {key[:60]!r} 不可用（名字无效或缺少 tzdata），回落到系统本地时区")
+            logger.warning(
+                f"[WARN] schedule_time: 时区 {key[:60]!r} 不可用（名字无效或缺少 tzdata），回落到系统本地时区"
+            )
         _tz_cache[key] = tz
         return tz
 

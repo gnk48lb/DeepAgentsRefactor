@@ -18,6 +18,7 @@
 """
 
 import contextvars
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,6 +27,8 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage
 
 from app.runtime import image_stash
+
+logger = logging.getLogger(__name__)
 
 # 整轮剩余时间不足这个数（秒）就不再补跑：补跑与首跑共用 AGENT_TURN_TIMEOUT_SECONDS，不放大总超时
 MIN_FOLLOWUP_BUDGET_SECONDS = 10
@@ -119,7 +122,7 @@ async def pull_pending(steer: SteerSession | None = None) -> list[HumanMessage]:
                 if enriched and isinstance(enriched[-1], HumanMessage):
                     msg = enriched[-1]
             except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
-                print(f"⚠️ [steering] 补全并入消息失败，用原消息（非致命）: {type(e).__name__}")
+                logger.warning(f"⚠️ [steering] 补全并入消息失败，用原消息（非致命）: {type(e).__name__}")
         messages.append(msg)
 
     steer.consumed_seq = max(steer.consumed_seq, max(e.seq for e in events))
@@ -130,7 +133,7 @@ async def pull_pending(steer: SteerSession | None = None) -> list[HumanMessage]:
         original = str(payload.get("text", "")).strip()
         if original:
             steer.injected_texts.append(original)
-    print(f"💬 [steering] 并入 {len(messages)} 条补充（会话 {steer.session_id[:8]}，seq {steer.consumed_seq}）")
+    logger.info(f"💬 [steering] 并入 {len(messages)} 条补充（会话 {steer.session_id[:8]}，seq {steer.consumed_seq}）")
     return messages
 
 

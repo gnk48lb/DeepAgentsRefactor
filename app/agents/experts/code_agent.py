@@ -7,6 +7,7 @@ SkillsMiddleware 与 SandboxOutputsMiddleware（产物统一提取与多模态�
 """
 
 import asyncio
+import logging
 import posixpath
 from dataclasses import dataclass
 from typing import Any
@@ -30,6 +31,8 @@ from app.agents.skills import (
 )
 from app.infra import modal_sandbox, sandbox
 from app.tools import code_tools
+
+logger = logging.getLogger(__name__)
 
 NAME = "CodeAgent"
 
@@ -149,7 +152,7 @@ class SandboxOutputsMiddleware(AgentMiddleware):
                     if isinstance(result, ToolMessage) and file_lines:
                         return self._append_notice(result, "\n".join(file_lines))
         except Exception as e:
-            print(f"[-] SandboxOutputsMiddleware warning: {e}")
+            logger.warning(f"[-] SandboxOutputsMiddleware warning: {e}", exc_info=True)
         return result
 
     @staticmethod

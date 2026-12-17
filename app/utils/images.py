@@ -1,9 +1,12 @@
 """图像压缩与格式探测工具 (L0)"""
 
 import base64
+import logging
 from io import BytesIO
 
 from PIL import Image, ImageOps
+
+logger = logging.getLogger(__name__)
 
 
 def compress_image_to_base64(image_path: str, max_size=(1024, 1024), quality=80) -> str:
@@ -18,7 +21,7 @@ def compress_image_to_base64(image_path: str, max_size=(1024, 1024), quality=80)
             img.save(buffered, format="JPEG", quality=quality)
             return base64.b64encode(buffered.getvalue()).decode("utf-8")
     except Exception as e:
-        print(f"Error compressing image {image_path}: {e}")
+        logger.exception(f"Error compressing image {image_path}: {e}")
         return ""
 
 
@@ -56,7 +59,7 @@ def encode_image_bytes(
             img.save(buffered, format="JPEG", quality=quality)
             return base64.b64encode(buffered.getvalue()).decode("utf-8")
     except Exception as e:
-        print(f"Error encoding image bytes: {e}")
+        logger.exception(f"Error encoding image bytes: {e}")
         return None
 
 

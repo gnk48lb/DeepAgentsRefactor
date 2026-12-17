@@ -1,5 +1,6 @@
 """Windows 桌面模拟操作专家子图与提示词 (所在层: L4)"""
 
+import logging
 import operator
 import re
 from typing import Annotated
@@ -20,6 +21,8 @@ from app.agents.prompts import WORKER_BASE_PROMPT
 from app.infra import models
 from app.utils.context import get_request_context, require_owner
 from app.utils.text import extract_text
+
+logger = logging.getLogger(__name__)
 
 NAME = "DesktopAgent"
 
@@ -241,7 +244,9 @@ def build_desktop_agent_subgraph(
             require_owner()
         except (PermissionError, RuntimeError) as e:
             ctx = get_request_context()
-            print(f"🚫 [DesktopAgent] 已拒绝工具 '{tool_name}'（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}")
+            logger.warning(
+                f"🚫 [DesktopAgent] 已拒绝工具 '{tool_name}'（用户 {ctx.user_id if ctx else '无请求上下文'}）: {e}"
+            )
             return {
                 "messages": [
                     ToolMessage(
@@ -261,7 +266,7 @@ def build_desktop_agent_subgraph(
                 warning_msg = f"检测到高危按键组合：'{keys}'"
 
         if is_high_risk:
-            print(f"\n🔴 \033[91m[DesktopAgent HITL]\033[0m: 危险工具 '{tool_name}' 请求授权...")
+            logger.info(f"🔴 [DesktopAgent HITL]: 危险工具 '{tool_name}' 请求授权...")
             # 使用 interrupt 函数进行安全拦截，并传入友好的提示信息给前端
             decision: str = interrupt(
                 f"🛡️ 安全系统拦截：DesktopAgent 尝试高危操作。\n"
@@ -272,7 +277,7 @@ def build_desktop_agent_subgraph(
             )
 
             if isinstance(decision, str) and decision.strip().upper() == "Y":
-                print(f"  ✅ [DesktopAgent HITL] 用户已授权执行高危按键：{keys}")
+                logger.info(f"  ✅ [DesktopAgent HITL] 用户已授权执行高危按键：{keys}")
                 # 执行高危工具
                 tool = tool_map.get(tool_name)
                 if tool is None:
@@ -284,7 +289,7 @@ def build_desktop_agent_subgraph(
                     except Exception as e:
                         result = f"工具执行出错: {e}"
             else:
-                print(f"  🚫 [DesktopAgent HITL] 用户拒绝了高危按键：{keys}")
+                logger.info(f"  🚫 [DesktopAgent HITL] 用户拒绝了高危按键：{keys}")
                 # 注入安全拦截的错误结果，通知 AI 调整计划
                 result = (
                     "CRITICAL ERROR: USER PERMISSION DENIED. "
@@ -295,7 +300,7 @@ def build_desktop_agent_subgraph(
                 )
         else:
             # 正常非高危操作
-            print(f"  🤖 [DesktopAgent] 正在执行操作: \033[94m{tool_name}\033[0m, 参数: {args}")
+            logger.info(f"  🤖 [DesktopAgent] 正在执行操作: {tool_name}, 参数: {args}")
             tool = tool_map.get(tool_name)
             if tool is None:
                 result = f"工具 '{tool_name}' 未找到。"
