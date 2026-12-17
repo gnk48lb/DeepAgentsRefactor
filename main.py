@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import base64
 import collections
+import logging
 import os
 import threading
 
@@ -20,6 +21,8 @@ from app.services import chat_service, scheduler_service
 from app.utils.files import sanitize_filename
 from app.utils.identity import Identity, cli_member_identity, owner_identity
 from app.utils.images import guess_mime_type
+
+logger = logging.getLogger("cli")  # CLI 界面输出仍是 print；这个 logger 只给「运行出错」落盘带栈
 
 
 def save_files(files: list):
@@ -140,6 +143,7 @@ def _report_turn(turn: asyncio.Task, stop_sent: bool) -> None:
         return
     except Exception as e:
         print(f"❌ 运行出错: {e}")
+        logger.exception(f"❌ 运行出错: {type(e).__name__}")
         return
     if reply is None:
         if not stop_sent:  # 被 /stop 中止的那一轮也返回 None，不是“空回复”
@@ -298,6 +302,7 @@ async def main():
                 break
             except Exception as e:
                 print(f"❌ 运行出错: {e}")
+                logger.exception(f"❌ 运行出错: {type(e).__name__}")
     finally:
         if progress_token is not None:
             chat_service.reset_progress_sink(progress_token)

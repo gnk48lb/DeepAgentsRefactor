@@ -2,8 +2,8 @@ import asyncio
 import base64
 import functools
 import io
+import logging
 import time
-import traceback
 import zipfile
 
 from nonebot import get_driver, on_message
@@ -22,6 +22,10 @@ from app.utils.files import defang_file_names, incoming_files_from_attachments
 from app.utils.identity import resolve_platform_user
 from app.utils.logctx import log_scope, new_turn_id
 from app.utils.text import URL_REGEX, defang_urls
+
+# 显式取名：生产里 __name__ 就是 plugins.chat，但测试用 spec_from_file_location 以别的模块名加载本文件，
+# 用 __name__ 会落到项目 logger 根集合之外（测试支撑 handler 收不到、文件里也会被第三方过滤器挡掉 INFO）
+logger = logging.getLogger("plugins.chat")
 
 
 def _strip_urls(text: str) -> str:
@@ -44,7 +48,7 @@ def _log_ignored(kind: str, message: str) -> None:
     if last is not None and now - last < _IGNORED_LOG_INTERVAL:
         return
     _last_ignored_log[kind] = now
-    print(message)
+    logger.info(message)
 
 
 def _make_image_segment(url: str) -> MessageSegment:
@@ -59,7 +63,7 @@ def _make_image_segment(url: str) -> MessageSegment:
             img_bytes = base64.b64decode(b64data)
             return MessageSegment.file_image(img_bytes)
         except Exception as e:
-            print(f"[WARN] _make_image_segment 解码失败: {e}")
+            logger.warning(f"[WARN] _make_image_segment 解码失败: {e}", exc_info=True)
             return MessageSegment.text("[图片发送失败]")
     return MessageSegment.image(url)
 
@@ -112,25 +116,25 @@ async def _qq_push(openid: str, text: str) -> None:
     except qq_exc.AuditException:
         return  # 进入审核：平台已受理
     except qq_exc.RateLimitException as e:
-        print(f"[plugins.chat] 主动推送被限频 openid={tag} code={e.code}")
+        logger.warning(f"[plugins.chat] 主动推送被限频 openid={tag} code={e.code}")
         raise PushError("transient", e.code, "rate limited") from None
     except qq_exc.UnauthorizedException:
-        print(f"[plugins.chat] 主动推送未授权（令牌刷新后仍被拒）openid={tag}")
+        logger.warning(f"[plugins.chat] 主动推送未授权（令牌刷新后仍被拒）openid={tag}")
         raise PushError("transient", None, "unauthorized") from None
     except qq_exc.ActionFailed as e:
         if e.status_code in (201, 202):
             return
-        print(
+        logger.warning(
             f"[plugins.chat] 主动推送失败 openid={tag} status={e.status_code} code={e.code} message={scrub(e.message)!r}"
         )
         raise PushError(
             _PUSH_CODE_KINDS.get(e.code, "transient"), e.code, f"status={e.status_code} {scrub(e.message)}"
         ) from None
     except (qq_exc.NetworkError, qq_exc.ApiNotAvailable) as e:
-        print(f"[plugins.chat] 主动推送网络 / 接口不可用 openid={tag} {type(e).__name__}")
+        logger.warning(f"[plugins.chat] 主动推送网络 / 接口不可用 openid={tag} {type(e).__name__}")
         raise PushError("transient", None, type(e).__name__) from None
     except Exception as e:
-        print(f"[plugins.chat] 主动推送异常 openid={tag} {type(e).__name__}")
+        logger.warning(f"[plugins.chat] 主动推送异常 openid={tag} {type(e).__name__}")
         raise PushError("transient", None, type(e).__name__) from None
 
 
@@ -192,11 +196,11 @@ def _log_file_error(openid: str, stage: str, exc: BaseException, *, label: str =
         message = " ".join(str(getattr(exc, "message", "") or "").replace(openid, tag).split())[
             :_PUSH_LOG_MESSAGE_CHARS
         ]
-        print(
+        logger.warning(
             f"[plugins.chat] {label}{stage}失败 openid={tag} status={exc.status_code} code={exc.code} message={message!r}"
         )
     else:
-        print(f"[plugins.chat] {label}{stage}失败 openid={tag} {type(exc).__name__}")
+        logger.warning(f"[plugins.chat] {label}{stage}失败 openid={tag} {type(exc).__name__}")
 
 
 def _defang_file_names(text: str, files: list) -> str:
@@ -235,9 +239,9 @@ async def _upload_for_delivery(bot: QQBot, openid: str, file) -> str | None:
             return None
     packed = _zipped(file)
     if len(packed.data) > config.DELIVERY_MAX_FILE_MB * 1024 * 1024:
-        print(f"[plugins.chat] 交付文件打成 zip 后仍超过单文件上限，不重试 openid={openid[:8]}")
+        logger.warning(f"[plugins.chat] 交付文件打成 zip 后仍超过单文件上限，不重试 openid={openid[:8]}")
         return None
-    print(f"[plugins.chat] 交付文件上传被平台拒收，改用 zip 重试一次 openid={openid[:8]}")
+    logger.info(f"[plugins.chat] 交付文件上传被平台拒收，改用 zip 重试一次 openid={openid[:8]}")
     try:
         return await _upload_c2c_file(bot, openid, packed, timeout=_DELIVERY_UPLOAD_TIMEOUT_SECONDS)
     except Exception as e:
@@ -263,7 +267,7 @@ async def _send_delivered_files(
     infos: list[str] = []
     failed = 0
     if bot is None:
-        print(f"[plugins.chat] 交付文件无法发送：取不到 QQ bot openid={openid[:8]}")
+        logger.warning(f"[plugins.chat] 交付文件无法发送：取不到 QQ bot openid={openid[:8]}")
         failed = len(sendable)
     else:
         for file in sendable:
@@ -320,7 +324,7 @@ async def _send_reply_with_files(
     infos: list[str] = []
     ok = bot is not None
     if bot is None:
-        print(f"[plugins.chat] 导出文件无法发送：取不到 QQ bot openid={openid[:8]}")
+        logger.warning(f"[plugins.chat] 导出文件无法发送：取不到 QQ bot openid={openid[:8]}")
     else:
         for file in files:
             try:
@@ -351,15 +355,13 @@ async def init_system():
     try:
         await chat_service.init_service()
     except Exception as e:
-        print(f"[ERROR] chat_service 初始化失败: {e}")
-        traceback.print_exc()
+        logger.exception(f"[ERROR] chat_service 初始化失败: {e}")
     # 定时任务调度器必须在 init_service 成功之后启动（NoneBot 的 startup 钩子按注册顺序串行）
     if chat_service.is_initialized() and config.SCHEDULER_ENABLED:
         try:
             scheduler_service.start(run_turn=chat_service.run_scheduled_turn, push=_qq_push, cli=False)
         except Exception as e:
-            print(f"[ERROR] 定时任务调度器启动失败: {e}")
-            traceback.print_exc()
+            logger.exception(f"[ERROR] 定时任务调度器启动失败: {e}")
 
 
 @driver.on_shutdown
@@ -369,13 +371,11 @@ async def shutdown_system():
     try:
         await scheduler_service.stop()
     except Exception as e:
-        print(f"[ERROR] 定时任务调度器停止失败: {e}")
-        traceback.print_exc()
+        logger.exception(f"[ERROR] 定时任务调度器停止失败: {e}")
     try:
         await chat_service.shutdown_service()
     except Exception as e:
-        print(f"[ERROR] chat_service 关闭失败: {e}")
-        traceback.print_exc()
+        logger.exception(f"[ERROR] chat_service 关闭失败: {e}")
 
 
 # 注册事件响应器，接收所有消息事件，再在处理函数里只放行好友私聊（C2C）
@@ -465,6 +465,6 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None =
 
         except FinishedException:
             raise
-        except Exception:
-            traceback.print_exc()
+        except Exception as e:
+            logger.exception(f"[plugins.chat] 处理私聊消息出错，已回复兜底文案: {type(e).__name__}")
             await matcher.finish("处理时出了点问题，请稍后再试")
