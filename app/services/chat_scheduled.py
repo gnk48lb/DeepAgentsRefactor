@@ -1,6 +1,7 @@
 """定时回合 (所在层: L5)"""
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -24,6 +25,8 @@ from app.utils.identity import (
 )
 from app.utils.logctx import log_scope, new_turn_id
 from app.utils.text import extract_text
+
+logger = logging.getLogger(__name__)
 
 
 def _scheduled_input(title: str, prompt: str, timezone: str) -> str:
@@ -85,7 +88,7 @@ async def run_scheduled_turn(
                 try:
                     await chat_state._checkpointer.adelete_thread(thread_id)
                 except Exception as e:  # 尽力而为：崩溃时残留的临时线程不自动清理（README 已知限制）
-                    print(f"⚠️ [scheduled] 删除临时线程失败 (非致命): {type(e).__name__}")
+                    logger.warning(f"⚠️ [scheduled] 删除临时线程失败 (非致命): {type(e).__name__}")
 
 
 async def _scheduled_body(
@@ -123,7 +126,7 @@ async def _scheduled_body(
         except GraphRecursionError:
             return scheduler_service.AgentRunResult(False, "", "error")
         except Exception as e:  # CancelledError 是 BaseException：/stop 与停机照常生效
-            print(f"⚠️ [scheduled] 无人值守任务出错: {type(e).__name__}")
+            logger.error(f"⚠️ [scheduled] 无人值守任务出错: {type(e).__name__}")
             return scheduler_service.AgentRunResult(False, "", "error")
         if hitl.has_pending_interrupts(state):
             return scheduler_service.AgentRunResult(False, "", "hitl")
@@ -186,5 +189,5 @@ async def _attach_scheduled_context(messages: list, session_id: str, user_id: st
             return messages
         return file_staging.inject_files_block(messages, _format_scheduled_context(pushes))
     except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
-        print(f"⚠️ [scheduled] 注入定时推送背景失败（非致命）: {type(e).__name__}")
+        logger.warning(f"⚠️ [scheduled] 注入定时推送背景失败（非致命）: {type(e).__name__}")
         return messages

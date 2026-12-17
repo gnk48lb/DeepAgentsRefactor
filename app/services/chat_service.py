@@ -33,6 +33,7 @@ process_message 只负责“写入入站事件 + wake(session_id)”，wake 不�
 
 import asyncio
 import dataclasses
+import logging
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -136,6 +137,8 @@ from app.utils.identity import (
 )
 from app.utils.logctx import current_turn, log_scope, new_turn_id
 
+logger = logging.getLogger(__name__)
+
 _ADMIN_ONLY_TEXT = "该命令仅管理员可用"
 
 
@@ -156,6 +159,11 @@ def _peek_session_for_log(uid: str) -> str | None:
         return session_store.get_store().peek_active_session_id(user_id=uid)
     except Exception:
         return None
+
+
+def _id8(value: str) -> str:
+    """日志里显示的平台 / 内部 ID：owner、cli、cli-… 原样，QQ openid 只留前 8 位（与 logging_config 的锚定脱敏同一口径）。"""
+    return value if value in (OWNER_USER_ID, "cli") or value.startswith("cli-") else value[:8]
 
 
 def _identity_consistent(identity: Any) -> bool:
@@ -193,7 +201,7 @@ def _startup_notices() -> list[str]:
 async def init_service() -> None:
     """初始化数据库、会话存储、checkpointer、MCP 服务并编译 owner / member 两张主图（cloud 下是 owner 与 member 共用的一张）。"""
     models.validate_required_keys()
-    print("🚀 [chat_service] 正在初始化数据环境与 Agent 服务...")
+    logger.info("🚀 [chat_service] 正在初始化数据环境与 Agent 服务...")
     saver = None
     try:
         await asyncio.to_thread(startup.run_global_database_init)
@@ -212,9 +220,9 @@ async def init_service() -> None:
             try:
                 removed = await asyncio.to_thread(file_staging.cleanup_expired_inbox)
                 if removed > 0:
-                    print(f"🧹 [chat_service] 清理过期 inbox 目录 {removed} 个")
+                    logger.info(f"🧹 [chat_service] 清理过期 inbox 目录 {removed} 个")
             except Exception as e:
-                print(f"⚠️ 警告：清理过期 inbox 失败 (非致命): {type(e).__name__}")
+                logger.warning(f"⚠️ 警告：清理过期 inbox 失败 (非致命): {type(e).__name__}")
         chat_state._initialized = True
     except Exception:
         chat_state._agents = {}
@@ -225,45 +233,47 @@ async def init_service() -> None:
     cloud = config.is_cloud_mode()
     if cloud:
         # cloud 下 owner 与 member 是同一张图（同一个专家元组）：只打印一行；多一行部署形态，方便运营者确认自己连的是哪台机器
-        print("🌐 [chat_service] 部署形态: cloud")
-        print(f"🧩 [chat_service] cloud 主图专家（owner 与 member 共用）: {', '.join(built.member_experts)}")
+        logger.info("🌐 [chat_service] 部署形态: cloud")
+        logger.info(f"🧩 [chat_service] cloud 主图专家（owner 与 member 共用）: {', '.join(built.member_experts)}")
     else:
-        print(f"🧩 [chat_service] owner 图专家: {', '.join(built.owner_experts)}")
-        print(f"🧩 [chat_service] member 图专家: {', '.join(built.member_experts)}")
-    print(f"⏰ [chat_service] 定时任务：{'已启用' if chat_state._agents.get('scheduled') is not None else '未启用'}")
+        logger.info(f"🧩 [chat_service] owner 图专家: {', '.join(built.owner_experts)}")
+        logger.info(f"🧩 [chat_service] member 图专家: {', '.join(built.member_experts)}")
+    logger.info(
+        f"⏰ [chat_service] 定时任务：{'已启用' if chat_state._agents.get('scheduled') is not None else '未启用'}"
+    )
     # 以真正编译出来的结果为准，不要自己再算一遍门控（cloud 下它同时代表 owner 的可用性）
     chat_state._member_code_enabled = "CodeAgent" in built.member_experts
     code_label = "云端 CodeAgent（owner 与 member 共用）" if cloud else "member 云端 CodeAgent"
     if chat_state._member_code_enabled:
-        print(f"☁️ [chat_service] {code_label}：已启用（Modal）")
+        logger.info(f"☁️ [chat_service] {code_label}：已启用（Modal）")
     else:
         try:
             reason = modal_sandbox.member_code_status()[1]  # 静态判断：不联网、不抛，只用于打印
         except Exception:
             reason = ""
-        print(f"☁️ [chat_service] {code_label}：未启用" + (f"（{reason}）" if reason else ""))
+        logger.info(f"☁️ [chat_service] {code_label}：未启用" + (f"（{reason}）" if reason else ""))
     if info is not None:
-        print(
+        logger.info(
             f"💬 [chat_service] owner 当前会话 {info.short_id}「{info.title or '（无标题）'}」，事件 {info.events} 条。"
         )
     for notice in _startup_notices():
-        print(notice)
-    print("✅ [chat_service] 初始化完成。")
+        logger.warning(notice)
+    logger.info("✅ [chat_service] 初始化完成。")
 
 
 async def shutdown_service() -> None:
     """关闭系统服务并释放 MCP 资源"""
-    print("🛑 [chat_service] 正在关闭服务...")
+    logger.info("🛑 [chat_service] 正在关闭服务...")
     # 先中止所有用户还在跑的一轮，避免关闭 MCP / 浏览器时它仍在操作桌面或宿主机命令（尽力而为）
     try:
         await _stop_all_turns()
     except Exception as e:
-        print(f"⚠️ 警告：关闭前中止当前任务失败 (非致命): {e}")
+        logger.warning(f"⚠️ 警告：关闭前中止当前任务失败 (非致命): {e}", exc_info=True)
     # 云端沙箱按时计费：放在后面的 MCP / 浏览器 / Milvus 关闭之前，它们万一抛异常也不能把它漏掉（atexit 兜底只管正常退出）
     try:
         await asyncio.to_thread(modal_sandbox.shutdown_pool)
     except Exception as e:
-        print(f"⚠️ 警告：云端沙箱销毁失败 (非致命): {e}")
+        logger.warning(f"⚠️ 警告：云端沙箱销毁失败 (非致命): {e}", exc_info=True)
     cloud = config.is_cloud_mode()  # cloud 从不启动本机浏览器与本机 Docker 沙箱：下面两处只在 desktop 下 import 与调用
     from app.infra import mcp_service, milvus_client
     from app.tools import amap
@@ -281,14 +291,14 @@ async def shutdown_service() -> None:
 
             await asyncio.to_thread(sandbox.shutdown_sandbox)
         except Exception as e:
-            print(f"⚠️ 警告：沙箱销毁失败 (非致命): {e}")
+            logger.warning(f"⚠️ 警告：沙箱销毁失败 (非致命): {e}", exc_info=True)
     chat_state._agents = {}
     chat_state._initialized = False
     _reset_runtime_state()
     saver, chat_state._checkpointer = chat_state._checkpointer, None
     await checkpointer.close_checkpointer(saver)
     session_store.close_store()
-    print("✅ [chat_service] 服务已关闭。")
+    logger.info("✅ [chat_service] 服务已关闭。")
 
 
 async def _handle_command(cmd: str, arg: str, turn_start: float, identity: Identity) -> ChatReply:
@@ -339,17 +349,17 @@ async def _cmd_reset(turn_start: float, identity: Identity) -> ChatReply:
 
             await asyncio.to_thread(sandbox.reset_sandbox)
         except Exception as e:
-            print(f"⚠️ 警告：沙箱重置失败 (非致命): {e}")
+            logger.warning(f"⚠️ 警告：沙箱重置失败 (非致命): {e}", exc_info=True)
         try:
             await asyncio.to_thread(file_staging.clear_session_inbox, sid)  # 该会话上传的文件一并清掉
         except Exception as e:
-            print(f"⚠️ 警告：清理会话 inbox 失败 (非致命): {type(e).__name__}")
+            logger.warning(f"⚠️ 警告：清理会话 inbox 失败 (非致命): {type(e).__name__}")
     else:
         # 云端沙箱按 (用户, 会话) 隔离（member，以及 cloud 下的 owner）：只终止当前会话的那一个（/new、/switch 不动它）
         try:
             await asyncio.to_thread(modal_sandbox.reset_session, uid, sid)
         except Exception as e:
-            print(f"⚠️ 警告：云端沙箱重置失败 (非致命): {e}")
+            logger.warning(f"⚠️ 警告：云端沙箱重置失败 (非致命): {e}", exc_info=True)
     return _command_reply("对话上下文已清空，会话记录仍保留。已开始新的对话。", turn_start)
 
 
@@ -378,7 +388,7 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
                 if held:
                     msg += f"它有 {len(held)} 个被暂停的定时任务不会自动恢复，需要的话用 /tasks resume <编号前缀> 逐个恢复。"
             except Exception as e:
-                print(f"⚠️ 警告：查询被暂停的定时任务失败 (非致命): {type(e).__name__}")
+                logger.warning(f"⚠️ 警告：查询被暂停的定时任务失败 (非致命): {type(e).__name__}")
         return _command_reply(msg, turn_start)
     msg = f"已封禁 {_user_display(user)}。"
     status, _killed = await _stop_current_turn(
@@ -390,7 +400,7 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
     try:
         recycled = await asyncio.to_thread(modal_sandbox.reset_user, user.user_id)  # 回收它的全部云端沙箱
     except Exception as e:
-        print(f"⚠️ 警告：回收云端沙箱失败 (非致命): {e}")
+        logger.warning(f"⚠️ 警告：回收云端沙箱失败 (非致命): {e}", exc_info=True)
     if recycled and recycled > 0:
         msg += f"已回收它的 {recycled} 个云端沙箱。"
     if config.SCHEDULER_ENABLED:
@@ -399,7 +409,7 @@ async def _cmd_block(arg: str, turn_start: float, *, blocked: bool) -> ChatReply
             if paused:
                 msg += f"已暂停它的 {paused} 个定时任务。"
         except Exception as e:
-            print(f"⚠️ 警告：暂停定时任务失败 (非致命): {type(e).__name__}")
+            logger.warning(f"⚠️ 警告：暂停定时任务失败 (非致命): {type(e).__name__}")
     return _command_reply(msg, turn_start)
 
 
@@ -419,11 +429,11 @@ def _kill_side_effects() -> int:
     try:
         killed = int(host_shell.kill_all_running())
     except Exception as e:
-        print(f"⚠️ [/stop] 终止宿主机命令失败 (非致命): {e}")
+        logger.warning(f"⚠️ [/stop] 终止宿主机命令失败 (非致命): {e}", exc_info=True)
     try:
         sandbox.interrupt_sandbox()
     except Exception as e:
-        print(f"⚠️ [/stop] 中断沙箱失败 (非致命): {e}")
+        logger.warning(f"⚠️ [/stop] 中断沙箱失败 (非致命): {e}", exc_info=True)
     return killed
 
 
@@ -458,7 +468,7 @@ async def _stop_current_turn(user_id: str) -> tuple[str, int]:
         try:
             modal_sandbox.interrupt_session_nowait(user_id, handle.session_id)
         except Exception as e:
-            print(f"⚠️ [/stop] 中断云端沙箱失败 (非致命): {e}")
+            logger.warning(f"⚠️ [/stop] 中断云端沙箱失败 (非致命): {e}", exc_info=True)
     # 不用 wait_for：它超时会再取消一次
     await asyncio.wait({handle.task}, timeout=config.AGENT_STOP_WAIT_SECONDS)
     return ("stopped" if handle.task.done() else "timeout"), killed
@@ -493,7 +503,7 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
         try:
             state = await agent.aget_state(_state_config(sid))
         except Exception as e:
-            print(f"⚠️ [/stop] 读取会话状态失败 (非致命): {e}")
+            logger.warning(f"⚠️ [/stop] 读取会话状态失败 (非致命): {e}", exc_info=True)
             return None
         return state if hitl.has_pending_interrupts(state) else None
 
@@ -514,7 +524,7 @@ async def _cmd_stop(identity: Identity, turn_start: float) -> ChatReply:
         state = await _agent_for(uid).aget_state(_state_config(sid))
         await asyncio.to_thread(session_log.mirror_messages, store, sid, state.values.get("messages", []))
     except Exception as e:
-        print(f"⚠️ [会话日志镜像失败]: {e}")
+        logger.warning(f"⚠️ [会话日志镜像失败]: {e}", exc_info=True)
 
     msg = "已中止当前任务。"
     if killed:
@@ -552,7 +562,7 @@ async def process_message(
         return ChatReply("Agent 系统尚未初始化完成，请稍后再试。", [])
 
     if not _identity_consistent(identity):
-        print(f"[WARN] 拒绝一条身份不自洽的消息: {identity!r:.200}")
+        logger.warning(f"[WARN] 拒绝一条身份不自洽的消息: {identity!r:.200}")
         return ChatReply("身份无效，已拒绝。", [])
 
     uid = identity.user_id
@@ -562,8 +572,8 @@ async def process_message(
         user, created = session_store.get_store().touch_user(uid)
         welcome = ""
         if created:
-            print(
-                f"👤 [chat_service] 新用户首次出现：平台 ID={identity.raw_id}，内部 ID={uid}，"
+            logger.info(
+                f"👤 [chat_service] 新用户首次出现：平台 ID={_id8(identity.raw_id)}，内部 ID={_id8(uid)}，"
                 f"身份={'管理员' if identity.is_owner else '成员'}"
             )
             if not identity.is_owner:
@@ -615,7 +625,8 @@ async def _process_with_files(
         if outcome.staged:
             try:
                 pending = await _has_pending_approval(sid, uid)
-            except Exception:
+            except Exception as e:
+                logger.warning(f"⚠️ [file] 读取会话授权状态失败（非致命）: {type(e).__name__}")
                 pending = False
         return ChatReply(
             file_staging.format_receipts(outcome, is_owner=identity.is_owner, approval_pending=pending), []

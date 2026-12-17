@@ -1,8 +1,8 @@
 """运行中插话（steering）排队 (所在层: L5)"""
 
 import asyncio
+import logging
 import time
-import traceback
 from collections.abc import Sequence
 
 from langgraph.errors import GraphRecursionError
@@ -18,6 +18,8 @@ from app.utils.identity import (
 )
 from app.utils.logctx import log_scope
 
+logger = logging.getLogger(__name__)
+
 
 def _busy_reply(turn: _TurnHandle | None) -> ChatReply:
     """用户锁被占用时的忙提示（文案逐字不变）。turn 是正在跑的那一轮的句柄，没有就不带“已运行 n 秒”。"""
@@ -28,17 +30,17 @@ def _busy_reply(turn: _TurnHandle | None) -> ChatReply:
 
 
 def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
-    """一轮对话失败时给用户的友好文案（打印 + log_turn_end + 构造 ChatReply）。必须在 except 块里调用：traceback.print_exc 依赖当前异常。
+    """一轮对话失败时给用户的友好文案（记日志 + log_turn_end + 构造 ChatReply）。在 except 块里调用；日志里的栈取自传入的 exc。
 
     vision_rejected 标记由 VisionHydrationMiddleware 在拒图的源头打上（模型对带图请求返回 400 / 413 / 422，那张图已被踢出暂存）：
     给用户一句明确的话，而不是笼统的“处理时出了点问题”。"""
     if getattr(exc, "vision_rejected", False):
-        traceback.print_exc()
+        logger.warning(f"⚠️ [vision] 模型拒收图片，本轮结束: {type(exc).__name__}", exc_info=exc)
         msg = "当前模型无法处理这张图片，请换一张图片或用文字描述后再试。"
         cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
         return ChatReply(msg, [])
     if isinstance(exc, GraphRecursionError):
-        print(f"[WARN] 任务步骤超限 (GraphRecursionError): {exc}")
+        logger.warning(f"[WARN] 任务步骤超限 (GraphRecursionError): {exc}")
         msg = "这个任务步骤太多，我先停下了，可以拆成几步再试。"
         cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
         return ChatReply(
@@ -48,7 +50,7 @@ def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
         )
     if isinstance(exc, asyncio.TimeoutError):
         timeout_minutes = max(1, config.AGENT_TURN_TIMEOUT_SECONDS // 60)
-        print(f"[WARN] 任务运行超时 (超过 {config.AGENT_TURN_TIMEOUT_SECONDS} 秒)")
+        logger.warning(f"[WARN] 任务运行超时 (超过 {config.AGENT_TURN_TIMEOUT_SECONDS} 秒)")
         msg = f"这次处理超过 {timeout_minutes} 分钟还没完成，我先停下了，可以换个说法或拆成几步再试。"
         cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
         return ChatReply(
@@ -56,7 +58,7 @@ def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
             images=[],
             awaiting_approval=False,
         )
-    traceback.print_exc()
+    logger.error(f"❌ [回合失败] 本轮处理出错: {type(exc).__name__}", exc_info=exc)
     cli_logger.log_turn_end("处理时出了点问题，请稍后再试", 0, False, time.perf_counter() - turn_start)
     return ChatReply("处理时出了点问题，请稍后再试", [])
 
@@ -102,18 +104,18 @@ async def _queue_followup(
             my_seq = _emit_user_message(store, uid, sid, text, data_uris)
             if my_seq is None:  # 没有 event_key，正常不会发生
                 return None
-            print(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
+            logger.info(f"💬 [steering] 补充已入队：用户 {uid[:8]}，会话 {sid[:8]}，seq {my_seq}")
             async with lock:  # 站在锁外等，handler 保持存活
                 _uncount()
                 info = store.get_session(sid, user_id=uid)
                 if info is None or info.processed_seq >= my_seq:
-                    print(f"💬 [steering] 补充 seq {my_seq} 已被前一轮并入或丢弃，静默退出")
+                    logger.info(f"💬 [steering] 补充 seq {my_seq} 已被前一轮并入或丢弃，静默退出")
                     return None
                 user = store.get_user(uid)
                 if user is not None and user.blocked and not identity.is_owner:
                     return ChatReply(_BLOCKED_TEXT, [])
                 # 前一轮没吃到我（撞补跑上限 / 前一轮失败 / 到得太晚）：自己接管
-                print(f"💬 [steering] 补充 seq {my_seq} 没有被前一轮并入，接管并开新一轮")
+                logger.info(f"💬 [steering] 补充 seq {my_seq} 没有被前一轮并入，接管并开新一轮")
                 turn_start = time.perf_counter()
                 cli_logger.log_turn_start(text, image_url)
                 try:

@@ -11,10 +11,14 @@ member 只能管自己的任务；owner 另可用编号前缀对任何用户的�
 被管理员暂停（paused_reason=admin）的任务，member 不能自己恢复。
 """
 
+import logging
+
 from app import config
 from app.infra import schedule_store, session_store
 from app.utils import schedule_time
 from app.utils.identity import OWNER_USER_ID, Identity
+
+logger = logging.getLogger(__name__)
 
 DISABLED_TEXT = "定时任务功能未启用。"
 ADMIN_ONLY_TEXT = "该命令仅管理员可用"  # 与 chat_service 里管理员命令的固定回复一致
@@ -58,7 +62,7 @@ def handle(arg: str, identity: Identity) -> str:
     except schedule_store.ScheduleStoreError as e:
         return str(e)
     except Exception as e:
-        print(f"[task_commands] /tasks 出错: {type(e).__name__}")
+        logger.error(f"[task_commands] /tasks 出错: {type(e).__name__}")
         return _ERROR_TEXT
 
 

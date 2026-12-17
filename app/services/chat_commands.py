@@ -1,6 +1,7 @@
 """斜杠命令 (所在层: L5)"""
 
 import asyncio
+import logging
 import time
 
 from app import config
@@ -17,6 +18,8 @@ from app.utils.files import format_file_size
 from app.utils.identity import (
     Identity,
 )
+
+logger = logging.getLogger(__name__)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 斜杠命令（在 HITL 判断之前拦截；回复一律纯文本，QQ 不渲染 Markdown）
@@ -84,7 +87,8 @@ async def _cmd_sessions(arg: str, turn_start: float, identity: Identity) -> Chat
     for i, info in enumerate(infos, 1):
         try:
             pending = await _has_pending_approval(info.id, uid)
-        except Exception:
+        except Exception as e:
+            logger.warning(f"⚠️ [/sessions] 读取会话授权状态失败 (非致命): {type(e).__name__}")
             pending = False
         lines.append(session_log.format_session_line(i, info, is_active=info.id == active, is_pending=pending, now=now))
     # 序号会随最近活跃变化，所以破坏性的 /archive 引导用 id 前缀
@@ -172,17 +176,17 @@ async def _cleanup_session_resources(sid: str, identity: Identity) -> None:
         try:
             await chat_state._checkpointer.adelete_thread(sid)
         except Exception as e:
-            print(f"⚠️ 警告：清理会话 checkpoint 失败 (非致命): {type(e).__name__}")
+            logger.warning(f"⚠️ 警告：清理会话 checkpoint 失败 (非致命): {type(e).__name__}")
     if identity.is_owner and not config.is_cloud_mode():
         try:
             await asyncio.to_thread(file_staging.clear_session_inbox, sid)
         except Exception as e:
-            print(f"⚠️ 警告：清理会话 inbox 失败 (非致命): {type(e).__name__}")
+            logger.warning(f"⚠️ 警告：清理会话 inbox 失败 (非致命): {type(e).__name__}")
     else:
         try:
             await asyncio.to_thread(modal_sandbox.reset_session, uid, sid)
         except Exception as e:
-            print(f"⚠️ 警告：云端沙箱重置失败 (非致命): {e}")
+            logger.warning(f"⚠️ 警告：云端沙箱重置失败 (非致命): {e}", exc_info=True)
 
 
 async def _cmd_archive(arg: str, turn_start: float, identity: Identity) -> ChatReply:
@@ -206,7 +210,8 @@ async def _cmd_archive(arg: str, turn_start: float, identity: Identity) -> ChatR
     has_fallback = unarchived > 1  # 除了它自己，还有别的未归档会话可以回落
     try:
         pending = await _has_pending_approval(target.id, uid)
-    except Exception:
+    except Exception as e:
+        logger.warning(f"⚠️ [/archive] 读取会话授权状态失败 (非致命): {type(e).__name__}")
         pending = False
 
     ok = await asyncio.to_thread(store.archive_session, target.id, user_id=uid)
@@ -230,7 +235,7 @@ async def _cmd_archive(arg: str, turn_start: float, identity: Identity) -> ChatR
             if hitl.has_pending_interrupts(state):
                 hitl_text = "\n该会话有待授权的操作：\n\n" + hitl.format_hitl_warning(state)
         except Exception as e:
-            print(f"⚠️ 警告：读取新活动会话的授权状态失败 (非致命): {type(e).__name__}")
+            logger.warning(f"⚠️ 警告：读取新活动会话的授权状态失败 (非致命): {type(e).__name__}")
     else:
         active_info = await asyncio.to_thread(store.get_session, active_id, user_id=uid)
         msg += f"当前仍在会话 {active_id[:8]}「{(active_info.title if active_info is not None else '') or '（无标题）'}」里。"

@@ -1,6 +1,7 @@
 """chat_service 的进程内状态 (所在层: L5)"""
 
 import asyncio
+import logging
 import time
 
 from app import config
@@ -14,6 +15,8 @@ from app.services.chat_types import ChatReply, _TurnHandle
 from app.utils.identity import (
     OWNER_USER_ID,
 )
+
+logger = logging.getLogger(__name__)
 
 # ── 全局状态：两张编译好的主图 + 每用户一把锁；会话状态全部在 SessionStore / checkpoint 里 ──
 _initialized: bool = False
@@ -177,7 +180,7 @@ def _abandon_queued_followups(handle: _TurnHandle) -> None:
             store.emit_event(handle.session_id, "turn_abandoned", {"reason": "user_stop", "event_seq": ev.seq})
         store.mark_processed(handle.session_id)
     except Exception as e:  # 写库失败不能挡住后面的 cancel：/stop 必须照常中止这一轮
-        print(f"⚠️ [/stop] 丢弃排队补充失败 (非致命): {type(e).__name__}")
+        logger.warning(f"⚠️ [/stop] 丢弃排队补充失败 (非致命): {type(e).__name__}")
 
 
 async def recover_orphans() -> int:
@@ -197,11 +200,11 @@ async def recover_orphans() -> int:
                 state = await agent.aget_state(_state_config(sid))
                 await asyncio.to_thread(session_log.mirror_messages, store, sid, state.values.get("messages", []))
             except Exception as e:
-                print(f"⚠️ [启动恢复] 会话 {sid[:8]} 镜像失败 (非致命): {e}")
+                logger.warning(f"⚠️ [启动恢复] 会话 {sid[:8]} 镜像失败 (非致命): {e}", exc_info=True)
         for ev in store.get_pending_events(sid):
             store.emit_event(sid, "turn_abandoned", {"reason": "process_restart", "event_seq": ev.seq})
             abandoned += 1
         store.mark_processed(sid)
     if abandoned:
-        print(f"⚠️ [chat_service] 启动恢复：{abandoned} 条上次崩溃时未处理的消息已标记放弃（不自动重跑）。")
+        logger.warning(f"⚠️ [chat_service] 启动恢复：{abandoned} 条上次崩溃时未处理的消息已标记放弃（不自动重跑）。")
     return abandoned

@@ -453,16 +453,39 @@ def _capture_turn_end(monkeypatch) -> list[tuple[str, logctx.LogFields]]:
     return ends
 
 
-async def test_failure_reply_runs_inside_the_session_scope(stack, monkeypatch, capsys):
+class _ListHandler(logging.Handler):
+    """直接挂在被测 logger 上收记录。不用 caplog：实测它的捕获 handler 在 app 与 root 上各有一份，打开 propagate 会把同一条记录收两次。"""
+
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+async def test_failure_reply_runs_inside_the_session_scope(stack, monkeypatch):
     install(stack, model("A", "x", fail_on=(0,)))
     ends = _capture_turn_end(monkeypatch)
-    reply = await cs.process_message("问题", None, identity=ID)
+    capture = _ListHandler()
+    steering_logger = logging.getLogger("app.services.chat_steering")
+    steering_logger.addHandler(capture)
+    try:
+        reply = await cs.process_message("问题", None, identity=ID)
+    finally:
+        steering_logger.removeHandler(capture)
     assert reply.text == FAILED_TEXT
     failed = [f for msg, f in ends if msg == FAILED_TEXT]
     assert len(failed) == 1
     assert failed[0].session_id == active_sid(ID.user_id) and failed[0].user_id == ID.user_id
     assert _TURN_RE.fullmatch(failed[0].turn)
-    assert "RuntimeError: boom" in capsys.readouterr().err, "except 里再开 with 之后，traceback 仍要被打出来"
+    # Phase 5 起栈走 logging（原来是 traceback.print_exc 写 stderr）：_failure_reply 的通用分支记一条 ERROR，带上真实异常
+    rows = capture.records
+    assert [(r.levelno, r.getMessage()) for r in rows] == [(logging.ERROR, "❌ [回合失败] 本轮处理出错: RuntimeError")]
+    exc = rows[0].exc_info
+    assert exc and isinstance(exc[1], RuntimeError) and str(exc[1]) == "boom", (
+        "except 里再开 with 之后，栈仍要随记录落盘"
+    )
     assert logctx.current_fields() == (None, None, None)
 
 

@@ -1,6 +1,7 @@
 """wake 与一轮对话的执行 (所在层: L5)"""
 
 import asyncio
+import logging
 import re
 import time
 from collections.abc import Sequence
@@ -37,6 +38,8 @@ from app.utils.identity import (
     validate_user_id,
 )
 from app.utils.text import extract_text
+
+logger = logging.getLogger(__name__)
 
 
 def _image_sources(image_url: str | Sequence[str] | None) -> tuple[str, ...]:
@@ -189,7 +192,7 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
             try:
                 progress_ch, progress_token = progress.begin(session_id)
             except Exception as e:
-                print(f"⚠️ [progress] 初始化失败（非致命，本轮不发进度）: {type(e).__name__}")
+                logger.warning(f"⚠️ [progress] 初始化失败（非致命，本轮不发进度）: {type(e).__name__}")
                 progress_ch = progress_token = None
         failed_at = 0
         try:
@@ -218,7 +221,7 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
                 try:
                     modal_sandbox.interrupt_session_nowait(user_id, session_id)
                 except Exception as hook_err:
-                    print(f"⚠️ 警告：中断云端沙箱失败 (非致命): {hook_err}")
+                    logger.warning(f"⚠️ 警告：中断云端沙箱失败 (非致命): {hook_err}", exc_info=True)
             try:
                 store.emit_event(session_id, "turn_failed", {"reason": reason, "detail": detail})
                 for rest in pending[failed_at + 1 :]:
@@ -228,7 +231,7 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
                         session_id, "turn_abandoned", {"reason": "earlier_event_failed", "event_seq": rest.seq}
                     )
             except Exception as log_err:
-                print(f"⚠️ [会话日志写入失败]: {log_err}")
+                logger.warning(f"⚠️ [会话日志写入失败]: {log_err}", exc_info=True)
             raise
         turn_ok = True  # 内层 except 一定 re-raise：只有成功路径会走到这里
     finally:
@@ -239,7 +242,7 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
             else:
                 store.mark_processed(session_id)
         except Exception as e:
-            print(f"⚠️ [推进会话游标失败]: {e}")
+            logger.warning(f"⚠️ [推进会话游标失败]: {e}", exc_info=True)
         try:
             if progress_ch is not None:
                 # 先收尾进度，wake 返回前它已全部收敛：撤销没发的；正常结束时等在途那条先到（最多 3 秒），保证它不会晚于紧接着发出的最终回复；
@@ -247,7 +250,7 @@ async def wake(session_id: str, *, turn_start: float | None = None, raw_id: str 
                 try:
                     await progress_ch.aclose(cancel=not turn_ok)
                 except Exception as e:
-                    print(f"⚠️ [progress] 收尾失败（非致命）: {type(e).__name__}")
+                    logger.warning(f"⚠️ [progress] 收尾失败（非致命）: {type(e).__name__}")
                 finally:
                     progress.end(progress_token)
         finally:
@@ -350,7 +353,7 @@ async def _attach_uploaded_files(messages: list, session_id: str, user_id: str, 
         block = file_staging.format_uploaded_files_block(notices, is_owner=(user_id == OWNER_USER_ID))
         return file_staging.inject_files_block(messages, block) if block else messages
     except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
-        print(f"⚠️ [file] 注入文件清单失败（非致命）: {type(e).__name__}")
+        logger.warning(f"⚠️ [file] 注入文件清单失败（非致命）: {type(e).__name__}")
         return messages
 
 
@@ -407,7 +410,7 @@ async def _finalize_round(
     try:
         await asyncio.to_thread(session_log.mirror_messages, store, session_id, state_msgs)
     except Exception as e:
-        print(f"⚠️ [会话日志镜像失败]: {e}")
+        logger.warning(f"⚠️ [会话日志镜像失败]: {e}", exc_info=True)
 
     if hitl.has_pending_interrupts(after_state):
         pending_images = outbox.current()
@@ -445,7 +448,7 @@ async def _finalize_round(
             _background_tasks.add(mem_task)
             mem_task.add_done_callback(_background_tasks.discard)
     except Exception as bg_err:
-        print(f"⚠️ [记忆提取调度异常]: {bg_err}")
+        logger.warning(f"⚠️ [记忆提取调度异常]: {bg_err}", exc_info=True)
 
     # 清理只在“正常完成”时做：失败 / 超时 / 挂起时被取消的后台线程可能还在写 checkpoint
     if config.CHECKPOINT_PRUNE_NESTED and chat_state._checkpointer is not None:
