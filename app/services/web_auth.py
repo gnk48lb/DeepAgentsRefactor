@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.infra import session_store, web_store
-from app.utils.identity import OWNER_USER_ID, resolve_platform_user
+from app.utils.identity import OWNER_USER_ID, Identity, resolve_platform_user
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 
 RATE_WINDOW_SECONDS = 10 * 60
 RATE_MAX_IP_FAILURES = 5
-RATE_MAX_GLOBAL_FAILURES = 30
+RATE_MAX_GLOBAL_FAILURES = 300
 RATE_COOLDOWN_SECONDS = 10 * 60
 _RATE_MAX_TRACKED_IPS = 10_000
 
@@ -155,35 +155,41 @@ def redeem_login_code(raw_code: str, *, now: float | None = None) -> LoginResult
     return LoginResult(token=token, role=role, max_age=SESSION_TTL_SECONDS)
 
 
-def authenticate_session(token: str | None, *, now: float | None = None) -> SessionAuth:
-    """按固定顺序校验网页会话 token：
-    1) 查哈希；2) 未过期（过期则删）；3) platform == "qq"；
-    4) resolve_platform_user(raw_id)（抛异常则删会话并返回 401）；
-    5) users.blocked 且非 owner 返回 403；6) 现算 role。
+def authenticate_identity(token: str | None, *, now: float | None = None) -> tuple[SessionAuth, Identity | None]:
+    """按固定顺序校验网页会话 token 并返回 (SessionAuth, Identity | None)。
+
+    顺序：1) 非空串；2) 查哈希；3) 未过期（过期则删）；4) platform == "qq"；
+    5) resolve_platform_user(raw_id)（抛异常则删会话并返回 401）；
+    6) users.blocked 且非 owner 返回 403；7) 现算 role 并返回 Identity。
     """
     if not isinstance(token, str) or not token:
-        return SessionAuth("unauthorized")
+        return SessionAuth("unauthorized"), None
     ts = time.time() if now is None else float(now)
     store = web_store.get_web_store()
     sess = store.get_session(hash_secret(token))
     if sess is None:
-        return SessionAuth("unauthorized")
+        return SessionAuth("unauthorized"), None
     if sess.expires_at <= ts:
         store.delete_session(sess.token_hash)
-        return SessionAuth("unauthorized")
+        return SessionAuth("unauthorized"), None
     if sess.platform != PLATFORM_QQ:
         logger.warning(f"[web_auth] 拒绝非 qq 平台的会话行 platform={sess.platform!r:.16}")
-        return SessionAuth("unauthorized")
+        return SessionAuth("unauthorized"), None
     try:
         identity = resolve_platform_user(sess.raw_id)
     except ValueError:
         store.delete_session(sess.token_hash)
         logger.warning("[web_auth] 会话对应的平台 ID 格式不合法，已删除会话")
-        return SessionAuth("unauthorized")
+        return SessionAuth("unauthorized"), None
     user = session_store.get_store().get_user(identity.user_id)
     if user is not None and user.blocked and not identity.is_owner:
-        return SessionAuth("forbidden")
-    return SessionAuth("ok", role=_role_of(identity.is_owner))
+        return SessionAuth("forbidden"), None
+    return SessionAuth("ok", role=_role_of(identity.is_owner)), identity
+
+
+def authenticate_session(token: str | None, *, now: float | None = None) -> SessionAuth:
+    """按固定顺序校验网页会话 token（只返回脱敏后的 SessionAuth，不返回 Identity）。"""
+    return authenticate_identity(token, now=now)[0]
 
 
 def logout_session(token: str | None) -> None:
@@ -207,7 +213,7 @@ def purge_expired(*, now: float | None = None) -> tuple[int, int]:
 
 
 class LoginRateLimiter:
-    """进程内登录失败限速器（线程安全）：单 IP 5 次 / 10 分钟、全局 30 次 / 10 分钟触发冷却。"""
+    """进程内登录失败限速器（线程安全）：单 IP 5 次 / 10 分钟、全局 300 次 / 10 分钟触发冷却。"""
 
     def __init__(
         self,

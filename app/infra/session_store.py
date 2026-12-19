@@ -19,7 +19,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -125,6 +125,15 @@ class SessionEvent:
     type: str
     payload: dict
     event_key: str | None = None
+
+
+@dataclass(frozen=True)
+class EventPage:
+    """按 before_seq 向前分页的结果（升序事件、是否有更早记录、同快照下的 latest_seq）。"""
+
+    events: list[SessionEvent]
+    has_more: bool
+    latest_seq: int
 
 
 @dataclass(frozen=True)
@@ -636,6 +645,39 @@ class SessionStore(SqliteStore):
                 [session_id, *args, int(limit)],
             ).fetchall()
         return [self._event_from_row(r) for r in reversed(rows)]
+
+    def get_events_before(
+        self,
+        session_id: str,
+        before_seq: int | None = None,
+        limit: int = 50,
+        types: Sequence[str] | None = None,
+    ) -> EventPage:
+        """按 before_seq 向前分页（seq < before_seq），升序返回，并在同一锁内带回 has_more 与 latest_seq。"""
+        safe_limit = max(1, int(limit))
+        clause, type_args = self._type_clause(types)
+        with self._lock:
+            latest_seq = self._conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?", (session_id,)
+            ).fetchone()[0]
+            if before_seq is not None and int(before_seq) <= 1:
+                return EventPage(events=[], has_more=False, latest_seq=latest_seq)
+            where = "session_id = ?"
+            args: list[Any] = [session_id]
+            if before_seq is not None:
+                where += " AND seq < ?"
+                args.append(int(before_seq))
+            rows = self._conn.execute(
+                f"SELECT * FROM events WHERE {where}{clause} ORDER BY seq DESC LIMIT ?",
+                [*args, *type_args, safe_limit + 1],
+            ).fetchall()
+        has_more = len(rows) > safe_limit
+        selected = rows[:safe_limit]
+        return EventPage(
+            events=[self._event_from_row(r) for r in reversed(selected)],
+            has_more=has_more,
+            latest_seq=latest_seq,
+        )
 
     def get_pending_events(self, session_id: str) -> list[SessionEvent]:
         marks = ",".join("?" for _ in INBOUND_EVENT_TYPES)

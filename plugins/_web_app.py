@@ -1,22 +1,27 @@
-"""网页登录 FastAPI 路由与安全校验（纯 FastAPI，不 import nonebot，便于单测）。
+"""网页认证与只读聊天 FastAPI 薄路由（纯 FastAPI，不 import nonebot，便于单测）。
 
-接口契约（第 0 步）：
-- POST /api/login   JSON {"code": "..."} -> 200 {"role"} + Set-Cookie；失败统一 401；限速 429
-- POST /api/logout  删会话、清 cookie，幂等 200 {"ok": true}
-- GET  /api/me      200 {"role": "owner" | "member"}（不返回 raw_id）；未登录 401，被封 403
-- GET  /、/app.js、/style.css  纯静态占位页（严格 CSP，无内联脚本）
+接口契约（第 0 步 + 第 3 步只读接口，完整定义见 docs/web_api_v1.md）：
+- POST /api/login                         JSON {"code": "..."} -> 200 {"role"} + Set-Cookie；失败统一 401；限速 429
+- POST /api/logout                        删会话、清 cookie，幂等 200 {"ok": true}
+- GET  /api/me                            200 {"role": "owner" | "member"}（不返回 raw_id）；未登录 401，被封 403
+- GET  /api/state                         活动会话与运行态摘要（无 awaiting_approval / started_at）
+- GET  /api/sessions?limit=50             会话列表（脱敏：不含 user_id / archived_at）
+- GET  /api/sessions/{sid}/messages       历史消息 before_seq 分页（白名单过滤）
+- GET  /api/sessions/{sid}/export         Markdown 附件下载（受 SESSION_EXPORT_MAX_BYTES 限制）
+- GET  /、/app.js、/style.css             纯静态占位页（严格 CSP，无内联脚本）
 """
 
 import asyncio
 import ipaddress
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from app import config
-from app.services import web_auth
+from app.services import chat_service, web_auth, web_chat
+from app.utils.identity import Identity
 
 _COOKIE_BASE_NAME = "gnk48_web"
 _MOUNTED_ATTR = "_gnk48_web_mounted"
@@ -79,6 +84,35 @@ def _json(
 
 def _unauthorized() -> JSONResponse:
     return _json({"error": "unauthorized"}, status_code=401)
+
+
+async def _require_identity(request: Request) -> tuple[Identity | None, JSONResponse | None]:
+    token = request.cookies.get(cookie_name())
+    auth, identity = await asyncio.to_thread(web_auth.authenticate_identity, token)
+    if auth.status == "unauthorized":
+        return None, _unauthorized()
+    if auth.status == "forbidden":
+        return None, _json({"error": "forbidden"}, status_code=403)
+    if identity is None:
+        return None, _unauthorized()
+    return identity, None
+
+
+def _require_ready() -> JSONResponse | None:
+    if not chat_service.is_initialized():
+        return _json({"error": "not_ready"}, status_code=503)
+    return None
+
+
+def _web_chat_error_response(exc: web_chat.WebChatError) -> JSONResponse:
+    payload: dict[str, object] = {"error": exc.error}
+    if exc.message:
+        payload["message"] = exc.message
+    return _json(payload, status_code=exc.status_code)
+
+
+def _attachment_disposition(filename: str) -> str:
+    return f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 def _check_csrf(request: Request) -> JSONResponse | None:
@@ -197,6 +231,69 @@ def build_router(
         if auth.status == "forbidden":
             return _json({"error": "forbidden"}, status_code=403)
         return _json({"role": auth.role}, status_code=200)
+
+    @router.get("/api/state")
+    async def api_state(request: Request) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        state = await web_chat.get_state(identity.user_id)
+        return _json(state.model_dump(mode="json"), status_code=200)
+
+    @router.get("/api/sessions")
+    async def api_sessions(request: Request, limit: int = web_chat.DEFAULT_SESSIONS_LIMIT) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        data = await web_chat.list_sessions(identity.user_id, limit=limit)
+        return _json(data.model_dump(mode="json"), status_code=200)
+
+    @router.get("/api/sessions/{sid}/messages")
+    async def api_session_messages(
+        request: Request,
+        sid: str,
+        before_seq: int | None = None,
+        limit: int = web_chat.DEFAULT_MESSAGES_LIMIT,
+    ) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        try:
+            data = await web_chat.get_messages(identity.user_id, sid, before_seq=before_seq, limit=limit)
+        except web_chat.WebChatError as exc:
+            return _web_chat_error_response(exc)
+        return _json(data.model_dump(mode="json"), status_code=200)
+
+    @router.get("/api/sessions/{sid}/export")
+    async def api_session_export(request: Request, sid: str) -> Response:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        try:
+            exported = await web_chat.export_session(identity.user_id, sid)
+        except web_chat.WebChatError as exc:
+            return _web_chat_error_response(exc)
+        return Response(
+            content=exported.data,
+            media_type=exported.content_type,
+            headers={
+                "Content-Disposition": _attachment_disposition(exported.filename),
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
 
     for route_path, (filename, media_type) in _STATIC_FILES.items():
         router.add_api_route(

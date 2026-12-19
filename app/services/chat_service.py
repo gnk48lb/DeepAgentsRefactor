@@ -36,7 +36,7 @@ import dataclasses
 import logging
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from app import config
 from app.agents import orchestrator
@@ -152,6 +152,31 @@ def bind_progress_sink(sink):
 
 def reset_progress_sink(token) -> None:
     progress.reset_sink(token)
+
+
+@dataclasses.dataclass(frozen=True)
+class RunningTurnInfo:
+    """面向接入层的运行中回合只读摘要（不暴露 time.monotonic() 的 started_at 与 asyncio.Task）。"""
+
+    session_id: str
+    elapsed_seconds: float
+    source: Literal["web", "qq", "scheduled"]
+
+
+def running_turn(uid: str) -> RunningTurnInfo | None:
+    """返回指定用户当前运行回合的脱敏只读摘要；无运行回合或已结束时返回 None。"""
+    handle = _current_turns.get(uid)
+    if handle is None or handle.task.done():
+        return None
+    elapsed = max(0.0, time.monotonic() - handle.started_at)
+    source: Literal["web", "qq", "scheduled"]
+    if handle.source == "scheduled":
+        source = "scheduled"
+    elif handle.source == "web":
+        source = "web"
+    else:
+        source = "qq"
+    return RunningTurnInfo(session_id=handle.session_id, elapsed_seconds=elapsed, source=source)
 
 
 def _peek_session_for_log(uid: str) -> str | None:

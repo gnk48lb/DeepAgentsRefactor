@@ -316,3 +316,61 @@ def test_config_defaults_and_invalid_values():
     r_bad = subprocess.run([sys.executable, "-c", probe], env=bad_env, cwd=str(ROOT), capture_output=True, text=True)
     assert r_bad.returncode == 0, r_bad.stderr
     assert r_bad.stdout.strip() == "False True False True"
+
+
+def test_authenticate_identity_and_global_rate_limit(stores, monkeypatch):
+    from app.utils.identity import OWNER_USER_ID, Identity
+
+    assert web_auth.RATE_MAX_GLOBAL_FAILURES == 300
+    limiter = web_auth.LoginRateLimiter()
+    for i in range(299):
+        limiter.record_failure(f"10.1.{i // 250}.{i % 250}", now=1000.0)
+    assert limiter.check("192.0.2.1", now=1000.0) is None
+    limiter.record_failure("192.0.2.2", now=1000.0)
+    assert limiter.check("192.0.2.1", now=1000.0) is not None
+
+    w, s = stores
+    t0 = 30_000.0
+    assert web_auth.authenticate_identity(None, now=t0) == (web_auth.SessionAuth("unauthorized"), None)
+    assert web_auth.authenticate_identity("", now=t0) == (web_auth.SessionAuth("unauthorized"), None)
+
+    owner_login = web_auth.redeem_login_code(web_auth.issue_login_code(OWNER_OID, now=t0), now=t0 + 1)
+    assert owner_login is not None
+    assert web_auth.authenticate_identity(owner_login.token, now=t0 + 2) == (
+        web_auth.SessionAuth("ok", "owner"),
+        Identity(user_id=OWNER_USER_ID, is_owner=True, raw_id=OWNER_OID),
+    )
+
+    monkeypatch.setattr(config, "OWNER_USER_IDS", frozenset())
+    assert web_auth.authenticate_identity(owner_login.token, now=t0 + 3) == (
+        web_auth.SessionAuth("ok", "member"),
+        Identity(user_id=OWNER_OID, is_owner=False, raw_id=OWNER_OID),
+    )
+    monkeypatch.setattr(config, "OWNER_USER_IDS", frozenset({OWNER_OID}))
+
+    # 过期 -> 删除会话并返回 (unauthorized, None)
+    assert web_auth.authenticate_identity(owner_login.token, now=t0 + 1 + web_auth.SESSION_TTL_SECONDS) == (
+        web_auth.SessionAuth("unauthorized"),
+        None,
+    )
+    assert w.get_session(web_auth.hash_secret(owner_login.token)) is None
+
+    # member 正常 -> 封禁后返回 (forbidden, None)
+    member_login = web_auth.redeem_login_code(web_auth.issue_login_code(MEMBER_A_OID, now=t0), now=t0 + 1)
+    assert member_login is not None
+    assert web_auth.authenticate_identity(member_login.token, now=t0 + 2) == (
+        web_auth.SessionAuth("ok", "member"),
+        Identity(user_id=MEMBER_A_OID, is_owner=False, raw_id=MEMBER_A_OID),
+    )
+    s.touch_user(MEMBER_A_OID)
+    s.set_user_blocked(MEMBER_A_OID, True)
+    assert web_auth.authenticate_identity(member_login.token, now=t0 + 3) == (web_auth.SessionAuth("forbidden"), None)
+
+    # 非 qq / 非法 raw_id
+    wx_tok = "tok-wx-identity"
+    w.create_session(web_auth.hash_secret(wx_tok), "wx", MEMBER_B_OID, created_at=t0, expires_at=t0 + 3600)
+    assert web_auth.authenticate_identity(wx_tok, now=t0 + 1) == (web_auth.SessionAuth("unauthorized"), None)
+    bad_tok = "tok-bad-identity"
+    w.create_session(web_auth.hash_secret(bad_tok), "qq", "cli-bad", created_at=t0, expires_at=t0 + 3600)
+    assert web_auth.authenticate_identity(bad_tok, now=t0 + 1) == (web_auth.SessionAuth("unauthorized"), None)
+    assert w.get_session(web_auth.hash_secret(bad_tok)) is None
