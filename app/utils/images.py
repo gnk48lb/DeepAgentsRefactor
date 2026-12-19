@@ -74,3 +74,19 @@ def guess_mime_type(data: bytes, default: str = "image/jpeg") -> str:
     elif data.startswith(b"RIFF") and len(data) >= 12 and data[8:12] == b"WEBP":
         return "image/webp"
     return default
+
+
+def sniff_safe_image_mime(data: bytes) -> str | None:
+    """严格按魔数嗅探可安全内联展示的图片 MIME（无兜底回落）。
+
+    仅接受 PNG / JPEG / GIF / WEBP 完整魔数签名；SVG、HTML、PDF、伪装扩展名或截断数据一律返回 None。
+    """
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None

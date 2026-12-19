@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import logging
 import time
+from typing import Any
 
 from app import config
 from app.infra import session_store
@@ -56,6 +57,9 @@ _waiting_followups: dict[str, int] = {}
 
 # 回合来源上下文（默认 "chat"，网页端在调用 process_message 前绑定为 "web"，不改 process_message 签名）
 _turn_source: contextvars.ContextVar[str] = contextvars.ContextVar("chat_turn_source", default="chat")
+
+# 网页助手产物持久化钩子（默认 None；仅网页回合绑定，避免影响 QQ/定时回合或改 process_message 签名）
+_artifact_sink: contextvars.ContextVar[Any] = contextvars.ContextVar("chat_artifact_sink", default=None)
 
 
 def _role_of(user_id: str) -> str:

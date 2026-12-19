@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from app.services.web_contract import (
     ActiveSessionEvent,
+    ArtifactEvent,
     AuthRevokedEvent,
     Message,
     NoticeEvent,
@@ -137,6 +138,27 @@ class WebHub:
     def emit_notice(self, user_id: str, session_id: str, text: str, *, client_msg_id: str | None = None) -> None:
         payload = NoticeEvent(session_id=session_id, client_msg_id=client_msg_id, text=text).model_dump(mode="json")
         self.broadcast_session(user_id, session_id, HubEvent(event="notice", data=payload))
+
+    def emit_artifact(
+        self,
+        user_id: str,
+        session_id: str,
+        *,
+        artifact_id: str,
+        kind: Literal["image", "file"],
+        name: str,
+        mime: str | None,
+        size: int,
+    ) -> None:
+        payload = ArtifactEvent(
+            session_id=session_id,
+            artifact_id=artifact_id,
+            kind=kind,
+            name=name,
+            mime=mime,
+            size=size,
+        ).model_dump(mode="json")
+        self.broadcast_session(user_id, session_id, HubEvent(event="artifact", data=payload))
 
     def emit_message(self, user_id: str, session_id: str, message: Message) -> None:
         payload = message.model_dump(mode="json")

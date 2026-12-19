@@ -171,6 +171,18 @@ def reset_turn_source(token: contextvars.Token) -> None:
         chat_state._turn_source.set("chat")
 
 
+def bind_artifact_sink(sink) -> contextvars.Token:
+    """在调用 process_message 前绑定网页助手产物持久化钩子（提供 async save_outputs 与 async bind_seq）。"""
+    return chat_state._artifact_sink.set(sink)
+
+
+def reset_artifact_sink(token: contextvars.Token) -> None:
+    try:
+        chat_state._artifact_sink.reset(token)
+    except (ValueError, RuntimeError):
+        chat_state._artifact_sink.set(None)
+
+
 def is_user_busy(uid: str) -> bool:
     """只读检查指定用户的锁是否正被占用（不为闲置用户创建锁对象）。"""
     lock = _user_locks.get(uid)

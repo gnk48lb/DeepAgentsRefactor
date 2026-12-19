@@ -86,11 +86,18 @@ def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Seq
 
     必须是同步函数：put -> emit_event -> bind_event 三步之间不能有 await——在途那一轮的 steering 中间件随时可能来拉这个事件，
     拉到时引用必须已经绑好。事件 payload 里没有图片字节、URL 与引用 id（引用 id 会被拼进 search_text，污染事件检索）。"""
+    is_web = chat_state._turn_source.get() == "web"
     if not data_uris:
-        return store.emit_event(sid, "user_message", {"text": text, "has_image": False})
+        payload: dict[str, Any] = {"text": text, "has_image": False}
+        if is_web:
+            payload["origin"] = "web"
+        return store.emit_event(sid, "user_message", payload)
     refs = image_stash.put(uid, sid, data_uris)
     try:
-        seq = store.emit_event(sid, "user_message", {"text": text, "has_image": True, "image_count": len(data_uris)})
+        payload = {"text": text, "has_image": True, "image_count": len(data_uris)}
+        if is_web:
+            payload["origin"] = "web"
+        seq = store.emit_event(sid, "user_message", payload)
     except BaseException:
         image_stash.evict(refs)
         raise
@@ -435,12 +442,31 @@ async def _finalize_round(
         final_text = f"已为你生成 {len(round_files)} 个文件。" if round_files else "（没有生成回复）"
 
     round_images = outbox.current()
-    # 图片 / 文件字节永远不进事件日志，只记张数与文件名
-    payload = {"text": final_text, "image_count": len(round_images)}
+    # 图片 / 文件字节永远不进事件日志，只记张数与文件名；网页回合额外写 origin 与已落盘的脱敏 artifact 描述
+    payload: dict[str, Any] = {"text": final_text, "image_count": len(round_images)}
     if round_files:
         payload["file_count"] = len(round_files)
         payload["file_names"] = [f["name"] for f in round_files]
-    store.emit_event(session_id, "assistant_message", payload)
+    if chat_state._turn_source.get() == "web":
+        payload["origin"] = "web"
+    artifact_sink = chat_state._artifact_sink.get()
+    persisted_artifacts: list[dict[str, Any]] = []
+    if artifact_sink is not None and (round_images or round_files):
+        try:
+            persisted_artifacts = await artifact_sink.save_outputs(session_id, user_id, round_images, round_files)
+        except Exception as art_err:
+            logger.warning(f"⚠️ [web_artifacts] 持久化网页助手产物失败（非致命）: {type(art_err).__name__}")
+            persisted_artifacts = []
+        if persisted_artifacts:
+            payload["artifacts"] = persisted_artifacts
+    emitted_seq = store.emit_event(session_id, "assistant_message", payload)
+    if artifact_sink is not None and persisted_artifacts and emitted_seq is not None:
+        try:
+            ids = [str(item["artifact_id"]) for item in persisted_artifacts if item.get("artifact_id")]
+            if ids:
+                await artifact_sink.bind_seq(ids, emitted_seq)
+        except Exception as bind_err:
+            logger.warning(f"⚠️ [web_artifacts] 回填事件序号失败（非致命）: {type(bind_err).__name__}")
     store.clear_turn_state(session_id)
 
     try:
