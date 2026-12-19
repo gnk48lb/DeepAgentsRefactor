@@ -316,28 +316,127 @@ async def test_rate_limit_and_trust_proxy(web_stores, monkeypatch):
         assert r_blocked.status_code == 429
 
 
-async def test_placeholder_pages_headers_and_no_inline_script(web_stores):
-    app = _web_app.build_app()
+async def test_dist_static_hosting_headers_cache_and_isolation(web_stores, tmp_path):
+    # 使用合成 dist 目录保证未构建前端的 CI 也能稳定验收托管逻辑
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        '<!doctype html><html><head><link rel="stylesheet" href="/assets/index-abc.css"></head>'
+        '<body><div id="root"></div><script type="module" src="/assets/index-abc.js"></script></body></html>',
+        encoding="utf-8",
+    )
+    (assets_dir / "index-abc.js").write_text("console.log('ok');", encoding="utf-8")
+    (assets_dir / "index-abc.css").write_text("body { margin: 0; }", encoding="utf-8")
+
+    # 若本机已构建真实 web/dist，一并校验无 sourcemap 且无内联脚本/样式
+    real_dist = ROOT / "web" / "dist"
+    if (real_dist / "index.html").is_file():
+        assert list(real_dist.rglob("*.map")) == [], "生产构建禁止生成 sourcemap"
+        real_html = (real_dist / "index.html").read_text(encoding="utf-8")
+        for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", real_html, re.IGNORECASE | re.DOTALL):
+            attrs, body = m.group(1), m.group(2)
+            assert "src=" in attrs.lower() and body.strip() == "", m.group(0)
+        assert not re.search(r"<style\b", real_html, re.IGNORECASE)
+        assert not re.search(r"\bon[a-z]+\s*=", real_html, re.IGNORECASE)
+
+    app = _web_app.build_app(static_dir=dist_dir)
     async with _client(app) as client:
-        for path, ctype in (("/", "text/html"), ("/app.js", "application/javascript"), ("/style.css", "text/css")):
+        for path in ("/", "/index.html"):
             r = await client.get(path)
             assert r.status_code == 200
-            assert ctype in r.headers["content-type"]
+            assert "text/html" in r.headers["content-type"]
+            assert r.headers.get("cache-control") == "no-store"
             csp = r.headers.get("content-security-policy", "")
-            assert "default-src 'self'" in csp and "script-src 'self'" in csp and "unsafe-inline" not in csp
+            assert "default-src 'self'" in csp
+            assert "script-src 'self'" in csp
+            assert "style-src 'self'" in csp
+            assert "img-src 'self' blob: data:" in csp
+            assert "unsafe-inline" not in csp
             assert r.headers.get("x-content-type-options") == "nosniff"
             assert r.headers.get("referrer-policy") == "no-referrer"
+            assert r.headers.get("x-frame-options") == "DENY"
 
-    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    # 所有 <script> 必须带 src 且标签体内无代码
-    for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.IGNORECASE | re.DOTALL):
-        attrs, body = m.group(1), m.group(2)
-        assert "src=" in attrs.lower() and body.strip() == "", m.group(0)
-    assert not re.search(r"\bon[a-z]+\s*=", html, re.IGNORECASE)
+        # /assets/* 带长期不可变缓存与 nosniff
+        for asset_name, expected_mime in (
+            ("index-abc.js", "application/javascript"),
+            ("index-abc.css", "text/css"),
+        ):
+            ra = await client.get(f"/assets/{asset_name}")
+            assert ra.status_code == 200
+            assert expected_mime in ra.headers["content-type"]
+            assert ra.headers.get("cache-control") == "public, max-age=31536000, immutable"
+            assert ra.headers.get("x-content-type-options") == "nosniff"
 
-    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    assert "innerHTML" not in js
-    assert "/api/logout" in js and '"Content-Type": "application/json"' in js
+        # 源码路径、未知 /api/* 与路径穿越一律 404（不回落到 index.html）
+        for forbidden in (
+            "/src/main.tsx",
+            "/package.json",
+            "/vite.config.ts",
+            "/assets/..%2findex.html",
+            "/assets/..%5cindex.html",
+            "/assets/not-found.js",
+            "/api/does-not-exist",
+            "/api/sse-smoke",
+        ):
+            rf = await client.get(forbidden)
+            assert rf.status_code == 404, (forbidden, rf.status_code)
+
+        # 未经 httpx 规范化的原始 ASGI 路径穿越同样拦截为 404
+        raw_status = 0
+
+        async def _recv():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def _send(msg):
+            nonlocal raw_status
+            if msg["type"] == "http.response.start":
+                raw_status = int(msg["status"])
+
+        await app(
+            {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "https",
+                "path": "/assets/../index.html",
+                "raw_path": b"/assets/../index.html",
+                "query_string": b"",
+                "headers": [(b"host", HOST.encode("ascii"))],
+                "client": ("127.0.0.1", 50000),
+                "server": (HOST, 443),
+            },
+            _recv,
+            _send,
+        )
+        assert raw_status == 404
+
+
+async def test_missing_dist_logs_error_and_degrades_gracefully(web_stores, tmp_path):
+    records: list[logging.LogRecord] = []
+
+    class _H(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    lg = logging.getLogger("plugins._web_app")
+    h = _H()
+    lg.addHandler(h)
+    try:
+        app = _web_app.build_app(static_dir=tmp_path / "missing_dist")
+        assert any(r.levelno >= logging.ERROR and "index.html" in r.getMessage() for r in records)
+    finally:
+        lg.removeHandler(h)
+
+    async with _client(app) as client:
+        r = await client.get("/")
+        assert r.status_code == 503
+        assert r.headers.get("cache-control") == "no-store"
+        assert r.headers.get("x-content-type-options") == "nosniff"
+        assert r.headers.get("x-frame-options") == "DENY"
+        # API 仍正常工作，不随缺 dist 崩溃
+        assert (await client.get("/api/me")).status_code == 401
 
 
 def _load_web_plugin(fake_app: FastAPI):

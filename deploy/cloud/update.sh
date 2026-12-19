@@ -156,6 +156,18 @@ else
   git checkout --detach "$target" || fail_update "git checkout --detach ${target:0:12} 失败。"
 fi
 uv sync --locked || fail_update "uv sync --locked 失败。"
+if [[ -f "$REPO_ROOT/web/package-lock.json" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    fail_update "找不到 docker，无法构建前端 web/dist/。"
+  fi
+  echo "使用 Docker node:24-alpine 构建前端…"
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+    -v "$REPO_ROOT/web:/app" -w /app node:24-alpine sh -c 'npm ci && npm run build' \
+    || fail_update "前端构建失败（node:24-alpine）。"
+  if [[ ! -f "$REPO_ROOT/web/dist/index.html" ]]; then
+    fail_update "前端构建完成但缺少 web/dist/index.html。"
+  fi
+fi
 
 if (( should_start == 1 )); then
   echo "启动 ${SERVICE}…"

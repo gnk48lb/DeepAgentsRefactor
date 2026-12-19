@@ -289,7 +289,7 @@ def test_a3_unit():
 # ───────────────────────── A4 脚本静态检查 ─────────────────────────
 
 _FORBIDDEN = [
-    (r"\brm\s+-\S*[rR]", "rm -r / rm -rf"),
+    (r"(?<![-\w])rm\s+-\S*[rR]", "rm -r / rm -rf"),
     (r"docker[ -]compose\s+down", "docker compose down"),
     (r"docker\s+volume", "docker volume"),
     (r"docker\s+system", "docker system"),
@@ -365,7 +365,7 @@ def test_a4_script_static():
             for pattern, label in _FORBIDDEN:
                 assert not re.search(pattern, line), f"{rel}:{no} 含禁用写法 {label}: {line.strip()}"
         _scan_sudo(rel, code)
-        rm_lines = [(no, line) for no, line in code if re.search(r"\brm\b", line)]
+        rm_lines = [(no, line) for no, line in code if re.search(r"(?<![-\w])rm(?![-\w])", line)]
         if rel == "backup.sh":
             assert rm_lines, "backup.sh 的轮转要用 rm -f --"
             for no, line in rm_lines:

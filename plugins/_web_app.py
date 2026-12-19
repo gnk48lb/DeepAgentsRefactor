@@ -14,12 +14,15 @@
 - POST /api/stop                          按 session_id 作用域中止当前回合
 - POST /api/messages                      JSON / multipart 流式限长图片上传 + client_msg_id 10 分钟去重（202）
 - GET  /api/sessions/{sid}/stream         真实 SSE 会话流（hello、补推、turn_start/end、15s 心跳复查）
-- GET  /、/app.js、/style.css             纯静态占位页（严格 CSP，无内联脚本）
+- GET  /、/index.html、/assets/*           web/dist 静态构建产物（严格 CSP、immutable 缓存、不暴露源码）
 """
 
 import asyncio
 import ipaddress
 import json
+import logging
+import mimetypes
+import os
 import time
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -54,7 +57,8 @@ _MULTIPART_OVERHEAD_BYTES = 256 * 1024
 _MAX_TEXT_FIELD_BYTES = 64 * 1024
 _MAX_CONTROL_FIELD_BYTES = 256
 _MAX_BOUNDARY_BYTES = 200
-_DEFAULT_STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
+_DEFAULT_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "dist"
+logger = logging.getLogger(__name__)
 
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _SSE_HEADERS = {
@@ -64,17 +68,34 @@ _SSE_HEADERS = {
 }
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
-        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+        "font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-cache",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
 }
-_STATIC_FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
-    "/style.css": ("style.css", "text/css; charset=utf-8"),
+_ASSET_HEADERS = {
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+}
+_MIME_BY_EXT = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
 }
 
 
@@ -408,11 +429,58 @@ async def _parse_multipart_message(
     return req_model, images, None
 
 
-def _make_static_handler(file_path: Path, media_type: str):
-    def _serve() -> Response:
-        return Response(content=file_path.read_bytes(), media_type=media_type, headers=_PAGE_HEADERS)
+def _is_link(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(is_junction()) if is_junction is not None else False
+    except OSError:
+        return True
 
-    return _serve
+
+def _resolve_dist_file(root: Path, rel_path: str) -> Path | None:
+    if not rel_path or "\x00" in rel_path or "\\" in rel_path:
+        return None
+    parts = rel_path.split("/")
+    if any(not part or part in (".", "..") for part in parts):
+        return None
+    if not root.is_dir() or _is_link(root):
+        return None
+    candidate = root.joinpath(*parts)
+    if _is_link(candidate) or not candidate.is_file():
+        return None
+    child_real = os.path.normcase(os.path.realpath(str(candidate)))
+    parent_real = os.path.normcase(os.path.realpath(str(root)))
+    if not child_real.startswith(parent_real.rstrip("\\/") + os.sep):
+        return None
+    return candidate
+
+
+def _guess_static_mime(file_path: Path) -> str:
+    ext = file_path.suffix.lower()
+    return _MIME_BY_EXT.get(ext) or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+
+
+def _serve_index(dist_root: Path) -> Response:
+    index_file = _resolve_dist_file(dist_root, "index.html")
+    if index_file is None:
+        return Response(
+            content="前端尚未构建（缺少 web/dist/index.html），请先执行构建。",
+            status_code=503,
+            media_type="text/plain; charset=utf-8",
+            headers=_PAGE_HEADERS,
+        )
+    try:
+        content = index_file.read_bytes()
+    except OSError:
+        return Response(
+            content="前端页面暂时不可用。",
+            status_code=503,
+            media_type="text/plain; charset=utf-8",
+            headers=_PAGE_HEADERS,
+        )
+    return Response(content=content, media_type="text/html; charset=utf-8", headers=_PAGE_HEADERS)
 
 
 def build_router(
@@ -796,13 +864,28 @@ def build_router(
             headers=_SSE_HEADERS,
         )
 
-    for route_path, (filename, media_type) in _STATIC_FILES.items():
-        router.add_api_route(
-            route_path,
-            _make_static_handler(static_root / filename, media_type),
-            methods=["GET"],
-            include_in_schema=False,
-        )
+    index_path = _resolve_dist_file(static_root, "index.html")
+    if index_path is None:
+        logger.error("[plugins._web_app] 未找到前端构建产物 web/dist/index.html，网页入口将降级返回 503")
+
+    @router.get("/", include_in_schema=False)
+    def serve_root() -> Response:
+        return _serve_index(static_root)
+
+    @router.get("/index.html", include_in_schema=False)
+    def serve_index_html() -> Response:
+        return _serve_index(static_root)
+
+    @router.get("/assets/{asset_path:path}", include_in_schema=False)
+    def serve_asset(asset_path: str) -> Response:
+        target = _resolve_dist_file(static_root / "assets", asset_path)
+        if target is None:
+            return Response(status_code=404, headers=_NO_STORE_HEADERS)
+        try:
+            content = target.read_bytes()
+        except OSError:
+            return Response(status_code=404, headers=_NO_STORE_HEADERS)
+        return Response(content=content, media_type=_guess_static_mime(target), headers=_ASSET_HEADERS)
 
     return router
 
