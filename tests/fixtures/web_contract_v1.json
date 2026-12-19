@@ -1,0 +1,368 @@
+{
+  "state": {
+    "idle": {
+      "active_session_id": "a1b2c3d4e5f60001",
+      "running": null
+    },
+    "running": {
+      "active_session_id": "a1b2c3d4e5f60001",
+      "running": {
+        "session_id": "a1b2c3d4e5f60001",
+        "elapsed_seconds": 6.4,
+        "source": "web"
+      }
+    }
+  },
+  "sessions": {
+    "sessions": [
+      {
+        "id": "a1b2c3d4e5f60001",
+        "short_id": "a1b2c3d4",
+        "title": "巡演日程与数据分析",
+        "created_at": 1766130000.0,
+        "updated_at": 1766130900.0,
+        "turns": 3,
+        "events": 11,
+        "is_active": true
+      },
+      {
+        "id": "a1b2c3d4e5f60002",
+        "short_id": "a1b2c3d4",
+        "title": "周末排练提醒",
+        "created_at": 1766120000.0,
+        "updated_at": 1766123600.0,
+        "turns": 1,
+        "events": 3,
+        "is_active": false
+      }
+    ],
+    "active_session_id": "a1b2c3d4e5f60001"
+  },
+  "create_session": {
+    "request": {
+      "title": "新对话"
+    },
+    "response": {
+      "session": {
+        "id": "a1b2c3d4e5f60003",
+        "short_id": "a1b2c3d4",
+        "title": "新对话",
+        "created_at": 1766131000.0,
+        "updated_at": 1766131000.0,
+        "turns": 0,
+        "events": 1,
+        "is_active": true
+      },
+      "active_session_id": "a1b2c3d4e5f60003"
+    }
+  },
+  "activate_session": {
+    "active_session_id": "a1b2c3d4e5f60002"
+  },
+  "messages": {
+    "session_id": "a1b2c3d4e5f60001",
+    "messages": [
+      {
+        "seq": 1,
+        "ts": 1766130010.0,
+        "type": "user_message",
+        "role": "user",
+        "parts": [
+          {
+            "type": "text",
+            "text": "帮我整理一下本周末的行程安排",
+            "format": "plain"
+          }
+        ],
+        "origin": "web"
+      },
+      {
+        "seq": 2,
+        "ts": 1766130040.0,
+        "type": "assistant_message",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "text",
+            "text": "好的，先列出两项重点：\n- 周六下午彩排\n- 周日晚上**正式演出**",
+            "format": "markdown"
+          }
+        ],
+        "origin": "web"
+      },
+      {
+        "seq": 3,
+        "ts": 1766130100.0,
+        "type": "user_message",
+        "role": "user",
+        "parts": [
+          {
+            "type": "text",
+            "text": "看下这两张场地照片",
+            "format": "plain"
+          },
+          {
+            "type": "image",
+            "artifact_id": null,
+            "count": 2,
+            "qq_only": false,
+            "alt": "用户上传图片"
+          }
+        ],
+        "origin": "web"
+      },
+      {
+        "seq": 4,
+        "ts": 1766130160.0,
+        "type": "assistant_message",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "text",
+            "text": "已为你生成示意图和汇总表。",
+            "format": "markdown"
+          },
+          {
+            "type": "image",
+            "artifact_id": "art-img-001",
+            "count": 1,
+            "qq_only": false,
+            "alt": "stage_layout.png"
+          },
+          {
+            "type": "file",
+            "name": "schedule_summary.xlsx",
+            "size": 24576,
+            "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "artifact_id": "art-file-001",
+            "qq_only": false,
+            "direction": "download"
+          }
+        ],
+        "origin": "web"
+      },
+      {
+        "seq": 5,
+        "ts": 1766130220.0,
+        "type": "assistant_message",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "text",
+            "text": "已在 QQ 侧发送图表与导出文档。",
+            "format": "markdown"
+          },
+          {
+            "type": "image",
+            "artifact_id": null,
+            "count": 1,
+            "qq_only": true,
+            "alt": "仅 QQ 可见"
+          },
+          {
+            "type": "file",
+            "name": "qq_report.pdf",
+            "size": null,
+            "mime": null,
+            "artifact_id": null,
+            "qq_only": true,
+            "direction": "download"
+          }
+        ],
+        "origin": "qq"
+      },
+      {
+        "seq": 6,
+        "ts": 1766130300.0,
+        "type": "scheduled_push",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "text",
+            "text": "距离彩排开始还有 30 分钟。\n记得带上证件。",
+            "format": "markdown"
+          }
+        ],
+        "origin": "scheduled",
+        "title": "彩排提醒"
+      },
+      {
+        "seq": 7,
+        "ts": 1766130400.0,
+        "type": "turn_failed",
+        "role": "system",
+        "parts": [
+          {
+            "type": "text",
+            "text": "已停止",
+            "format": "plain"
+          }
+        ],
+        "origin": "system",
+        "reason": "user_stop"
+      },
+      {
+        "seq": 8,
+        "ts": 1766130500.0,
+        "type": "turn_failed",
+        "role": "system",
+        "parts": [
+          {
+            "type": "text",
+            "text": "这次处理超过 10 分钟还没完成，我先停下了，可以换个说法或拆成几步再试。",
+            "format": "plain"
+          }
+        ],
+        "origin": "system",
+        "reason": "timeout"
+      },
+      {
+        "seq": 9,
+        "ts": 1766130600.0,
+        "type": "file_uploaded",
+        "role": "user",
+        "parts": [
+          {
+            "type": "file",
+            "name": "raw_notes.csv",
+            "size": 10240,
+            "mime": "text/csv",
+            "artifact_id": null,
+            "qq_only": false,
+            "direction": "upload"
+          }
+        ],
+        "origin": "qq"
+      },
+      {
+        "seq": 10,
+        "ts": 1766130700.0,
+        "type": "session_reset",
+        "role": "system",
+        "parts": [
+          {
+            "type": "text",
+            "text": "上下文已重置",
+            "format": "plain"
+          }
+        ],
+        "origin": "system"
+      },
+      {
+        "seq": 11,
+        "ts": 1766130800.0,
+        "type": "approval_request",
+        "role": "system",
+        "parts": [
+          {
+            "type": "text",
+            "text": "等待授权确认。",
+            "format": "markdown"
+          }
+        ],
+        "origin": "system"
+      }
+    ],
+    "has_more": false,
+    "next_before_seq": null
+  },
+  "send_message": {
+    "request": {
+      "session_id": "a1b2c3d4e5f60001",
+      "client_msg_id": "cmsg-20261219-001",
+      "text": "帮我总结刚才的文件"
+    },
+    "response_accepted": {
+      "status": "accepted",
+      "session_id": "a1b2c3d4e5f60001",
+      "client_msg_id": "cmsg-20261219-001",
+      "base_seq": 11,
+      "duplicate": false
+    },
+    "response_duplicate": {
+      "status": "accepted",
+      "session_id": "a1b2c3d4e5f60001",
+      "client_msg_id": "cmsg-20261219-001",
+      "base_seq": 11,
+      "duplicate": true
+    }
+  },
+  "stop": {
+    "request": {
+      "session_id": "a1b2c3d4e5f60001"
+    },
+    "response_idle": {
+      "status": "idle"
+    },
+    "response_stopped": {
+      "status": "stopped"
+    }
+  },
+  "errors": {
+    "session_changed": {
+      "error": "session_changed",
+      "active_session_id": "a1b2c3d4e5f60002",
+      "message": "当前活动会话已切换"
+    },
+    "busy": {
+      "error": "busy",
+      "running": {
+        "session_id": "a1b2c3d4e5f60001",
+        "elapsed_seconds": 12.8,
+        "source": "web"
+      },
+      "message": "上一条消息还在处理中，请稍候再发"
+    },
+    "command_not_allowed": {
+      "error": "command_not_allowed",
+      "message": "该命令请在 QQ 使用"
+    }
+  },
+  "sse": {
+    "hello": {
+      "session_id": "a1b2c3d4e5f60001",
+      "latest_seq": 11,
+      "active_session_id": "a1b2c3d4e5f60001",
+      "running": {
+        "session_id": "a1b2c3d4e5f60001",
+        "elapsed_seconds": 2.5,
+        "source": "web"
+      }
+    },
+    "turn_start": {
+      "session_id": "a1b2c3d4e5f60001",
+      "source": "web"
+    },
+    "progress": {
+      "session_id": "a1b2c3d4e5f60001",
+      "text": "我先查一下资料，稍等。"
+    },
+    "artifact": {
+      "session_id": "a1b2c3d4e5f60001",
+      "artifact_id": "art-img-001",
+      "kind": "image",
+      "name": "stage_layout.png",
+      "mime": "image/png",
+      "size": 84210
+    },
+    "turn_end": {
+      "session_id": "a1b2c3d4e5f60001",
+      "latest_seq": 12
+    },
+    "notice": {
+      "session_id": "a1b2c3d4e5f60001",
+      "client_msg_id": "cmsg-20261219-001",
+      "text": "图片处理失败，请换一张再试。"
+    },
+    "active_session": {
+      "active_session_id": "a1b2c3d4e5f60002"
+    },
+    "session_gone": {
+      "session_id": "a1b2c3d4e5f60001",
+      "reason": "archived"
+    },
+    "auth_revoked": {
+      "reason": "unauthorized"
+    }
+  }
+}
