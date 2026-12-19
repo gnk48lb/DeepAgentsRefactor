@@ -591,6 +591,38 @@ uv run python scripts/log_view.py --file logs/cli.log --tail 50  # 看本机 CLI
 
 **刻意不做**：JSON 格式、运行时热切换级别、输入 prompt / messages 落盘、NoneBot / loguru 桥接、异步 QueueHandler、日志压缩、每用户独立的日志文件。
 
+### 2.19 网页登录（/web，cloud）
+第 0 步只提供网页登录与身份确认占位页（**目前只有登录没有聊天**），用于锁定认证契约：后续前端无论采用何种技术栈，均只靠以下三个接口与 cookie 认人。
+
+**挂载与开关**
+- 同进程挂载在 NoneBot 的 FastAPI（`nonebot.get_app()`）上，不另起进程也不再起第二个 uvicorn。
+- `WEB_ENABLED` 默认 `false`（关闭时不挂载、不创建 `web.db`）；仅 `DEPLOY_MODE=cloud` 时挂载。非 cloud 形态却把 `WEB_ENABLED` 设为 `true` 时，挂载守卫（`plugins/web.py`）拒绝挂载并记 `ERROR`（fail-closed，不崩溃），`/web` 命令同样回复“网页入口未开启。”且不创建 `web.db`。
+- `/docs`、`/openapi.json`、`/redoc` 在 `bot.py` 的 `nonebot.init(...)` 中显式关闭，并由测试枚举路由断言不存在。
+
+**登录流程**
+1. 用户在 QQ 私聊发送 `/web`（CLI 身份 `cli` / `cli-*` 回复“命令行里不需要网页登录。”，被封禁用户在 `process_message` 入口已被拦截）。
+2. 机器人签发 8 位去歧义字符集（Crockford Base32，不含 `I/L/O/U`）一次性登录码，展示为 `XXXX-XXXX`，有效期 5 分钟（代码常量）；同一身份只保留一个有效码（新码作废旧码）；回复含有效期与“只能自己用，别发给别人”，不含任何 URL 或域名。
+3. 用户在占位页（`web/` 下 3 个纯静态文件，无前端构建链）输入登录码，前端 `POST /api/login`（兑换时忽略大小写、连字符与空白）；成功后下发 256-bit 随机 token 的 cookie（固定 30 天过期，代码常量，不做滑动续期）。
+4. 发送 `/web off` 可撤销当前身份的全部网页登录会话。
+
+**认证契约**
+- `POST /api/login`（JSON `{"code": "..."}`）：成功返回 200 `{"role": "owner" | "member"}` + `Set-Cookie`；失败（格式非法 / 不存在 / 过期 / 已用 / 已被封禁等）统一返回 401；触发限速返回 429（带 `Retry-After`）。
+- `POST /api/logout`（需 JSON 请求头）：删除会话并清 cookie，幂等返回 200 `{"ok": true}`。
+- `GET /api/me`：返回 200 `{"role": "owner" | "member"}`（**不返回 `raw_id`**）；未登录 / 过期 / 无效返回 401，被封禁返回 403。
+
+**存储与身份校验**
+- `storage/web.db`（`app/infra/web_store.py`，WAL，`WEB_DB_PATH` 可覆盖，默认随 `storage/` 保留并被 `deploy/cloud/backup.sh` 纳入冷备份）只存登录码与会话 token 的 SHA-256 哈希，不存明文凭证；兑换使用原子 `UPDATE`。
+- 会话只存 `(platform, raw_id)`，当前 `platform` 恒为 `"qq"`；不新增 `user_id` 格式，不改 `Identity` / `resolve_platform_user` / `RequestContext`。owner 仍只认 `.env` 的 `OWNER_USER_IDS`。
+- 每次校验按固定顺序执行：查哈希 → 未过期（过期则删）→ `platform == "qq"` → `resolve_platform_user(raw_id)`（抛异常则删会话并返回 401）→ `users.blocked`（被封且非 owner 返回 403）→ 现算 `role`。启动与登录时顺手清理过期行。
+
+**安全边界**
+- Cookie：`HttpOnly; SameSite=Lax; Path=/`，不带 `Domain`；`WEB_COOKIE_SECURE=true`（默认）时加 `Secure` 并使用 `__Host-` 前缀。
+- CSRF：所有 `POST` 校验 `Content-Type: application/json`，拒绝缺失或 `null` 的 `Origin`，校验 `Origin` 与 `Host` 同源；`WEB_COOKIE_SECURE=true` 时还要求 `Origin` scheme 为 `https`。
+- 限速：进程内计数，登录失败每 IP 5 次 / 10 分钟、全局 30 次 / 10 分钟触发冷却。
+- 客户端 IP：仅当 `WEB_TRUST_PROXY=true` 且直连对端为回环地址时，才信任合法的 `CF-Connecting-IP`。
+- 响应头：`/api/*` 一律带 `Cache-Control: no-store`；占位页带严格 CSP（`default-src 'self'`，无内联脚本 / 样式）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。
+- 日志：仅记录 `_id8`，严禁记录登录码、cookie/token、哈希或完整 `raw_id`。
+
 ---
 
 ## 3. 目录结构
@@ -632,7 +664,8 @@ DeepAgentsRefactor/
 │   │   ├── host_shell.py     # 宿主机命令运行器 / 环境变量白名单 / 免授权判定（FileAgent run_host_command）
 │   │   ├── session_store.py  # 会话 / 事件日志 / 挂起态 / 每用户活动会话指针 / users 表 / 会话归档 archived_at（标准库 sqlite3，sessions.db，schema v3）
 │   │   ├── schedule_store.py # 定时任务存储：jobs / runs / meta（标准库 sqlite3，独立的 schedules.db，原子认领、错过窗口、重启恢复）
-│   │   ├── sqlite_base.py    # SQLite 存储公共骨架：单连接 + RLock、WAL、BEGIN IMMEDIATE 写事务（session_store / schedule_store 共用）
+│   │   ├── web_store.py      # 网页登录存储：login_codes / web_sessions / meta（标准库 sqlite3，独立的 web.db，只存 SHA-256 哈希，原子兑换）
+│   │   ├── sqlite_base.py    # SQLite 存储公共骨架：单连接 + RLock、WAL、BEGIN IMMEDIATE 写事务（session_store / schedule_store / web_store 共用）
 │   │   ├── checkpointer.py   # LangGraph checkpoint 的 AsyncSqliteSaver 打开 / 关闭 / 嵌套命名空间清理（checkpoints.db）
 │   │   ├── browser_service.py# 浏览器自动化控制封装 (Playwright)
 │   │   └── mcp_service.py    # MCP 协议客户端管理
@@ -686,6 +719,7 @@ DeepAgentsRefactor/
 │       ├── image_intake.py   # 用户图片入站：校验、下载（复用 file_staging._download）、EXIF 转正、缩放重编码成 JPEG data URI，失败给固定中文文案
 │       ├── scheduler_service.py # 定时任务调度器：到点认领、reminder / agent 执行、推送失败策略、全局节流（不 import chat_service，run_turn 与 push 由调用方传入）
 │       ├── task_commands.py  # /tasks 斜杠命令（列出 / rm / pause / resume / all），只依赖存储与时间工具
+│       ├── web_auth.py       # 网页登录认证服务（2.19）：一次性登录码、会话校验、撤销与进程内限速
 │       └── session_log.py    # 事件日志镜像（mirror_messages）、命令输出格式化与 /export 的 Markdown 渲染（render_session_markdown）
 ├── deploy/                   # 部署配置
 │   ├── docker-compose.yml    # Neo4j 等后台服务容器编排
@@ -713,7 +747,10 @@ DeepAgentsRefactor/
 ├── mcp_servers/              # 独立 MCP 服务实现
 │   └── windows_desktop.py
 ├── plugins/                  # NoneBot2 插件层
-│   └── chat.py               # QQ 机器人消息接收（只处理好友私聊 C2C，user_openid -> Identity）与 ChatService 调度
+│   ├── chat.py               # QQ 机器人消息接收（只处理好友私聊 C2C，user_openid -> Identity）与 ChatService 调度
+│   ├── web.py                # 网页登录 NoneBot 胶水、cloud 挂载守卫与启停清理钩子（2.19）
+│   └── _web_app.py           # 网页登录纯 FastAPI 路由与安全校验（不 import nonebot，`_` 前缀不被 NoneBot 当插件加载）
+├── web/                      # 网页登录占位静态页（index.html / app.js / style.css，无前端构建链，严格 CSP）
 ├── scripts/                  # 运维与工具脚本
 │   ├── login_setup.py        # 浏览器自动化持久化登录引导脚本
 │   ├── log_view.py           # 日志查看：按 sid / uid / turn / 级别 / 时间 / 关键字过滤 logs/bot.log*，--list-sessions（纯标准库）
@@ -786,7 +823,11 @@ DeepAgentsRefactor/
 │   ├── test_knowledge_logging.py # 知识库模块的级别（共享道）
 │   ├── test_tools_logging.py # 工具层：AST 钉住每处日志调用的级别与栈（共享道）
 │   ├── test_agents_runtime_logging.py # agents / runtime / utils：AST 钉住级别、无 ANSI（共享道）
-│   └── test_infra_logging.py # 基础设施层：AST 钉住级别、_console 先脱敏不带栈（共享道）
+│   ├── test_agents_runtime_logging.py # agents / runtime / utils：AST 钉住级别、无 ANSI（共享道）
+│   ├── test_infra_logging.py # 基础设施层：AST 钉住级别、_console 先脱敏不带栈（共享道）
+│   ├── test_web_auth.py      # 网页登录认证层（2.19）：登录码、并发兑换、会话失效、限速、无明文、配置回落（共享道）
+│   ├── test_web_command.py   # /web 与 /web off 命令：CLI 拒绝、未开启 / 非 cloud 不建库、无 URL、不落入 /reset（共享道）
+│   └── test_web_routes.py    # 网页登录路由层与挂载守卫：cookie、CSRF、限速与代理 IP、CSP、无文档端点（共享道）
 ├── logs/                     # 应用日志（server 默认写 bot.log，按天切分、保留 30 天、总量 200 MB；已忽略）
 ├── storage/                  # 运行时持久化目录（Milvus DB、sessions.db、checkpoints.db、浏览器配置等，已忽略）
 ├── workspace/                # FileAgent 操作工作区（已忽略）
@@ -827,6 +868,7 @@ uv sync
 - `PROGRESS_ENABLED`（可选，默认 `true`，仅 cloud 生效）、`PROGRESS_FALLBACK_ENABLED`（默认 `true`）、`PROGRESS_DELAY_SECONDS`（默认 8，0–60）、`PROGRESS_MIN_INTERVAL_SECONDS`（默认 20，5–300）、`PROGRESS_MAX_PER_TURN`（默认 2，0–3）、`PROGRESS_MAX_CHARS`（默认 60，20–120）：cloud 下的阶段性进度汇报，写错的值回落默认或夹紧，见 2.17。
 - `QQ_IMAGE_MAX_MB`（默认 10）、`QQ_IMAGE_DOWNLOAD_TIMEOUT_SECONDS`（默认 15）、`QQ_IMAGE_MAX_PER_MESSAGE`（默认 4）、`VISION_IMAGE_MAX_SIDE`（默认 1600）、`VISION_IMAGE_QUALITY`（默认 85）、`VISION_STASH_MAX_ITEMS`（默认 64）、`VISION_STASH_TTL_SECONDS`（默认 1800）、`VISION_HYDRATE_RECENT_MESSAGES`（默认 2）、`VISION_HYDRATE_MAX_IMAGES`（默认 8）：原生识图的下载 / 缩放 / 暂存 / 还原窗口参数（可选，写错回落、越界夹紧），见 2.15。
 - `SCHEDULER_ENABLED`（可选，默认 `false`）及 `DEFAULT_TIMEZONE`（默认 `Asia/Taipei`）、`SCHEDULES_DB_PATH`、`SCHEDULER_MAX_JOBS_OWNER` / `SCHEDULER_MAX_JOBS_MEMBER`（默认 30 / 5）、`SCHEDULER_MIN_INTERVAL_MINUTES`（30）、`SCHEDULER_MISFIRE_GRACE_SECONDS`（900）、`SCHEDULER_LOCK_WAIT_SECONDS`（60）、`SCHEDULER_MAX_CONCURRENT_RUNS`（2）、`SCHEDULER_PUSH_MAX_CHARS`（1500）、`SCHEDULER_PUSH_MIN_INTERVAL_SECONDS`（0.5）、`SCHEDULER_MAX_CONSECUTIVE_FAILURES`（3）、`SCHEDULER_RETRY_MAX` / `SCHEDULER_RETRY_DELAY_SECONDS`（3 / 30）：定时任务与主动推送的总开关、业务时区与各项限额，默认值与说明见 2.12 与 `.env.example`；开启后重启 `bot.py`，VPS 上要把系统时区与 `DEFAULT_TIMEZONE` 对齐。
+- `WEB_ENABLED`（默认 `false`）、`WEB_DB_PATH`（默认 `storage/web.db`）、`WEB_COOKIE_SECURE`（默认 `true`）、`WEB_TRUST_PROXY`（默认 `false`）：cloud 形态网页登录开关、SQLite 路径、`__Host-` / `Secure` cookie 与 `https` `Origin` 校验开关、以及是否仅在回环对端信任 `CF-Connecting-IP`；非法值平滑回落到默认值，不在 import 时崩溃。登录码 5 分钟与会话 30 天为代码常量，见 2.19。
 - `QQ_FILE_*` / `QQ_INBOX_TTL_DAYS`（可选）：QQ 文件接收的总开关、member 开关、单文件大小、下载期限、数量与并发限制、inbox 保留天数、清单长度与文件名显示方式，全部有默认值，见 2.4「QQ 文件接收」与 `.env.example`。
 - `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`（可选）：Modal 云端沙箱令牌（member 的 CodeAgent 用）。**不配置则 member 没有代码能力，行为与阶段 1 一致**；令牌只放在 `.env` 里，绝不会传进沙箱。另有一组 `MODAL_*` 旁路可调项（总开关 `MODAL_DISABLED`、镜像名、CPU / 内存、空闲超时、每用户 / 全局沙箱上限、是否断网、中止方式 `MODAL_INTERRUPT_MODE`、审计日志路径……），默认值与说明见 `.env.example` 与 2.4；费用上限要在 Modal 控制台设。文件成果交付的配置（仅 `DEPLOY_MODE=cloud` 生效）：`CLOUD_FILE_DELIVERY_ENABLED`、`DELIVERY_MAX_FILE_MB`（默认 5）、`DELIVERY_MAX_FILES_PER_TURN`（默认 3）、`DELIVERY_MAX_TOTAL_MB`（默认 15）、`QQ_PASSIVE_REPLY_LIMIT`（默认 4）、`DELIVERY_EXTRA_EXTS` / `DELIVERY_DENY_EXTS`，写错的值回落默认或夹紧；调用方用 `config.file_delivery_active()` 判断是否生效（每次现读，不缓存）。
 
@@ -1115,6 +1157,9 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 - `tests/test_tools_logging.py`（57 个用例，共享道）：工具层：用源码 AST 钉住每一处日志调用的级别与是否带栈（不多不少），外加 rag / 沙箱 / av_graph_rag / 定时任务工具 / execute_sql / 浏览器拒绝的行为用例。
 - `tests/test_agents_runtime_logging.py`（31 个用例，共享道）：agents / runtime / utils：AST 钉住级别（DesktopAgent「正在执行操作」是 DEBUG、HITL 是 INFO）、没有 ANSI 与行首换行；图片压缩失败与时区回落的行为。
 - `tests/test_infra_logging.py`（43 个用例，共享道）：基础设施层：AST 钉住级别；`modal_support._console` 先脱敏、WARNING、不带栈；关闭失败与嵌套 checkpoint 清理失败带栈；监听器出错只打类型名；MCP 占位符缺失。
+- `tests/test_web_auth.py`（10 个用例，共享道）：网页登录存储与认证服务（2.19）：Crockford Base32 登录码、归一化、过期、单次使用、多线程并发兑换、新码作废旧码、库文件与全表无明文、会话失效（被封 403、非法 `raw_id` 删会话 401、非 `"qq"` 401、owner 移出 `OWNER_USER_IDS` 降级）、`/web off` 撤销、限速器、日志脱敏与配置非法值回落。
+- `tests/test_web_command.py`（8 个用例，共享道）：`/web` 与 `/web off` 命令：CLI 拒绝、未开启 / 非 cloud 不建库、被封拦截、回复不含 URL 与域名、不落入 `/reset`、`chat_service` 未新增 re-export。
+- `tests/test_web_routes.py`（9 个用例，共享道）：网页登录路由与 `plugins/web.py` 挂载守卫：cookie 属性（`__Host-` / `Secure` / 无 `Domain`）、CSRF（缺/null `Origin`、`https` 要求、`Content-Type`）、限速与 `WEB_TRUST_PROXY` 回环/非回环、统一 401、`/api/me` 401/403 且不含 `raw_id`、`/api/logout` 幂等、CSP 与无内联脚本、无 `/docs`/`/openapi.json`/`/redoc` 端点、非 cloud 拒绝挂载且记 `ERROR`。
 
 `tests/smoke_cloud_mode.py` 的 C10 末尾追加了步骤 ⑥（`PROGRESS_ENABLED=True` 时 cloud 主图中间件为 [ToolCallLimit, VisionHydration, Steering, Progress]、提示词等于 `with_progress_section(对应常量)`、与 steering 开关互相独立、scheduled 图与 desktop 图不挂）。其余旧套件的基线是“没有进度”：`tests/conftest.py` 与 `smoke_cloud_mode.py` 文件头都钉了 `PROGRESS_ENABLED=false`。变异自检（做过，都变红）：去掉 `_run` 里的委派门控等待、去掉 `aclose` 里 drain 的 `BaseException` 防护、中间件改回 `abefore_model` + `aafter_model`、`_final_text_of` 改回旧取法、`wake` 的 `finally` 里去掉 `aclose`。
 
@@ -1199,3 +1244,4 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 64. **VPS 的 journald 里不再有回合脉络**: systemd 下（stdout 不是 TTY）控制台只写项目 logger 的 WARNING 及以上；启动信息（部署形态、Database 就绪等）与每一轮的执行脉络只在 `logs/bot.log`。NoneBot / uvicorn 自己的输出走 loguru，仍在 journald、不进 `bot.log`（没有桥接）；NoneBot 的 `LOG_LEVEL` 与 `APP_LOG_LEVEL` 互不相关。
 65. **server 默认不写 DEBUG，改级别要重启**: `[Tool Call]`、查询改写原文、代码 stdout 预览、loader 的逐文件明细与思考文本默认不进 `bot.log`（工具执行本身仍有 `app.trace.tool` 的回调记录）；要看就把 `APP_LOG_LEVEL=DEBUG` 或 `APP_LOG_THINKING=1` 写进 `.env` 并重启，不支持运行时热切换。
 66. **日志在调用线程里同步写盘**: 没有 QueueHandler；写失败只在 stderr 提示一次、不影响业务；切分文件不压缩，靠保留天数与总量上限淘汰。
+67. **网页入口第 0 步仅含登录占位页，无聊天功能**（见 2.19）: 仅 `DEPLOY_MODE=cloud` 且 `WEB_ENABLED=true` 时挂载；会话固定 30 天过期、不做滑动续期；登录失败限速为进程内计数（重启清零、仅面向单实例）；`WEB_COOKIE_SECURE=true` 时本地明文 HTTP 调试无法完成 `Origin` 与 cookie 校验，仅在本地受控调试时设为 `false`。

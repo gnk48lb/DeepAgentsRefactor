@@ -4,7 +4,7 @@
 
 ## 1. 项目是什么
 
-GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理：声明式主 Agent 用 `task` 工具把子任务委派给七类领域专家，敏感专家走 HITL 人工授权。介绍见 README 第 1 节，架构总览见第 2 节（2.1–2.18 按功能分节）。
+GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理：声明式主 Agent 用 `task` 工具把子任务委派给七类领域专家，敏感专家走 HITL 人工授权。介绍见 README 第 1 节，架构总览见第 2 节（2.1–2.19 按功能分节）。
 
 ## 2. 目录地图与分层（只能向下 import）
 
@@ -12,11 +12,11 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 
 | 层 | 目录 | 职责 |
 | --- | --- | --- |
-| L5 Services | `app/services/` | 业务流程：`startup` / `chat_service`（门面）及拆出的 `chat_types` / `chat_state` / `chat_commands` / `chat_scheduled` / `chat_round` / `chat_steering` / `session_log` / `scheduler_service` / `task_commands` / `image_intake` / `file_staging` |
+| L5 Services | `app/services/` | 业务流程：`startup` / `chat_service`（门面）及拆出的 `chat_types` / `chat_state` / `chat_commands` / `chat_scheduled` / `chat_round` / `chat_steering` / `session_log` / `scheduler_service` / `task_commands` / `web_auth` / `image_intake` / `file_staging` |
 | L4 Agents | `app/agents/` | 编排与专家：`spec` / `prompts` / `orchestrator` / `budget` / `skills` / `experts/*` |
 | L3 Tools | `app/tools/` | `*_tools.py` 工具与适配器、`amap/` |
 | L2 Knowledge & Memory | `app/knowledge/`、`app/memory/` | 知识库检索与构建；跨会话长期记忆 |
-| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox`（门面与池）及拆出的 `modal_support` / `modal_box` / `host_shell` / `session_store` / `schedule_store` / `sqlite_base` / `checkpointer` / `mcp_service` / `browser_service`） |
+| L1 Runtime & Infra | `app/runtime/`、`app/infra/` | 运行时辅助（`outbox` / `hitl` / `steering` / `progress` / `image_stash` / `cli_logger`）；基础设施（`models` / `sandbox` / `modal_sandbox`（门面与池）及拆出的 `modal_support` / `modal_box` / `host_shell` / `session_store` / `schedule_store` / `web_store` / `sqlite_base` / `checkpointer` / `mcp_service` / `browser_service`） |
 | L0 Config & Utils | `app/config.py`、`app/utils/` | 全局配置；纯工具函数 |
 
 同样由 `smoke_architecture.py` 校验的补充规则：
@@ -30,7 +30,8 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 
 其它顶层目录：
 
-- `plugins/`：NoneBot2 接入层（`chat.py`）；`bot.py` 是 QQ 生产入口，`main.py` 是本地 CLI 入口（见 README 第 5 节）。
+- `plugins/`：NoneBot2 接入层（`chat.py`、`web.py` 与纯 FastAPI 模块 `_web_app.py`）；`bot.py` 是 QQ 生产入口，`main.py` 是本地 CLI 入口（见 README 第 5 节）。
+- `web/`：网页登录占位静态页（`index.html`、`app.js`、`style.css`，无前端构建链，见 README 2.19）。
 - `scripts/` 运维脚本；`deploy/` 部署与沙箱镜像；`skills/`、`skills_member/` 专家技能（后者只读且物理分离，见 README 2.7）。
 - `tests/` 离线测试（pytest；见下面第 3、4 节）。
 - `data/`、`storage/`、`workspace/`、`scratch/`、`logs/`：运行时数据，已被 git 忽略（`logs/` 是应用日志，见 README 2.18）。
