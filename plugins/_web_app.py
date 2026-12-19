@@ -12,23 +12,33 @@
 - GET  /api/sessions/{sid}/export         Markdown 附件下载（受 SESSION_EXPORT_MAX_BYTES 限制）
 - POST /api/stop                          按 session_id 作用域中止当前回合
 - POST /api/messages                      client_msg_id 10 分钟去重 + 后台执行（202）
+- GET  /api/sessions/{sid}/stream         真实 SSE 会话流（hello、补推、turn_start/end、15s 心跳复查）
 - GET  /、/app.js、/style.css             纯静态占位页（严格 CSP，无内联脚本）
 """
 
 import asyncio
 import ipaddress
 import json
+import time
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from app import config
-from app.services import chat_service, web_auth, web_chat
-from app.services.web_contract import CreateSessionRequest, SendMessageRequest, StopRequest
+from app.services import chat_service, web_auth, web_chat, web_hub
+from app.services.web_contract import (
+    AuthRevokedEvent,
+    CreateSessionRequest,
+    SendMessageRequest,
+    SessionGoneEvent,
+    StopRequest,
+    TurnEndEvent,
+    TurnStartEvent,
+)
 from app.utils.identity import Identity
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -39,6 +49,11 @@ _MAX_CODE_INPUT_LEN = 64
 _DEFAULT_STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
 
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, no-transform",
+    "X-Accel-Buffering": "no",
+    "X-Content-Type-Options": "nosniff",
+}
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -149,6 +164,24 @@ def _attachment_disposition(filename: str) -> str:
     return f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
 
 
+def _parse_nonneg_int(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _format_sse(event: str, data: dict[str, object], *, event_id: int | None = None) -> str:
+    prefix = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{prefix}event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
 def _check_csrf(request: Request) -> JSONResponse | None:
     """所有 POST 请求校验 Content-Type: application/json 与 Origin/Host 同源。
 
@@ -193,10 +226,14 @@ def build_router(
     *,
     limiter: web_auth.LoginRateLimiter | None = None,
     static_dir: Path | None = None,
+    sse_poll_interval: float | None = None,
+    sse_ping_interval: float | None = None,
 ) -> APIRouter:
     router = APIRouter()
     rate_limiter = limiter if limiter is not None else web_auth.LoginRateLimiter()
     static_root = static_dir if static_dir is not None else _DEFAULT_STATIC_DIR
+    poll_interval = web_chat.DEFAULT_SSE_POLL_INTERVAL if sse_poll_interval is None else float(sse_poll_interval)
+    ping_interval = web_chat.DEFAULT_SSE_PING_INTERVAL if sse_ping_interval is None else float(sse_ping_interval)
 
     @router.post("/api/login")
     async def api_login(request: Request) -> JSONResponse:
@@ -403,6 +440,123 @@ def build_router(
             return _web_chat_error_response(exc)
         return _json(data.model_dump(mode="json"), status_code=202)
 
+    @router.get("/api/sessions/{sid}/stream")
+    async def api_session_stream(request: Request, sid: str, after_seq: int | None = None) -> Response:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        uid = identity.user_id
+        if not await web_chat.check_session_exists(uid, sid):
+            return _json({"error": "not_found"}, status_code=404)
+
+        token = request.cookies.get(cookie_name())
+        sub = web_hub.get_hub().subscribe(uid, sid)
+        try:
+            hello = await web_chat.build_hello_event(uid, sid)
+        except Exception:
+            web_hub.get_hub().unsubscribe(sub)
+            raise
+
+        # 游标优先级：Last-Event-ID > after_seq > latest_seq（无补推）
+        last_header_id = _parse_nonneg_int(request.headers.get("last-event-id"))
+        if last_header_id is not None:
+            replay_from: int | None = last_header_id
+        elif after_seq is not None and after_seq >= 0:
+            replay_from = int(after_seq)
+        else:
+            replay_from = None
+
+        async def _stream():
+            cursor = replay_from if replay_from is not None else hello.latest_seq
+            was_running = hello.running is not None and hello.running.session_id == sid
+            try:
+                yield "retry: 3000\n\n"
+                yield _format_sse("hello", hello.model_dump(mode="json"))
+                if replay_from is not None:
+                    for msg in await web_chat.read_new_display_events(sid, replay_from):
+                        yield _format_sse("message", msg.model_dump(mode="json"), event_id=msg.seq)
+                        cursor = msg.seq
+
+                now = time.monotonic()
+                next_poll = now + poll_interval
+                next_ping = now + ping_interval
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    now = time.monotonic()
+                    wait = max(0.0, min(next_poll, next_ping) - now)
+                    try:
+                        item = await asyncio.wait_for(sub.queue.get(), timeout=wait)
+                        item_received = True
+                    except TimeoutError:
+                        item = None
+                        item_received = False
+
+                    if item_received:
+                        if item is None:
+                            return
+                        yield _format_sse(item.event, item.data, event_id=item.event_id)
+                        if item.event in ("auth_revoked", "session_gone"):
+                            return
+
+                    if await request.is_disconnected():
+                        return
+
+                    now = time.monotonic()
+                    if now >= next_poll:
+                        for msg in await web_chat.read_new_display_events(sid, cursor):
+                            yield _format_sse("message", msg.model_dump(mode="json"), event_id=msg.seq)
+                            cursor = msg.seq
+                        rt = web_chat.current_running_turn(uid)
+                        is_running = rt is not None and rt.session_id == sid
+                        if rt is not None and is_running and not was_running:
+                            yield _format_sse(
+                                "turn_start",
+                                TurnStartEvent(session_id=sid, source=rt.source).model_dump(mode="json"),
+                            )
+                        elif was_running and not is_running:
+                            # 先二次排空新落盘事件，再发 turn_end(latest_seq)
+                            for msg in await web_chat.read_new_display_events(sid, cursor):
+                                yield _format_sse("message", msg.model_dump(mode="json"), event_id=msg.seq)
+                                cursor = msg.seq
+                            latest_seq = await web_chat.get_last_seq(sid)
+                            yield _format_sse(
+                                "turn_end",
+                                TurnEndEvent(session_id=sid, latest_seq=latest_seq).model_dump(mode="json"),
+                            )
+                        was_running = is_running
+                        next_poll = time.monotonic() + poll_interval
+
+                    if now >= next_ping:
+                        auth, _ident = await asyncio.to_thread(web_auth.authenticate_identity, token)
+                        if auth.status != "ok":
+                            reason: Literal["unauthorized", "forbidden"] = (
+                                "forbidden" if auth.status == "forbidden" else "unauthorized"
+                            )
+                            yield _format_sse("auth_revoked", AuthRevokedEvent(reason=reason).model_dump(mode="json"))
+                            return
+                        if not await web_chat.check_session_exists(uid, sid):
+                            yield _format_sse(
+                                "session_gone",
+                                SessionGoneEvent(session_id=sid, reason="archived").model_dump(mode="json"),
+                            )
+                            return
+                        yield ": ping\n\n"
+                        next_ping = time.monotonic() + ping_interval
+            except asyncio.CancelledError:
+                return
+            finally:
+                web_hub.get_hub().unsubscribe(sub)
+
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream; charset=utf-8",
+            headers=_SSE_HEADERS,
+        )
+
     for route_path, (filename, media_type) in _STATIC_FILES.items():
         router.add_api_route(
             route_path,
@@ -419,11 +573,20 @@ def mount_routes(
     *,
     limiter: web_auth.LoginRateLimiter | None = None,
     static_dir: Path | None = None,
+    sse_poll_interval: float | None = None,
+    sse_ping_interval: float | None = None,
 ) -> bool:
     """幂等挂载网页认证路由与静态占位页；已挂载过则返回 False。"""
     if getattr(app.state, _MOUNTED_ATTR, False):
         return False
-    app.include_router(build_router(limiter=limiter, static_dir=static_dir))
+    app.include_router(
+        build_router(
+            limiter=limiter,
+            static_dir=static_dir,
+            sse_poll_interval=sse_poll_interval,
+            sse_ping_interval=sse_ping_interval,
+        )
+    )
     setattr(app.state, _MOUNTED_ATTR, True)
     return True
 
@@ -432,8 +595,16 @@ def build_app(
     *,
     limiter: web_auth.LoginRateLimiter | None = None,
     static_dir: Path | None = None,
+    sse_poll_interval: float | None = None,
+    sse_ping_interval: float | None = None,
 ) -> FastAPI:
     """构建独立 FastAPI 应用（关闭全部文档端点），供离线单测直接挂载调用。"""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    mount_routes(app, limiter=limiter, static_dir=static_dir)
+    mount_routes(
+        app,
+        limiter=limiter,
+        static_dir=static_dir,
+        sse_poll_interval=sse_poll_interval,
+        sse_ping_interval=sse_ping_interval,
+    )
     return app

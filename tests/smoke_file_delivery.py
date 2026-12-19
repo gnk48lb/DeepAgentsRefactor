@@ -1016,7 +1016,8 @@ def test_f2_reply_defaults_and_replace():
     rewritten = dataclasses.replace(delivered, text="前缀：" + delivered.text)
     assert rewritten.text == "前缀：x" and rewritten.files == delivered.files and rewritten.atomic_files is False
     fields = [f.name for f in dataclasses.fields(cs.ChatReply)]
-    assert fields == ["text", "images", "awaiting_approval", "files", "atomic_files"], "新字段只追加在最后"
+    assert fields == ["text", "images", "awaiting_approval", "files", "atomic_files", "persisted"], "新字段只追加在最后"
+    assert plain.persisted is False
 
 
 # ══════════════════════════════════════════════════════════════════════════════

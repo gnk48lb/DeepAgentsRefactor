@@ -24,6 +24,7 @@ from app.services.web_contract import (
     ActivateSessionResponse,
     CreateSessionResponse,
     FilePart,
+    HelloEvent,
     ImagePart,
     Message,
     MessageListResponse,
@@ -48,6 +49,9 @@ MAX_SESSIONS_LIMIT = 100
 DEFAULT_MESSAGES_LIMIT = 50
 MAX_MESSAGES_LIMIT = 200
 EXPORT_CONTENT_TYPE = "text/markdown; charset=utf-8"
+DEFAULT_SSE_POLL_INTERVAL = 0.5
+DEFAULT_SSE_PING_INTERVAL = 15.0
+_SSE_EVENT_PAGE_SIZE = 100
 DEDUP_TTL_SECONDS = 10 * 60.0
 _DEDUP_MAX_ENTRIES = 10_000
 _COMMAND_NOT_ALLOWED_TEXT = "该命令请在 QQ 使用"
@@ -559,3 +563,52 @@ async def submit_message(identity: Identity, req: SendMessageRequest) -> SendMes
         base_seq=base_seq,
         duplicate=False,
     )
+
+
+async def check_session_exists(uid: str, session_id: str) -> bool:
+    """只读检查会话是否存在、未归档且归属当前用户。"""
+    return await asyncio.to_thread(lambda: session_store.get_store().get_session(session_id, user_id=uid) is not None)
+
+
+async def get_last_seq(session_id: str) -> int:
+    """只读获取会话当前最大原始事件 seq。"""
+    return await asyncio.to_thread(session_store.get_store().last_seq, session_id)
+
+
+async def build_hello_event(uid: str, session_id: str) -> HelloEvent:
+    """构造 SSE 首帧 hello（running 与 GET /api/state.running 共用 current_running_turn）。"""
+
+    def _query() -> tuple[int, str | None]:
+        store = session_store.get_store()
+        return store.last_seq(session_id), store.peek_active_session_id(user_id=uid)
+
+    latest_seq, active_sid = await asyncio.to_thread(_query)
+    return HelloEvent(
+        session_id=session_id,
+        latest_seq=latest_seq,
+        active_session_id=active_sid,
+        running=current_running_turn(uid),
+    )
+
+
+async def read_new_display_events(session_id: str, after_seq: int) -> list[Message]:
+    """按 DISPLAY_EVENT_TYPES 白名单分页拉取 seq > after_seq 的全部新展示事件（升序）。"""
+
+    def _query() -> list[SessionEvent]:
+        store = session_store.get_store()
+        collected: list[SessionEvent] = []
+        start_seq = max(1, int(after_seq) + 1)
+        while True:
+            page = store.get_events(
+                session_id,
+                start_seq=start_seq,
+                limit=_SSE_EVENT_PAGE_SIZE,
+                types=DISPLAY_EVENT_TYPES,
+            )
+            collected.extend(page)
+            if len(page) < _SSE_EVENT_PAGE_SIZE:
+                return collected
+            start_seq = page[-1].seq + 1
+
+    events = await asyncio.to_thread(_query)
+    return [map_event_to_message(ev) for ev in events]
