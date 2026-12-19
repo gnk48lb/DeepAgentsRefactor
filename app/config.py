@@ -571,3 +571,21 @@ APP_LOG_MAX_TOTAL_MB = _env_clamped_int("APP_LOG_MAX_TOTAL_MB", 200, 10, 10240)
 APP_LOG_RECORD_MAX_CHARS = _env_log_record_max("APP_LOG_RECORD_MAX_CHARS", 200000)  # 文件里单条记录的字符上限，0 = 不限
 APP_LOG_THINKING = (os.getenv("APP_LOG_THINKING") or "0").strip().lower() in ("1", "true", "yes", "on")
 APP_LOG_VERBOSE = _env_name_list("APP_LOG_VERBOSE")  # 排障用：把这些第三方 logger 放开到 DEBUG
+
+
+# ── 网页登录（第 0 步：仅 cloud 形态挂载，见 README 2.19）──
+# 非法值平滑回落到默认值，不得在 import 时崩溃；登录码有效期与会话时长为服务层常量，不暴露成配置。
+def _env_bool(name: str, default: bool) -> bool:
+    """1/true/yes/on -> True；0/false/no/off -> False；空或非法值回落默认值。"""
+    value = (os.getenv(name) or "").strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+WEB_ENABLED = _env_bool("WEB_ENABLED", False)
+WEB_DB_PATH = _resolve_path((os.getenv("WEB_DB_PATH") or "").strip() or "storage/web.db")
+WEB_COOKIE_SECURE = _env_bool("WEB_COOKIE_SECURE", True)
+WEB_TRUST_PROXY = _env_bool("WEB_TRUST_PROXY", False)
