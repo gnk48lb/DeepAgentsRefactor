@@ -11,8 +11,8 @@ logging_config.setup_logging("server")
 import nonebot
 from nonebot.adapters.qq import Adapter as QQAdapter
 
-# 初始化 NoneBot
-nonebot.init()
+# 初始化 NoneBot（显式关闭 FastAPI 文档端点，防止 .env 误配暴露 /docs、/openapi.json、/redoc）
+nonebot.init(fastapi_docs_url=None, fastapi_redoc_url=None, fastapi_openapi_url=None)
 
 # 注册 QQ 适配器
 driver = nonebot.get_driver()
