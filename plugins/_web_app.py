@@ -9,11 +9,12 @@
 
 import asyncio
 import ipaddress
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app import config
 from app.services import web_auth
@@ -38,6 +39,29 @@ _STATIC_FILES = {
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
+
+# TEMPORARY: Step 2 SSE smoke（真机过 Cloudflare Tunnel 验收后整块删除）
+_SSE_SMOKE_PING_INTERVAL = 15.0
+_SSE_SMOKE_TICK_INTERVAL = 30.0
+_SSE_SMOKE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _parse_last_event_id(raw: str | None) -> int:
+    # TEMPORARY: Step 2 SSE smoke
+    if not raw:
+        return 0
+    text = raw.strip()
+    if not text:
+        return 0
+    try:
+        value = int(text)
+    except ValueError:
+        return 0
+    return value if value >= 0 else 0
 
 
 def cookie_name() -> str:
@@ -125,10 +149,15 @@ def build_router(
     *,
     limiter: web_auth.LoginRateLimiter | None = None,
     static_dir: Path | None = None,
+    sse_smoke_ping_interval: float | None = None,
+    sse_smoke_tick_interval: float | None = None,
 ) -> APIRouter:
     router = APIRouter()
     rate_limiter = limiter if limiter is not None else web_auth.LoginRateLimiter()
     static_root = static_dir if static_dir is not None else _DEFAULT_STATIC_DIR
+    # TEMPORARY: Step 2 SSE smoke
+    ping_interval = _SSE_SMOKE_PING_INTERVAL if sse_smoke_ping_interval is None else float(sse_smoke_ping_interval)
+    tick_interval = _SSE_SMOKE_TICK_INTERVAL if sse_smoke_tick_interval is None else float(sse_smoke_tick_interval)
 
     @router.post("/api/login")
     async def api_login(request: Request) -> JSONResponse:
@@ -198,6 +227,52 @@ def build_router(
             return _json({"error": "forbidden"}, status_code=403)
         return _json({"role": auth.role}, status_code=200)
 
+    # TEMPORARY: Step 2 SSE smoke（仅用于验证 Cloudflare Tunnel SSE 穿透；验收后整块删除）
+    @router.get("/api/sse-smoke")
+    async def api_sse_smoke(request: Request) -> Response:
+        token = request.cookies.get(cookie_name())
+        auth = await asyncio.to_thread(web_auth.authenticate_session, token)
+        if auth.status == "unauthorized":
+            return _unauthorized()
+        if auth.status == "forbidden":
+            return _json({"error": "forbidden"}, status_code=403)
+
+        last_id = _parse_last_event_id(request.headers.get("last-event-id"))
+
+        async def _stream():
+            # TEMPORARY: Step 2 SSE smoke（仅发心跳与序号，不携带任何业务数据、用户信息或 ID）
+            yield "retry: 3000\n\n"
+            now = time.monotonic()
+            next_ping = now + ping_interval
+            next_tick = now + tick_interval
+            seq = last_id
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    now = time.monotonic()
+                    wait = min(next_ping, next_tick) - now
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    if await request.is_disconnected():
+                        return
+                    now = time.monotonic()
+                    if now >= next_ping:
+                        yield ": ping\n\n"
+                        next_ping = now + ping_interval
+                    if now >= next_tick:
+                        seq += 1
+                        yield f'id: {seq}\nevent: tick\ndata: {{"n": {seq}}}\n\n'
+                        next_tick = now + tick_interval
+            except asyncio.CancelledError:
+                return
+
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream; charset=utf-8",
+            headers=_SSE_SMOKE_HEADERS,
+        )
+
     for route_path, (filename, media_type) in _STATIC_FILES.items():
         router.add_api_route(
             route_path,
@@ -214,11 +289,20 @@ def mount_routes(
     *,
     limiter: web_auth.LoginRateLimiter | None = None,
     static_dir: Path | None = None,
+    sse_smoke_ping_interval: float | None = None,
+    sse_smoke_tick_interval: float | None = None,
 ) -> bool:
     """幂等挂载网页认证路由与静态占位页；已挂载过则返回 False。"""
     if getattr(app.state, _MOUNTED_ATTR, False):
         return False
-    app.include_router(build_router(limiter=limiter, static_dir=static_dir))
+    app.include_router(
+        build_router(
+            limiter=limiter,
+            static_dir=static_dir,
+            sse_smoke_ping_interval=sse_smoke_ping_interval,
+            sse_smoke_tick_interval=sse_smoke_tick_interval,
+        )
+    )
     setattr(app.state, _MOUNTED_ATTR, True)
     return True
 
@@ -227,8 +311,16 @@ def build_app(
     *,
     limiter: web_auth.LoginRateLimiter | None = None,
     static_dir: Path | None = None,
+    sse_smoke_ping_interval: float | None = None,
+    sse_smoke_tick_interval: float | None = None,
 ) -> FastAPI:
     """构建独立 FastAPI 应用（关闭全部文档端点），供离线单测直接挂载调用。"""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    mount_routes(app, limiter=limiter, static_dir=static_dir)
+    mount_routes(
+        app,
+        limiter=limiter,
+        static_dir=static_dir,
+        sse_smoke_ping_interval=sse_smoke_ping_interval,
+        sse_smoke_tick_interval=sse_smoke_tick_interval,
+    )
     return app

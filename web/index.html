@@ -39,6 +39,21 @@
       <p class="muted">当前阶段仅提供登录与身份确认占位页，尚未开放网页聊天功能。</p>
       <button id="logout-btn" type="button" class="secondary">退出登录</button>
       <p id="me-error" class="error" role="alert" hidden></p>
+
+      <!-- TEMPORARY: Step 2 SSE smoke start（真机过 Cloudflare Tunnel 验收后整块删除） -->
+      <div id="sse-smoke-box" class="sse-smoke">
+        <p class="sse-status">
+          SSE 冒烟：<strong id="sse-state">未连接</strong>
+          ｜已持续 <span id="sse-elapsed">0</span> 秒
+          ｜序号 <span id="sse-last-n">-</span>
+        </p>
+        <div class="sse-actions">
+          <button id="sse-start-btn" type="button">开始 SSE 冒烟</button>
+          <button id="sse-stop-btn" type="button" class="secondary" disabled>停止</button>
+        </div>
+        <pre id="sse-log" class="sse-log" aria-live="polite"></pre>
+      </div>
+      <!-- TEMPORARY: Step 2 SSE smoke end -->
     </section>
   </main>
 </body>
