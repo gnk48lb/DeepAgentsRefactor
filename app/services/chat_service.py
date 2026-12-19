@@ -44,6 +44,7 @@ from app.infra import checkpointer, modal_sandbox, models, schedule_store, sessi
 from app.memory import injector  # noqa: F401  re-export：测试经 chat_service.injector 打补丁
 from app.runtime import cli_logger, hitl, image_stash, progress
 from app.services import (
+    chat_commands,
     chat_state,
     file_staging,
     session_log,
@@ -319,6 +320,8 @@ async def _handle_command(cmd: str, arg: str, turn_start: float, identity: Ident
         return _cmd_whoami(turn_start, identity)
     if cmd == "/tasks":  # 不是管理员命令：member 管自己的，owner 另可管所有人的
         return _command_reply(task_commands.handle(arg, identity), turn_start)
+    if cmd == "/web":  # 明确分支，避免落入末尾默认的 /reset
+        return chat_commands._cmd_web(arg, turn_start, identity)
     if cmd == "/users":
         return _cmd_users(turn_start)
     if cmd == "/label":

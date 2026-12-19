@@ -11,6 +11,7 @@ from app.services import (
     chat_state,
     file_staging,
     session_log,
+    web_auth,
 )
 from app.services.chat_state import _agent_for, _has_pending_approval, _state_config
 from app.services.chat_types import ChatReply, OutgoingFile, _command_reply
@@ -38,6 +39,7 @@ _SLASH_COMMANDS = {
     "/block",
     "/unblock",
     "/tasks",
+    "/web",
 }
 
 
@@ -296,6 +298,24 @@ def _cmd_whoami(turn_start: float, identity: Identity) -> ChatReply:
     )
     if cloud:
         msg += "\n部署形态：cloud"
+    return _command_reply(msg, turn_start)
+
+
+def _cmd_web(arg: str, turn_start: float, identity: Identity) -> ChatReply:
+    """/web 获取一次性网页登录码，/web off 撤销当前身份的全部网页登录会话。"""
+    if web_auth.is_cli_raw_id(identity.raw_id):
+        return _command_reply("命令行里不需要网页登录。", turn_start)
+    if not config.WEB_ENABLED or not config.is_cloud_mode():
+        return _command_reply("网页入口未开启。", turn_start)
+    sub = arg.strip().lower()
+    if sub == "off":
+        web_auth.revoke_user_sessions(identity.raw_id)
+        return _command_reply("已退出该账号的所有网页登录。", turn_start)
+    if sub:
+        return _command_reply("用法：/web 获取登录码，/web off 退出所有网页登录。", turn_start)
+    code = web_auth.issue_login_code(identity.raw_id)
+    minutes = web_auth.CODE_TTL_SECONDS // 60
+    msg = f"网页登录码：{code}\n有效期 {minutes} 分钟，只能使用一次。\n只能自己用，别发给别人。\n如需退出所有网页登录，可发送 /web off。"
     return _command_reply(msg, turn_start)
 
 
