@@ -1,15 +1,23 @@
-import { AlertCircle, Loader2, Menu, PanelLeftOpen, Send, Square, WifiOff } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Loader2, Menu, PanelLeftOpen, WifiOff } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { Composer } from "@/components/Composer";
+import { ImageLightbox } from "@/components/ImageLightbox";
 import { LoginView } from "@/components/LoginView";
+import { MessageList } from "@/components/MessageList";
 import { Sidebar } from "@/components/Sidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { useRunningTimer, useSessionStream } from "@/hooks/useSessionStream";
 import { ApiError, api } from "@/lib/api";
 import { formatElapsed, makeClientMsgId } from "@/lib/utils";
 import type { Message, NoticeEvent, Role, RunningTurn, SessionSummary } from "@/types/api";
+
+interface PreviewPayload {
+  src: string;
+  alt: string;
+  downloadUrl: string;
+}
 
 function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
   const bySeq = new Map<number, Message>();
@@ -39,13 +47,13 @@ export function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [sending, setSending] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [preview, setPreview] = useState<PreviewPayload | null>(null);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
   const elapsedSeconds = useRunningTimer(running && running.session_id === selectedSessionId ? running : null);
+  const streamSetLatestSeqRef = useRef<(seq: number | null) => void>(() => {});
 
   const forceLogout = useCallback((reason?: string) => {
     setAuthState("unauth");
@@ -57,6 +65,7 @@ export function App() {
     setProgressText(null);
     setNotices([]);
     setErrorBanner(null);
+    setPreview(null);
     setLoginNotice(reason ?? null);
   }, []);
 
@@ -94,8 +103,6 @@ export function App() {
     [forceLogout],
   );
 
-  const streamSetLatestSeqRef = useRef<(seq: number | null) => void>(() => {});
-
   const { status: streamStatus, setLatestSeq } = useSessionStream({
     sessionId: selectedSessionId,
     enabled: authState === "auth" && selectedSessionId != null,
@@ -111,6 +118,10 @@ export function App() {
     },
     onProgress: (text) => setProgressText(text),
     onNotice: (evt) => setNotices((prev) => [...prev.slice(-4), evt]),
+    onArtifact: () => {
+      // 紧随其后的 assistant_message 会带完整 artifact_id；此处保持静默等待或触发状态提示
+      setProgressText((prev) => prev ?? "正在保存生成结果…");
+    },
     onTurnStart: (evt) => {
       setRunning({ session_id: evt.session_id, elapsed_seconds: 0, source: evt.source });
       setProgressText(null);
@@ -123,6 +134,12 @@ export function App() {
     onActiveSession: (aid) => {
       setActiveSessionId(aid);
       setSessions((prev) => prev.map((s) => ({ ...s, is_active: s.id === aid })));
+      if (aid && selectedSessionId && aid !== selectedSessionId) {
+        setNotices((prev) => [
+          ...prev.slice(-4),
+          { session_id: selectedSessionId, text: "活动会话已在其他端（如 QQ）切换，发送前将自动切换回当前会话。" },
+        ]);
+      }
     },
     onSessionGone: () => {
       setErrorBanner("当前会话已被归档或删除。");
@@ -193,13 +210,6 @@ export function App() {
     void loadSessionMessages(selectedSessionId);
   }, [authState, selectedSessionId, loadSessionMessages]);
 
-  // 新消息贴底滚动
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages.length, progressText]);
-
   const handleLoginSuccess = (nextRole: Role) => {
     setRole(nextRole);
     setLoginNotice(null);
@@ -223,10 +233,7 @@ export function App() {
       const created = await api.createSession("");
       setActiveSessionId(created.active_session_id);
       setSelectedSessionId(created.active_session_id);
-      setSessions((prev) => [
-        created.session,
-        ...prev.map((s) => ({ ...s, is_active: false })),
-      ]);
+      setSessions((prev) => [created.session, ...prev.map((s) => ({ ...s, is_active: false }))]);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         forceLogout(err.message);
@@ -250,7 +257,7 @@ export function App() {
         setSessions((prev) => prev.map((s) => ({ ...s, is_active: s.id === res.active_session_id })));
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
-          setErrorBanner("当前有回合运行中，暂时仅切换查看历史（完成后再切换发送目标）。");
+          setErrorBanner("当前有任务运行中，暂仅查看历史；结束后可切换发送目标。");
         } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           forceLogout(err.message);
         } else {
@@ -272,6 +279,7 @@ export function App() {
       setNextBeforeSeq(res.next_before_seq);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "加载更早消息失败");
+      throw err;
     } finally {
       setLoadingMore(false);
     }
@@ -287,15 +295,7 @@ export function App() {
     }
   };
 
-  const handleSend = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text || sending) return;
-    if (text === "/stop") {
-      setDraft("");
-      await handleStop();
-      return;
-    }
+  const handleSend = async (text: string, images: File[]): Promise<boolean> => {
     setSending(true);
     setErrorBanner(null);
     try {
@@ -310,19 +310,37 @@ export function App() {
         const activated = await api.activateSession(selectedSessionId);
         targetSid = activated.active_session_id;
         setActiveSessionId(targetSid);
+        setSessions((prev) => prev.map((s) => ({ ...s, is_active: s.id === targetSid })));
       }
-      await api.sendJsonMessage({
+
+      const payload = {
         session_id: targetSid,
         client_msg_id: makeClientMsgId(),
         text,
-      });
-      setDraft("");
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        forceLogout(err.message);
+      };
+      if (images.length > 0) {
+        await api.sendMultipartMessage(payload, images);
       } else {
-        setErrorBanner(err instanceof Error ? err.message : "发送失败");
+        await api.sendJsonMessage(payload);
       }
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 401 || err.status === 403) {
+          forceLogout(err.message);
+        } else if (err.code === "session_changed") {
+          setErrorBanner("活动会话已在其他端切换，正在同步最新状态…");
+          void refreshSessionsAndState().catch(() => {});
+        } else if (err.code === "busy") {
+          if (err.running) setRunning(err.running);
+          setErrorBanner(err.message);
+        } else {
+          setErrorBanner(err.message);
+        }
+      } else {
+        setErrorBanner("网络请求失败，请稍后重试。");
+      }
+      return false;
     } finally {
       setSending(false);
     }
@@ -402,97 +420,38 @@ export function App() {
           </div>
         </header>
 
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4 sm:px-6">
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-            {hasMore ? (
-              <div className="flex justify-center">
-                <Button variant="outline" size="sm" onClick={handleLoadMore} disabled={loadingMore}>
-                  {loadingMore ? "加载中…" : "加载更早消息"}
-                </Button>
-              </div>
-            ) : null}
+        <MessageList
+          sessionId={selectedSessionId}
+          messages={messages}
+          hasMore={hasMore}
+          loading={loadingMessages}
+          loadingMore={loadingMore}
+          progressText={progressText}
+          notices={notices}
+          onDismissNotice={(index) => setNotices((prev) => prev.filter((_, i) => i !== index))}
+          onLoadMore={handleLoadMore}
+          onPreviewImage={setPreview}
+        />
 
-            {loadingMessages ? (
-              <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                <span>正在加载历史记录…</span>
-              </div>
-            ) : messages.length === 0 ? (
-              <div className="py-16 text-center text-sm text-muted-foreground">发送一条消息开始对话。</div>
-            ) : (
-              messages.map((msg) => (
-                <div
-                  key={msg.seq}
-                  className={
-                    msg.role === "user"
-                      ? "ml-auto max-w-[85%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-sm text-zinc-50"
-                      : msg.role === "system"
-                        ? "mx-auto rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground"
-                        : "max-w-[92%] text-sm text-zinc-900"
-                  }
-                >
-                  {msg.parts.map((part, idx) =>
-                    part.type === "text" ? (
-                      <div key={idx} className="whitespace-pre-wrap break-words">
-                        {part.text}
-                      </div>
-                    ) : null,
-                  )}
-                </div>
-              ))
-            )}
-
-            {progressText ? (
-              <div className="flex items-center gap-2 rounded-xl border bg-muted/60 px-3.5 py-2 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                <span>{progressText}</span>
-              </div>
-            ) : null}
-
-            {notices.map((n, idx) => (
-              <div
-                key={`${n.client_msg_id ?? "notice"}-${idx}`}
-                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800"
-              >
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span className="flex-1">{n.text}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <footer className="shrink-0 border-t bg-background px-3 pt-2.5 safe-pb sm:px-6">
-          <form onSubmit={handleSend} className="mx-auto w-full max-w-3xl space-y-2">
-            {errorBanner ? (
-              <div
-                role="alert"
-                className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
-              >
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className="flex-1">{errorBanner}</span>
-              </div>
-            ) : null}
-            <div className="flex items-end gap-2 rounded-2xl border bg-background p-2 shadow-xs">
-              <Textarea
-                rows={1}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder="输入消息…（输入 /stop 停止当前回合）"
-                className="max-h-40 min-h-10 px-2 py-2"
-              />
-              {isCurrentRunning ? (
-                <Button type="button" variant="destructive" size="touch" onClick={handleStop} aria-label="停止">
-                  <Square className="h-4 w-4 fill-current" />
-                </Button>
-              ) : (
-                <Button type="submit" size="touch" disabled={!draft.trim() || sending} aria-label="发送">
-                  <Send className="h-4 w-4" />
-                </Button>
-              )}
-            </div>
-          </form>
-        </footer>
+        <Composer
+          running={isCurrentRunning}
+          sending={sending}
+          error={errorBanner}
+          onDismissError={() => setErrorBanner(null)}
+          onSend={handleSend}
+          onStop={handleStop}
+          onValidationError={setErrorBanner}
+        />
       </div>
+
+      {preview ? (
+        <ImageLightbox
+          src={preview.src}
+          alt={preview.alt}
+          downloadUrl={preview.downloadUrl}
+          onClose={() => setPreview(null)}
+        />
+      ) : null}
     </div>
   );
 }
