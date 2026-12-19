@@ -1,6 +1,7 @@
 """chat_service 的进程内状态 (所在层: L5)"""
 
 import asyncio
+import contextvars
 import logging
 import time
 
@@ -52,6 +53,9 @@ _current_turns: dict[str, _TurnHandle] = {}
 
 # 每个用户当前站在锁外等着的补充条数（运行中插话，见 _queue_followup）；超过 config.STEERING_MAX_QUEUED 回忙提示
 _waiting_followups: dict[str, int] = {}
+
+# 回合来源上下文（默认 "chat"，网页端在调用 process_message 前绑定为 "web"，不改 process_message 签名）
+_turn_source: contextvars.ContextVar[str] = contextvars.ContextVar("chat_turn_source", default="chat")
 
 
 def _role_of(user_id: str) -> str:
@@ -135,15 +139,18 @@ def is_initialized() -> bool:
 
 
 async def _run_cancellable(
-    coro, user_id: str, session_id: str, turn_start: float, source: str = "chat"
+    coro, user_id: str, session_id: str, turn_start: float, source: str | None = None
 ) -> ChatReply | None:
     """把一轮对话放进独立 task 并登记该用户的句柄，使 /stop 能在用户锁之外取消它。
 
     被 /stop 取消的那一轮返回 None（plugins/chat.py 对 None 直接 return，不会多发一条回复）。
     禁止用 asyncio.current_task().cancel() 实现 /stop：当前 task 是 NoneBot handler / CLI 主 task，会误杀调用方。
     """
+    effective_source = source if source is not None else _turn_source.get()
     task = asyncio.create_task(coro, name="chat-turn")
-    handle = _TurnHandle(task=task, session_id=session_id, user_id=user_id, started_at=time.monotonic(), source=source)
+    handle = _TurnHandle(
+        task=task, session_id=session_id, user_id=user_id, started_at=time.monotonic(), source=effective_source
+    )
     _current_turns[user_id] = handle  # 与 create_task 之间不能有 await
     try:
         return await task
@@ -168,7 +175,7 @@ def _abandon_queued_followups(handle: _TurnHandle) -> None:
     （正在下载 / 缩放图片等）。后一种里此刻 pending 的事件都是排队的补充（本轮自己的事件还没写），同样要丢掉。
     """
     steer = handle.steer
-    if steer is None and not (handle.source == "chat" and _steering_active()):
+    if steer is None and not (handle.source in ("chat", "web") and _steering_active()):
         return
     floor = steer.consumed_seq if steer is not None else 0
     try:

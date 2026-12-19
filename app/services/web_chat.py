@@ -1,23 +1,28 @@
-"""网页聊天只读业务服务 (所在层: L5)
+"""网页聊天业务服务 (所在层: L5)
 
 封装 GET /api/state、/api/sessions、/api/sessions/{sid}/messages、/api/sessions/{sid}/export
-的业务逻辑，严格产出 app.services.web_contract 中的冻结模型。
+及 POST /api/sessions、/api/sessions/{sid}/activate、/api/stop、/api/messages 的业务逻辑，
+严格产出 app.services.web_contract 中的冻结模型。
 不 import nonebot 或 plugins，不暴露 raw_id / user_id / archived_at / detail / path / started_at。
 """
 
 import asyncio
+import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
 from app import config
 from app.infra import session_store
 from app.infra.session_store import SessionEvent, SessionInfo
-from app.services import chat_service, session_log
+from app.services import chat_commands, chat_service, session_log, web_hub
 from app.services.web_contract import (
     DISPLAY_EVENT_TYPES,
     TURN_FAILED_FALLBACK_TEXT,
     TURN_FAILED_REASONS,
     TURN_FAILED_TEXT_MAP,
+    ActivateSessionResponse,
+    CreateSessionResponse,
     FilePart,
     ImagePart,
     Message,
@@ -25,18 +30,29 @@ from app.services.web_contract import (
     MessageOrigin,
     MessagePart,
     RunningTurn,
+    SendMessageRequest,
+    SendMessageResponse,
     SessionListResponse,
     SessionSummary,
+    StopResponse,
     TextPart,
     TurnFailedReason,
     WebStateResponse,
 )
+from app.utils.identity import Identity
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SESSIONS_LIMIT = 50
 MAX_SESSIONS_LIMIT = 100
 DEFAULT_MESSAGES_LIMIT = 50
 MAX_MESSAGES_LIMIT = 200
 EXPORT_CONTENT_TYPE = "text/markdown; charset=utf-8"
+DEDUP_TTL_SECONDS = 10 * 60.0
+_DEDUP_MAX_ENTRIES = 10_000
+_COMMAND_NOT_ALLOWED_TEXT = "该命令请在 QQ 使用"
+_SESSION_CHANGED_NOTICE_TEXT = "当前活动会话已切换，消息未发送。"
+_INTERNAL_ERROR_NOTICE_TEXT = "处理时出了点问题，请稍后再试"
 
 _VALID_ORIGINS: dict[str, MessageOrigin] = {
     "web": "web",
@@ -50,11 +66,18 @@ _VALID_REASONS: dict[str, TurnFailedReason] = {r: r for r in TURN_FAILED_REASONS
 class WebChatError(Exception):
     """可映射为 HTTP 响应的网页聊天业务错误。"""
 
-    def __init__(self, status_code: int, error: str, message: str | None = None) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        error: str,
+        message: str | None = None,
+        extra: dict[str, object] | None = None,
+    ) -> None:
         super().__init__(message or error)
         self.status_code = status_code
         self.error = error
         self.message = message
+        self.extra = extra
 
 
 class SessionNotFoundError(WebChatError):
@@ -69,6 +92,94 @@ class ExportTooLargeError(WebChatError):
 
     def __init__(self, message: str | None = None) -> None:
         super().__init__(status_code=413, error="payload_too_large", message=message)
+
+
+class BusyError(WebChatError):
+    """用户锁已被占用（HTTP 409 busy）。"""
+
+    def __init__(self, running: RunningTurn | None = None, message: str | None = None) -> None:
+        super().__init__(
+            status_code=409,
+            error="busy",
+            message=message,
+            extra={"running": running.model_dump(mode="json") if running is not None else None},
+        )
+
+
+class SessionChangedError(WebChatError):
+    """请求的目标会话已不再是当前活动会话（HTTP 409 session_changed）。"""
+
+    def __init__(self, active_session_id: str | None, message: str | None = None) -> None:
+        super().__init__(
+            status_code=409,
+            error="session_changed",
+            message=message,
+            extra={"active_session_id": active_session_id},
+        )
+
+
+class CommandNotAllowedError(WebChatError):
+    """网页端拦截已注册的斜杠命令（HTTP 422 command_not_allowed）。"""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=422, error="command_not_allowed", message=_COMMAND_NOT_ALLOWED_TEXT)
+
+
+class ValidationChatError(WebChatError):
+    """业务参数校验失败（HTTP 422 validation_error）。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status_code=422, error="validation_error", message=message)
+
+
+@dataclass(frozen=True)
+class _DedupEntry:
+    session_id: str
+    client_msg_id: str
+    base_seq: int
+    expires_at: float
+
+
+_dedup_entries: dict[tuple[str, str], _DedupEntry] = {}
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+def _prune_dedup(now: float) -> None:
+    expired = [key for key, entry in _dedup_entries.items() if entry.expires_at <= now]
+    for key in expired:
+        _dedup_entries.pop(key, None)
+
+
+def _dedup_get(key: tuple[str, str], now: float) -> _DedupEntry | None:
+    _prune_dedup(now)
+    return _dedup_entries.get(key)
+
+
+def _dedup_put(key: tuple[str, str], entry: _DedupEntry, now: float) -> None:
+    _prune_dedup(now)
+    if key not in _dedup_entries and len(_dedup_entries) >= _DEDUP_MAX_ENTRIES:
+        oldest_key = next(iter(_dedup_entries))
+        _dedup_entries.pop(oldest_key, None)
+    _dedup_entries[key] = entry
+
+
+def _dedup_remove(key: tuple[str, str]) -> None:
+    _dedup_entries.pop(key, None)
+
+
+def reset_runtime_state() -> None:
+    """清理进程内去重缓存、后台任务引用与 Hub 状态（供单元测试隔离使用）。"""
+    _dedup_entries.clear()
+    _background_tasks.clear()
+    web_hub.reset_hub()
+
+
+def current_running_turn(uid: str) -> RunningTurn | None:
+    """将 chat_service.running_turn(uid) 转换为冻结契约模型（不含 started_at）。"""
+    rt = chat_service.running_turn(uid)
+    if rt is None:
+        return None
+    return RunningTurn(session_id=rt.session_id, elapsed_seconds=rt.elapsed_seconds, source=rt.source)
 
 
 @dataclass(frozen=True)
@@ -257,13 +368,7 @@ async def get_state(uid: str) -> WebStateResponse:
     """只读查询活动会话指针与运行中回合（cloud 无 HITL，不含 awaiting_approval）。"""
     store = session_store.get_store()
     active_sid = await asyncio.to_thread(store.peek_active_session_id, user_id=uid)
-    rt = chat_service.running_turn(uid)
-    running = (
-        RunningTurn(session_id=rt.session_id, elapsed_seconds=rt.elapsed_seconds, source=rt.source)
-        if rt is not None
-        else None
-    )
-    return WebStateResponse(active_session_id=active_sid, running=running)
+    return WebStateResponse(active_session_id=active_sid, running=current_running_turn(uid))
 
 
 async def list_sessions(uid: str, limit: int = DEFAULT_SESSIONS_LIMIT) -> SessionListResponse:
@@ -327,3 +432,130 @@ async def export_session(uid: str, session_id: str) -> ExportedSession:
         return ExportedSession(filename=filename, data=data)
 
     return await asyncio.to_thread(_build)
+
+
+async def create_session(uid: str, title: str = "") -> CreateSessionResponse:
+    """在用户锁内创建并激活新会话（锁忙抛 409 busy），成功后向该用户全部 SSE 连接广播 active_session。"""
+    try:
+        info = await chat_service.new_session(uid, title)
+    except chat_service.UserBusyError as exc:
+        raise BusyError(current_running_turn(uid)) from exc
+    web_hub.get_hub().emit_active_session(uid, info.id)
+    summary = _to_session_summary(info, active_session_id=info.id)
+    return CreateSessionResponse(session=summary, active_session_id=info.id)
+
+
+async def activate_session(uid: str, session_id: str) -> ActivateSessionResponse:
+    """在用户锁内切换活动会话（锁忙抛 409 busy，不存在/归档/越权抛 404），成功后广播 active_session。"""
+    try:
+        info = await chat_service.switch_session(uid, session_id)
+    except chat_service.UserBusyError as exc:
+        raise BusyError(current_running_turn(uid)) from exc
+    if info is None:
+        raise SessionNotFoundError()
+    web_hub.get_hub().emit_active_session(uid, info.id)
+    return ActivateSessionResponse(active_session_id=info.id)
+
+
+async def stop_session_turn(uid: str, session_id: str) -> StopResponse:
+    """仅当 running.session_id == session_id 时才中止回合，否则返回 idle。"""
+    status = await chat_service.stop_turn(uid, session_id=session_id)
+    return StopResponse(status=status)
+
+
+async def _run_web_message(identity: Identity, req: SendMessageRequest, dedup_key: tuple[str, str]) -> None:
+    """后台执行网页消息：调用 process_message 紧邻前同步二次 peek，finally 必重置 sink 与 source。"""
+    uid = identity.user_id
+    hub = web_hub.get_hub()
+    # 同步二次 peek 与 bind / 进入 process_message 之间不得有 await
+    active_sid = session_store.get_store().peek_active_session_id(user_id=uid)
+    if active_sid != req.session_id:
+        _dedup_remove(dedup_key)
+        hub.emit_notice(uid, req.session_id, _SESSION_CHANGED_NOTICE_TEXT, client_msg_id=req.client_msg_id)
+        return
+
+    async def _progress_sink(text: str) -> None:
+        hub.emit_progress(uid, req.session_id, text)
+
+    progress_token = chat_service.bind_progress_sink(_progress_sink)
+    source_token = chat_service.bind_turn_source("web")
+    try:
+        reply = await chat_service.process_message(req.text, None, identity=identity)
+        if reply is not None and not reply.persisted:
+            hub.emit_notice(uid, req.session_id, reply.text, client_msg_id=req.client_msg_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning(f"⚠️ [web_chat] 后台处理消息失败: {type(exc).__name__}", exc_info=True)
+        hub.emit_notice(uid, req.session_id, _INTERNAL_ERROR_NOTICE_TEXT, client_msg_id=req.client_msg_id)
+    finally:
+        chat_service.reset_turn_source(source_token)
+        chat_service.reset_progress_sink(progress_token)
+
+
+async def submit_message(identity: Identity, req: SendMessageRequest) -> SendMessageResponse:
+    """受理网页消息（去重查表位于鉴权+CSRF 之后、404/409 之前），并返回 202。"""
+    uid = identity.user_id
+    dedup_key = (uid, req.client_msg_id)
+    existing = _dedup_get(dedup_key, time.monotonic())
+    if existing is not None:
+        return SendMessageResponse(
+            session_id=existing.session_id,
+            client_msg_id=existing.client_msg_id,
+            base_seq=existing.base_seq,
+            duplicate=True,
+        )
+
+    if chat_commands.is_slash_command(req.text):
+        raise CommandNotAllowedError()
+    if not req.text.strip():
+        raise ValidationChatError("消息内容不能为空")
+
+    def _check_session() -> tuple[str, str | None, int]:
+        store = session_store.get_store()
+        if store.get_session(req.session_id, user_id=uid) is None:
+            return "not_found", None, 0
+        active_sid = store.peek_active_session_id(user_id=uid)
+        if active_sid != req.session_id:
+            return "session_changed", active_sid, 0
+        return "ok", active_sid, store.last_seq(req.session_id)
+
+    status, active_sid, base_seq = await asyncio.to_thread(_check_session)
+
+    # to_thread 让出事件循环后复查一次去重表，确保并发同 client_msg_id 只派发一次
+    existing = _dedup_get(dedup_key, time.monotonic())
+    if existing is not None:
+        return SendMessageResponse(
+            session_id=existing.session_id,
+            client_msg_id=existing.client_msg_id,
+            base_seq=existing.base_seq,
+            duplicate=True,
+        )
+
+    if status == "not_found":
+        raise SessionNotFoundError()
+    if status == "session_changed":
+        raise SessionChangedError(active_sid)
+    if chat_service.is_user_busy(uid):
+        raise BusyError(current_running_turn(uid))
+
+    now = time.monotonic()
+    _dedup_put(
+        dedup_key,
+        _DedupEntry(
+            session_id=req.session_id,
+            client_msg_id=req.client_msg_id,
+            base_seq=base_seq,
+            expires_at=now + DEDUP_TTL_SECONDS,
+        ),
+        now,
+    )
+    task = asyncio.create_task(_run_web_message(identity, req, dedup_key), name="web-chat-turn")
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return SendMessageResponse(
+        session_id=req.session_id,
+        client_msg_id=req.client_msg_id,
+        base_seq=base_seq,
+        duplicate=False,
+    )

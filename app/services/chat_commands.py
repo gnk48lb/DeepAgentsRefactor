@@ -60,6 +60,11 @@ def _parse_command(text: str) -> tuple[str, str] | None:
     return cmd, (parts[1].strip() if len(parts) > 1 else "")
 
 
+def is_slash_command(text: str) -> bool:
+    """判断文本是否为已注册的斜杠命令（与 _parse_command 口径一致；如 /etc/passwd 视为普通消息）。"""
+    return _parse_command(text) is not None
+
+
 async def _cmd_new(title: str, turn_start: float, identity: Identity) -> ChatReply:
     uid = identity.user_id
     store = session_store.get_store()

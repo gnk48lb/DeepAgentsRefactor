@@ -1,27 +1,37 @@
-"""网页认证与只读聊天 FastAPI 薄路由（纯 FastAPI，不 import nonebot，便于单测）。
+"""网页认证与聊天 FastAPI 薄路由（纯 FastAPI，不 import nonebot，便于单测）。
 
-接口契约（第 0 步 + 第 3 步只读接口，完整定义见 docs/web_api_v1.md）：
+接口契约（第 0 步 + 第 3–4 步，完整定义见 docs/web_api_v1.md）：
 - POST /api/login                         JSON {"code": "..."} -> 200 {"role"} + Set-Cookie；失败统一 401；限速 429
 - POST /api/logout                        删会话、清 cookie，幂等 200 {"ok": true}
 - GET  /api/me                            200 {"role": "owner" | "member"}（不返回 raw_id）；未登录 401，被封 403
 - GET  /api/state                         活动会话与运行态摘要（无 awaiting_approval / started_at）
 - GET  /api/sessions?limit=50             会话列表（脱敏：不含 user_id / archived_at）
+- POST /api/sessions                      用户锁内创建并激活新会话（201 / 409 busy）
+- POST /api/sessions/{sid}/activate       用户锁内切换活动会话（200 / 404 / 409 busy）
 - GET  /api/sessions/{sid}/messages       历史消息 before_seq 分页（白名单过滤）
 - GET  /api/sessions/{sid}/export         Markdown 附件下载（受 SESSION_EXPORT_MAX_BYTES 限制）
+- POST /api/stop                          按 session_id 作用域中止当前回合
+- POST /api/messages                      client_msg_id 10 分钟去重 + 后台执行（202）
 - GET  /、/app.js、/style.css             纯静态占位页（严格 CSP，无内联脚本）
 """
 
 import asyncio
 import ipaddress
+import json
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ValidationError
 
 from app import config
 from app.services import chat_service, web_auth, web_chat
+from app.services.web_contract import CreateSessionRequest, SendMessageRequest, StopRequest
 from app.utils.identity import Identity
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 _COOKIE_BASE_NAME = "gnk48_web"
 _MOUNTED_ATTR = "_gnk48_web_mounted"
@@ -106,9 +116,33 @@ def _require_ready() -> JSONResponse | None:
 
 def _web_chat_error_response(exc: web_chat.WebChatError) -> JSONResponse:
     payload: dict[str, object] = {"error": exc.error}
+    if exc.extra:
+        payload.update(exc.extra)
     if exc.message:
         payload["message"] = exc.message
     return _json(payload, status_code=exc.status_code)
+
+
+async def _parse_json_model(
+    request: Request,
+    model_cls: type[_ModelT],
+    *,
+    allow_empty: bool = False,
+) -> tuple[_ModelT | None, JSONResponse | None]:
+    raw = await request.body()
+    if allow_empty and not raw.strip():
+        data: object = {}
+    else:
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return None, _json({"error": "validation_error", "message": "请求体必须是合法 JSON 对象"}, status_code=422)
+    if not isinstance(data, dict):
+        return None, _json({"error": "validation_error", "message": "请求体必须是 JSON 对象"}, status_code=422)
+    try:
+        return model_cls.model_validate(data), None
+    except ValidationError:
+        return None, _json({"error": "validation_error", "message": "请求参数不合法"}, status_code=422)
 
 
 def _attachment_disposition(filename: str) -> str:
@@ -294,6 +328,80 @@ def build_router(
                 "Cache-Control": "no-store",
             },
         )
+
+    @router.post("/api/sessions")
+    async def api_create_session(request: Request) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        csrf_err = _check_csrf(request)
+        if csrf_err is not None:
+            return csrf_err
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        body, parse_err = await _parse_json_model(request, CreateSessionRequest, allow_empty=True)
+        if parse_err is not None or body is None:
+            return parse_err if parse_err is not None else _json({"error": "validation_error"}, status_code=422)
+        try:
+            data = await web_chat.create_session(identity.user_id, title=body.title)
+        except web_chat.WebChatError as exc:
+            return _web_chat_error_response(exc)
+        return _json(data.model_dump(mode="json"), status_code=201)
+
+    @router.post("/api/sessions/{sid}/activate")
+    async def api_activate_session(request: Request, sid: str) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        csrf_err = _check_csrf(request)
+        if csrf_err is not None:
+            return csrf_err
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        try:
+            data = await web_chat.activate_session(identity.user_id, sid)
+        except web_chat.WebChatError as exc:
+            return _web_chat_error_response(exc)
+        return _json(data.model_dump(mode="json"), status_code=200)
+
+    @router.post("/api/stop")
+    async def api_stop(request: Request) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        csrf_err = _check_csrf(request)
+        if csrf_err is not None:
+            return csrf_err
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        body, parse_err = await _parse_json_model(request, StopRequest)
+        if parse_err is not None or body is None:
+            return parse_err if parse_err is not None else _json({"error": "validation_error"}, status_code=422)
+        data = await web_chat.stop_session_turn(identity.user_id, body.session_id)
+        return _json(data.model_dump(mode="json"), status_code=200)
+
+    @router.post("/api/messages")
+    async def api_send_message(request: Request) -> JSONResponse:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        csrf_err = _check_csrf(request)
+        if csrf_err is not None:
+            return csrf_err
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        body, parse_err = await _parse_json_model(request, SendMessageRequest)
+        if parse_err is not None or body is None:
+            return parse_err if parse_err is not None else _json({"error": "validation_error"}, status_code=422)
+        try:
+            data = await web_chat.submit_message(identity, body)
+        except web_chat.WebChatError as exc:
+            return _web_chat_error_response(exc)
+        return _json(data.model_dump(mode="json"), status_code=202)
 
     for route_path, (filename, media_type) in _STATIC_FILES.items():
         router.add_api_route(

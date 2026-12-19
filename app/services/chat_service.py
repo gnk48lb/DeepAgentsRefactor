@@ -32,6 +32,7 @@ process_message 只负责“写入入站事件 + wake(session_id)”，wake 不�
 """
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 import time
@@ -152,6 +153,70 @@ def bind_progress_sink(sink):
 
 def reset_progress_sink(token) -> None:
     progress.reset_sink(token)
+
+
+class UserBusyError(Exception):
+    """用户锁已被占用（供网页写接口映射为 HTTP 409 busy）。"""
+
+
+def bind_turn_source(source: Literal["web", "qq"]) -> contextvars.Token:
+    """在调用 process_message 前标记回合来源（同 bind_progress_sink 范式，不改 process_message 签名）。"""
+    return chat_state._turn_source.set(source)
+
+
+def reset_turn_source(token: contextvars.Token) -> None:
+    try:
+        chat_state._turn_source.reset(token)
+    except (ValueError, RuntimeError):
+        chat_state._turn_source.set("chat")
+
+
+def is_user_busy(uid: str) -> bool:
+    """只读检查指定用户的锁是否正被占用（不为闲置用户创建锁对象）。"""
+    lock = _user_locks.get(uid)
+    return bool(lock is not None and lock.locked())
+
+
+async def stop_turn(uid: str, *, session_id: str | None = None) -> Literal["idle", "stopped", "timeout"]:
+    """中止指定用户当前运行中的回合；传入 session_id 时仅当正在运行的回合匹配该会话才中止。"""
+    handle = _current_turns.get(uid)
+    if handle is None or handle.task.done():
+        return "idle"
+    if session_id is not None and handle.session_id != session_id:
+        return "idle"
+    status, _killed = await _stop_current_turn(uid)
+    if status == "stopped":
+        return "stopped"
+    if status == "timeout":
+        return "timeout"
+    return "idle"
+
+
+async def new_session(uid: str, title: str = "") -> session_store.SessionInfo:
+    """在用户锁内创建并激活新会话；锁被占用时立即抛 UserBusyError，不排队不强杀在途回合。"""
+    lock = _user_lock(uid)
+    if lock.locked():
+        raise UserBusyError()
+    async with lock:
+        return await asyncio.to_thread(session_store.get_store().create_session, title, activate=True, user_id=uid)
+
+
+async def switch_session(uid: str, session_id: str) -> session_store.SessionInfo | None:
+    """在用户锁内切换活动会话；锁忙抛 UserBusyError，会话不存在/归档/越权返回 None。"""
+    lock = _user_lock(uid)
+    if lock.locked():
+        raise UserBusyError()
+    async with lock:
+
+        def _activate() -> session_store.SessionInfo | None:
+            store = session_store.get_store()
+            info = store.get_session(session_id, user_id=uid)
+            if info is None:
+                return None
+            store.set_active_session(session_id, user_id=uid)
+            return info
+
+        return await asyncio.to_thread(_activate)
 
 
 @dataclasses.dataclass(frozen=True)

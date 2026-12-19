@@ -424,6 +424,7 @@ async def _finalize_round(
             text=warning,
             images=[],
             awaiting_approval=True,
+            persisted=True,
         )
 
     final_text = _final_text_of(state_msgs)
@@ -462,9 +463,11 @@ async def _finalize_round(
             awaiting_approval=False,
             files=[OutgoingFile(f["name"], f["data"], f["mime"]) for f in round_files],
             atomic_files=False,
+            persisted=True,
         )
     return ChatReply(
         text=final_text,
         images=round_images,
         awaiting_approval=False,
+        persisted=True,
     )

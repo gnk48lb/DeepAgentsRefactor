@@ -27,6 +27,8 @@ class ChatReply:
     )  # [OutgoingFile]；改写回复文字时一律用 dataclasses.replace，别按位置重建，否则文件会悄悄丢掉
     # True：全部文件上传成功才发（/export 的语义，默认）；False：对话里交付的成品，能发几个发几个，失败的降级成一句提示（只有 _finalize_round 会设成 False）
     atomic_files: bool = True
+    # True：本轮结果已写入事件日志（只有 _finalize_round 的三处返回置 True）；非 persisted 回复由网页端经 notice 提示
+    persisted: bool = field(default=False, compare=False)
 
 
 _BLOCKED_TEXT = "你当前无法使用本机器人。"
