@@ -7,13 +7,17 @@
 """
 
 import asyncio
+import base64
+import binascii
 import logging
+import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from app import config
-from app.infra import session_store
+from app.infra import session_store, web_store
 from app.infra.session_store import SessionEvent, SessionInfo
 from app.services import chat_commands, chat_service, session_log, web_hub
 from app.services.web_contract import (
@@ -40,7 +44,9 @@ from app.services.web_contract import (
     TurnFailedReason,
     WebStateResponse,
 )
+from app.utils.files import sanitize_filename
 from app.utils.identity import Identity
+from app.utils.images import sniff_safe_image_mime
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +63,14 @@ _DEDUP_MAX_ENTRIES = 10_000
 _COMMAND_NOT_ALLOWED_TEXT = "该命令请在 QQ 使用"
 _SESSION_CHANGED_NOTICE_TEXT = "当前活动会话已切换，消息未发送。"
 _INTERNAL_ERROR_NOTICE_TEXT = "处理时出了点问题，请稍后再试"
+_DATA_URI_RE = re.compile(r"^data:image/[A-Za-z0-9.+-]+;base64,(.*)$", re.DOTALL | re.IGNORECASE)
+_IMAGE_EXT_BY_MIME: dict[str, str] = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+_MAX_OUTBOX_IMAGE_BYTES = 20 * 1024 * 1024
 
 _VALID_ORIGINS: dict[str, MessageOrigin] = {
     "web": "web",
@@ -134,6 +148,38 @@ class ValidationChatError(WebChatError):
 
     def __init__(self, message: str) -> None:
         super().__init__(status_code=422, error="validation_error", message=message)
+
+
+class UnsupportedMediaTypeError(WebChatError):
+    """媒体类型或文件魔数不符合要求（HTTP 415 unsupported_media_type）。"""
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(status_code=415, error="unsupported_media_type", message=message)
+
+
+class PayloadTooLargeError(WebChatError):
+    """上传内容超过大小上限（HTTP 413 payload_too_large）。"""
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(status_code=413, error="payload_too_large", message=message)
+
+
+@dataclass(frozen=True)
+class UploadedImage:
+    """流式解析后待校验的网页上传图片（字节不进入去重缓存）。"""
+
+    filename: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class DownloadArtifact:
+    """经鉴权与真实魔数校验后的安全下载产物。"""
+
+    filename: str
+    data: bytes
+    media_type: str
+    inline: bool
 
 
 @dataclass(frozen=True)
@@ -273,28 +319,58 @@ def map_event_to_message(ev: SessionEvent) -> Message:
 
     if ev.type == "assistant_message":
         text = str(payload.get("text") or "")
+        origin = _safe_origin(payload.get("origin"))
         parts = []
         if text:
             parts.append(TextPart(text=text, format="markdown"))
-        image_count = _safe_int(payload.get("image_count"), default=0, minimum=0)
-        if image_count > 0:
-            # v1 只读历史步尚未落盘网页助手产物，按契约用 qq_only 占位
-            parts.append(ImagePart(artifact_id=None, count=image_count, qq_only=True, alt="仅 QQ 可见"))
-        raw_files = payload.get("file_names")
-        if isinstance(raw_files, (list, tuple)):
-            for raw_name in raw_files:
-                name = str(raw_name or "").strip()
-                if name:
+        raw_artifacts = payload.get("artifacts")
+        has_artifacts = False
+        if isinstance(raw_artifacts, (list, tuple)):
+            for item in raw_artifacts:
+                if not isinstance(item, dict):
+                    continue
+                aid = item.get("artifact_id")
+                kind = item.get("kind")
+                if not isinstance(aid, str) or not aid or kind not in ("image", "file"):
+                    continue
+                has_artifacts = True
+                art_name = sanitize_filename(item.get("name") or ("image" if kind == "image" else "file"))
+                if kind == "image":
+                    parts.append(ImagePart(artifact_id=aid, count=1, qq_only=False, alt=art_name))
+                else:
+                    art_mime = item.get("mime")
+                    mime_str = art_mime if isinstance(art_mime, str) and art_mime else None
+                    art_size = _safe_optional_nonneg_int(item.get("size"))
                     parts.append(
                         FilePart(
-                            name=name,
-                            size=None,
-                            mime=None,
-                            artifact_id=None,
-                            qq_only=True,
+                            name=art_name,
+                            size=art_size,
+                            mime=mime_str,
+                            artifact_id=aid,
+                            qq_only=False,
                             direction="download",
                         )
                     )
+        if not has_artifacts and origin != "web":
+            # QQ 发起的历史回合不落盘到网页产物库，按契约用 qq_only 占位
+            image_count = _safe_int(payload.get("image_count"), default=0, minimum=0)
+            if image_count > 0:
+                parts.append(ImagePart(artifact_id=None, count=image_count, qq_only=True, alt="仅 QQ 可见"))
+            raw_files = payload.get("file_names")
+            if isinstance(raw_files, (list, tuple)):
+                for raw_name in raw_files:
+                    name = str(raw_name or "").strip()
+                    if name:
+                        parts.append(
+                            FilePart(
+                                name=name,
+                                size=None,
+                                mime=None,
+                                artifact_id=None,
+                                qq_only=True,
+                                direction="download",
+                            )
+                        )
         if not parts:
             parts.append(TextPart(text="", format="markdown"))
         return Message(
@@ -303,7 +379,7 @@ def map_event_to_message(ev: SessionEvent) -> Message:
             type="assistant_message",
             role="assistant",
             parts=parts,
-            origin=_safe_origin(payload.get("origin")),
+            origin=origin,
         )
 
     if ev.type == "scheduled_push":
@@ -467,7 +543,167 @@ async def stop_session_turn(uid: str, session_id: str) -> StopResponse:
     return StopResponse(status=status)
 
 
-async def _run_web_message(identity: Identity, req: SendMessageRequest, dedup_key: tuple[str, str]) -> None:
+def _decode_outbox_image(item: Any) -> tuple[bytes, str] | None:
+    if not isinstance(item, dict):
+        return None
+    image_obj = item.get("image_url")
+    url = image_obj.get("url") if isinstance(image_obj, dict) else None
+    if not isinstance(url, str):
+        return None
+    m = _DATA_URI_RE.match(url.strip())
+    if m is None:
+        return None
+    payload = m.group(1)
+    if len(payload) > _MAX_OUTBOX_IMAGE_BYTES // 3 * 4 + 8:
+        return None
+    try:
+        data = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not data or len(data) > _MAX_OUTBOX_IMAGE_BYTES:
+        return None
+    sniffed = sniff_safe_image_mime(data)
+    return data, (sniffed if sniffed is not None else "application/octet-stream")
+
+
+class _WebArtifactSink:
+    """绑定在网页回合上下文里的助手产物落盘钩子（QQ/定时回合不绑定）。"""
+
+    async def save_outputs(
+        self,
+        session_id: str,
+        user_id: str,
+        round_images: Sequence[Any],
+        round_files: Sequence[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        def _persist() -> list[web_store.WebArtifact]:
+            wstore = web_store.get_web_store()
+            saved: list[web_store.WebArtifact] = []
+            for idx, item in enumerate(round_images, start=1):
+                decoded = _decode_outbox_image(item)
+                if decoded is None:
+                    continue
+                raw, mime = decoded
+                ext = _IMAGE_EXT_BY_MIME.get(mime)
+                kind: Literal["image", "file"] = "image" if ext is not None else "file"
+                name = f"image_{idx}{ext}" if ext is not None else f"image_{idx}.bin"
+                try:
+                    saved.append(
+                        wstore.save_artifact(
+                            user_id=user_id,
+                            session_id=session_id,
+                            kind=kind,
+                            name=name,
+                            mime=mime,
+                            data=raw,
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning(f"⚠️ [web_artifacts] 保存助手图片失败（非致命）: {type(exc).__name__}")
+            for file_item in round_files:
+                if not isinstance(file_item, dict):
+                    continue
+                raw_data = file_item.get("data")
+                if not isinstance(raw_data, (bytes, bytearray)) or not raw_data:
+                    continue
+                data = bytes(raw_data)
+                clean_name = sanitize_filename(file_item.get("name"))
+                sniffed = sniff_safe_image_mime(data)
+                stored_mime = sniffed if sniffed is not None else "application/octet-stream"
+                try:
+                    saved.append(
+                        wstore.save_artifact(
+                            user_id=user_id,
+                            session_id=session_id,
+                            kind="file",
+                            name=clean_name,
+                            mime=stored_mime,
+                            data=data,
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning(f"⚠️ [web_artifacts] 保存助手文件失败（非致命）: {type(exc).__name__}")
+            try:
+                expired_cnt, total_bytes = wstore.artifact_quota_state()
+                if expired_cnt > 0 or total_bytes > web_store.ARTIFACT_MAX_TOTAL_BYTES:
+                    wstore.cleanup_artifacts()
+            except Exception as exc:
+                logger.warning(f"⚠️ [web_artifacts] 清理过期/超配额产物失败（非致命）: {type(exc).__name__}")
+            return saved
+
+        saved_items = await asyncio.to_thread(_persist)
+        hub = web_hub.get_hub()
+        descriptors: list[dict[str, Any]] = []
+        for art in saved_items:
+            hub.emit_artifact(
+                user_id,
+                session_id,
+                artifact_id=art.artifact_id,
+                kind=art.kind,
+                name=art.name,
+                mime=art.mime,
+                size=art.size,
+            )
+            descriptors.append(
+                {
+                    "artifact_id": art.artifact_id,
+                    "kind": art.kind,
+                    "name": art.name,
+                    "mime": art.mime,
+                    "size": art.size,
+                }
+            )
+        return descriptors
+
+    async def bind_seq(self, artifact_ids: Sequence[str], event_seq: int) -> None:
+        await asyncio.to_thread(web_store.get_web_store().bind_artifact_event_seq, artifact_ids, event_seq)
+
+
+async def get_download_artifact(uid: str, artifact_id: str) -> DownloadArtifact:
+    """鉴权与魔数复检后返回安全下载载荷（非法 ID、跨用户、归档、过期、缺失统一 404）。"""
+    if not web_store.is_valid_artifact_id(artifact_id):
+        raise SessionNotFoundError()
+
+    def _load() -> DownloadArtifact:
+        now = time.time()
+        wstore = web_store.get_web_store()
+        art = wstore.get_artifact(artifact_id)
+        if art is None or art.user_id != uid or art.expires_at <= now:
+            raise SessionNotFoundError()
+        if session_store.get_store().get_session(art.session_id, user_id=uid) is None:
+            raise SessionNotFoundError()
+        data = wstore.read_artifact_bytes(artifact_id)
+        if data is None:
+            raise SessionNotFoundError()
+        try:
+            wstore.touch_artifact_access(artifact_id, now=now)
+        except Exception as exc:
+            logger.warning(f"⚠️ [web_artifacts] 更新产物访问时间失败（非致命）: {type(exc).__name__}")
+        # 下载时一律重新按真实魔数嗅探，不轻信数据库 MIME 或扩展名
+        sniffed = sniff_safe_image_mime(data)
+        if sniffed is not None:
+            media_type = sniffed
+            inline = True
+        else:
+            media_type = "application/octet-stream"
+            inline = False
+        return DownloadArtifact(
+            filename=sanitize_filename(art.name),
+            data=data,
+            media_type=media_type,
+            inline=inline,
+        )
+
+    return await asyncio.to_thread(_load)
+
+
+async def _run_web_message(
+    identity: Identity,
+    req: SendMessageRequest,
+    dedup_key: tuple[str, str],
+    *,
+    image_data_uris: tuple[str, ...] = (),
+) -> None:
     """后台执行网页消息：调用 process_message 紧邻前同步二次 peek，finally 必重置 sink 与 source。"""
     uid = identity.user_id
     hub = web_hub.get_hub()
@@ -483,8 +719,10 @@ async def _run_web_message(identity: Identity, req: SendMessageRequest, dedup_ke
 
     progress_token = chat_service.bind_progress_sink(_progress_sink)
     source_token = chat_service.bind_turn_source("web")
+    artifact_token = chat_service.bind_artifact_sink(_WebArtifactSink())
     try:
-        reply = await chat_service.process_message(req.text, None, identity=identity)
+        images_arg = list(image_data_uris) if image_data_uris else None
+        reply = await chat_service.process_message(req.text, images_arg, identity=identity)
         if reply is not None and not reply.persisted:
             hub.emit_notice(uid, req.session_id, reply.text, client_msg_id=req.client_msg_id)
     except asyncio.CancelledError:
@@ -493,11 +731,41 @@ async def _run_web_message(identity: Identity, req: SendMessageRequest, dedup_ke
         logger.warning(f"⚠️ [web_chat] 后台处理消息失败: {type(exc).__name__}", exc_info=True)
         hub.emit_notice(uid, req.session_id, _INTERNAL_ERROR_NOTICE_TEXT, client_msg_id=req.client_msg_id)
     finally:
+        chat_service.reset_artifact_sink(artifact_token)
         chat_service.reset_turn_source(source_token)
         chat_service.reset_progress_sink(progress_token)
 
 
-async def submit_message(identity: Identity, req: SendMessageRequest) -> SendMessageResponse:
+def _validate_uploaded_images(
+    images: Sequence[UploadedImage], *, max_image_bytes: int | None = None
+) -> tuple[str, ...]:
+    if not images:
+        return ()
+    max_count = config.QQ_IMAGE_MAX_PER_MESSAGE
+    if len(images) > max_count:
+        raise ValidationChatError(f"一次最多发送 {max_count} 张图片，请分开发送。")
+    per_limit = (config.QQ_IMAGE_MAX_MB * 1024 * 1024) if max_image_bytes is None else max(1, int(max_image_bytes))
+    data_uris: list[str] = []
+    for img in images:
+        if not img.data:
+            raise UnsupportedMediaTypeError("图片内容为空或格式不支持")
+        if len(img.data) > per_limit:
+            raise PayloadTooLargeError("单张图片超过大小上限")
+        mime = sniff_safe_image_mime(img.data)
+        if mime is None:
+            raise UnsupportedMediaTypeError("仅支持 PNG、JPEG、GIF、WEBP 图片")
+        encoded = base64.b64encode(img.data).decode("ascii")
+        data_uris.append(f"data:{mime};base64,{encoded}")
+    return tuple(data_uris)
+
+
+async def submit_message(
+    identity: Identity,
+    req: SendMessageRequest,
+    *,
+    images: Sequence[UploadedImage] = (),
+    max_image_bytes: int | None = None,
+) -> SendMessageResponse:
     """受理网页消息（去重查表位于鉴权+CSRF 之后、404/409 之前），并返回 202。"""
     uid = identity.user_id
     dedup_key = (uid, req.client_msg_id)
@@ -512,8 +780,9 @@ async def submit_message(identity: Identity, req: SendMessageRequest) -> SendMes
 
     if chat_commands.is_slash_command(req.text):
         raise CommandNotAllowedError()
-    if not req.text.strip():
+    if not req.text.strip() and not images:
         raise ValidationChatError("消息内容不能为空")
+    image_data_uris = _validate_uploaded_images(images, max_image_bytes=max_image_bytes)
 
     def _check_session() -> tuple[str, str | None, int]:
         store = session_store.get_store()
@@ -554,7 +823,10 @@ async def submit_message(identity: Identity, req: SendMessageRequest) -> SendMes
         ),
         now,
     )
-    task = asyncio.create_task(_run_web_message(identity, req, dedup_key), name="web-chat-turn")
+    task = asyncio.create_task(
+        _run_web_message(identity, req, dedup_key, image_data_uris=image_data_uris),
+        name="web-chat-turn",
+    )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return SendMessageResponse(

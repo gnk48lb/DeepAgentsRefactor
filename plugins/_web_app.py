@@ -10,8 +10,9 @@
 - POST /api/sessions/{sid}/activate       用户锁内切换活动会话（200 / 404 / 409 busy）
 - GET  /api/sessions/{sid}/messages       历史消息 before_seq 分页（白名单过滤）
 - GET  /api/sessions/{sid}/export         Markdown 附件下载（受 SESSION_EXPORT_MAX_BYTES 限制）
+- GET  /api/files/{artifact_id}           安全产物下载（魔数决定 inline/attachment + sandbox CSP + nosniff + no-store）
 - POST /api/stop                          按 session_id 作用域中止当前回合
-- POST /api/messages                      client_msg_id 10 分钟去重 + 后台执行（202）
+- POST /api/messages                      JSON / multipart 流式限长图片上传 + client_msg_id 10 分钟去重（202）
 - GET  /api/sessions/{sid}/stream         真实 SSE 会话流（hello、补推、turn_start/end、15s 心跳复查）
 - GET  /、/app.js、/style.css             纯静态占位页（严格 CSP，无内联脚本）
 """
@@ -27,6 +28,9 @@ from urllib.parse import quote, urlsplit
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
+from python_multipart import MultipartParser
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import parse_options_header
 
 from app import config
 from app.services import chat_service, web_auth, web_chat, web_hub
@@ -46,6 +50,10 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 _COOKIE_BASE_NAME = "gnk48_web"
 _MOUNTED_ATTR = "_gnk48_web_mounted"
 _MAX_CODE_INPUT_LEN = 64
+_MULTIPART_OVERHEAD_BYTES = 256 * 1024
+_MAX_TEXT_FIELD_BYTES = 64 * 1024
+_MAX_CONTROL_FIELD_BYTES = 256
+_MAX_BOUNDARY_BYTES = 200
 _DEFAULT_STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
 
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
@@ -160,8 +168,13 @@ async def _parse_json_model(
         return None, _json({"error": "validation_error", "message": "请求参数不合法"}, status_code=422)
 
 
+def _disposition(filename: str, *, inline: bool = False) -> str:
+    mode = "inline" if inline else "attachment"
+    return f"{mode}; filename*=UTF-8''{quote(filename, safe='')}"
+
+
 def _attachment_disposition(filename: str) -> str:
-    return f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
+    return _disposition(filename, inline=False)
 
 
 def _parse_nonneg_int(raw: str | None) -> int | None:
@@ -182,15 +195,18 @@ def _format_sse(event: str, data: dict[str, object], *, event_id: int | None = N
     return f"{prefix}event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _check_csrf(request: Request) -> JSONResponse | None:
-    """所有 POST 请求校验 Content-Type: application/json 与 Origin/Host 同源。
+class _MultipartTooLarge(Exception):
+    pass
 
-    拒绝缺失或 null 的 Origin；WEB_COOKIE_SECURE=true 时要求 Origin scheme 为 https。
-    """
-    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-    if content_type != "application/json":
-        return _json({"error": "unsupported_media_type"}, status_code=415)
 
+class _MultipartInvalid(Exception):
+    def __init__(self, message: str = "上传表单不合法") -> None:
+        super().__init__(message)
+        self.message = message
+
+
+def _check_origin(request: Request) -> JSONResponse | None:
+    """校验 Origin 与 Host 同源且拒绝缺失/null Origin；WEB_COOKIE_SECURE=true 时强制 https。"""
     origin = (request.headers.get("origin") or "").strip()
     if not origin or origin.lower() == "null":
         return _json({"error": "forbidden"}, status_code=403)
@@ -215,6 +231,183 @@ def _check_csrf(request: Request) -> JSONResponse | None:
     return None
 
 
+def _check_csrf(request: Request) -> JSONResponse | None:
+    """所有 JSON POST 请求校验 Content-Type: application/json 与 Origin/Host 同源。"""
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return _json({"error": "unsupported_media_type"}, status_code=415)
+    return _check_origin(request)
+
+
+def _check_message_csrf(request: Request) -> tuple[Literal["json", "multipart"] | None, JSONResponse | None]:
+    """POST /api/messages 支持 application/json 与 multipart/form-data，并复用相同 Origin/Host/scheme 校验。"""
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type == "application/json":
+        mode: Literal["json", "multipart"] = "json"
+    elif content_type == "multipart/form-data":
+        mode = "multipart"
+    else:
+        return None, _json({"error": "unsupported_media_type"}, status_code=415)
+    origin_err = _check_origin(request)
+    if origin_err is not None:
+        return None, origin_err
+    return mode, None
+
+
+async def _parse_multipart_message(
+    request: Request,
+    *,
+    max_body_bytes: int,
+    max_image_bytes: int,
+    max_images: int,
+) -> tuple[SendMessageRequest | None, list[web_chat.UploadedImage], JSONResponse | None]:
+    """流式分块解析 POST /api/messages 的 multipart/form-data，超限立即返回 413。"""
+    declared = (request.headers.get("content-length") or "").strip()
+    if declared.isdigit() and int(declared) > max_body_bytes:
+        return None, [], _json({"error": "payload_too_large"}, status_code=413)
+
+    _, options = parse_options_header(request.headers.get("content-type") or "")
+    boundary = options.get(b"boundary") or b""
+    if not boundary or len(boundary) > _MAX_BOUNDARY_BYTES:
+        return (
+            None,
+            [],
+            _json({"error": "validation_error", "message": "缺少合法的 multipart boundary"}, status_code=422),
+        )
+
+    fields: dict[str, bytearray] = {}
+    images: list[web_chat.UploadedImage] = []
+    max_parts = max_images + 3
+    part_count = 0
+    cur_headers: dict[bytes, bytes] = {}
+    cur_header_field = bytearray()
+    cur_header_value = bytearray()
+    cur_field_name: str | None = None
+    cur_filename: str = ""
+    cur_is_image = False
+    cur_buf = bytearray()
+
+    def _on_part_begin() -> None:
+        nonlocal part_count, cur_headers, cur_header_field, cur_header_value
+        nonlocal cur_field_name, cur_filename, cur_is_image, cur_buf
+        part_count += 1
+        if part_count > max_parts:
+            raise _MultipartInvalid("上传字段数量超过上限")
+        cur_headers = {}
+        cur_header_field = bytearray()
+        cur_header_value = bytearray()
+        cur_field_name = None
+        cur_filename = ""
+        cur_is_image = False
+        cur_buf = bytearray()
+
+    def _on_header_field(data: bytes, start: int, end: int) -> None:
+        cur_header_field.extend(data[start:end])
+
+    def _on_header_value(data: bytes, start: int, end: int) -> None:
+        cur_header_value.extend(data[start:end])
+
+    def _on_header_end() -> None:
+        key = bytes(cur_header_field).strip().lower()
+        cur_headers[key] = bytes(cur_header_value).strip()
+        cur_header_field.clear()
+        cur_header_value.clear()
+
+    def _on_headers_finished() -> None:
+        nonlocal cur_field_name, cur_filename, cur_is_image
+        disp_raw = cur_headers.get(b"content-disposition", b"")
+        disp, params = parse_options_header(disp_raw)
+        if disp != b"form-data":
+            raise _MultipartInvalid("不支持的表单段类型")
+        try:
+            name = (params.get(b"name") or b"").decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise _MultipartInvalid("表单字段名编码不合法") from exc
+        has_filename = b"filename" in params or b"filename*" in params
+        if name == "images":
+            if len(images) >= max_images:
+                raise _MultipartInvalid(f"一次最多发送 {max_images} 张图片，请分开发送。")
+            cur_field_name = name
+            cur_is_image = True
+            cur_filename = (params.get(b"filename") or b"image").decode("utf-8", errors="replace")
+        elif name in ("session_id", "client_msg_id", "text"):
+            if has_filename:
+                raise _MultipartInvalid("控制字段不能作为文件上传")
+            if name in fields:
+                raise _MultipartInvalid("表单字段重复")
+            cur_field_name = name
+            cur_is_image = False
+            cur_filename = ""
+        else:
+            raise _MultipartInvalid("包含不允许的表单字段")
+
+    def _on_part_data(data: bytes, start: int, end: int) -> None:
+        chunk_len = end - start
+        if chunk_len <= 0:
+            return
+        if cur_is_image:
+            if len(cur_buf) + chunk_len > max_image_bytes:
+                raise _MultipartTooLarge()
+        else:
+            limit = _MAX_TEXT_FIELD_BYTES if cur_field_name == "text" else _MAX_CONTROL_FIELD_BYTES
+            if len(cur_buf) + chunk_len > limit:
+                raise _MultipartInvalid("表单字段长度超过上限")
+        cur_buf.extend(data[start:end])
+
+    def _on_part_end() -> None:
+        if cur_is_image:
+            images.append(web_chat.UploadedImage(filename=cur_filename, data=bytes(cur_buf)))
+        elif cur_field_name is not None:
+            fields[cur_field_name] = bytearray(cur_buf)
+
+    parser = MultipartParser(
+        boundary,
+        callbacks={
+            "on_part_begin": _on_part_begin,
+            "on_header_field": _on_header_field,
+            "on_header_value": _on_header_value,
+            "on_header_end": _on_header_end,
+            "on_headers_finished": _on_headers_finished,
+            "on_part_data": _on_part_data,
+            "on_part_end": _on_part_end,
+        },
+        max_size=max_body_bytes,
+        max_header_count=8,
+        max_header_size=4224,
+    )
+
+    total_bytes = 0
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total_bytes += len(chunk)
+            if total_bytes > max_body_bytes:
+                return None, [], _json({"error": "payload_too_large"}, status_code=413)
+            parser.write(chunk)
+        parser.finalize()
+    except _MultipartTooLarge:
+        return None, [], _json({"error": "payload_too_large"}, status_code=413)
+    except _MultipartInvalid as exc:
+        return None, [], _json({"error": "validation_error", "message": exc.message}, status_code=422)
+    except MultipartParseError:
+        return None, [], _json({"error": "validation_error", "message": "上传表单格式错误"}, status_code=422)
+
+    try:
+        payload = {
+            "session_id": bytes(fields.get("session_id", b"")).decode("utf-8"),
+            "client_msg_id": bytes(fields.get("client_msg_id", b"")).decode("utf-8"),
+            "text": bytes(fields.get("text", b"")).decode("utf-8"),
+        }
+    except UnicodeDecodeError:
+        return None, [], _json({"error": "validation_error", "message": "表单字段必须是合法 UTF-8"}, status_code=422)
+    try:
+        req_model = SendMessageRequest.model_validate(payload)
+    except ValidationError:
+        return None, [], _json({"error": "validation_error", "message": "请求参数不合法"}, status_code=422)
+    return req_model, images, None
+
+
 def _make_static_handler(file_path: Path, media_type: str):
     def _serve() -> Response:
         return Response(content=file_path.read_bytes(), media_type=media_type, headers=_PAGE_HEADERS)
@@ -228,6 +421,8 @@ def build_router(
     static_dir: Path | None = None,
     sse_poll_interval: float | None = None,
     sse_ping_interval: float | None = None,
+    max_upload_bytes: int | None = None,
+    max_image_bytes: int | None = None,
 ) -> APIRouter:
     router = APIRouter()
     rate_limiter = limiter if limiter is not None else web_auth.LoginRateLimiter()
@@ -366,6 +561,29 @@ def build_router(
             },
         )
 
+    @router.get("/api/files/{artifact_id}")
+    async def api_file_download(request: Request, artifact_id: str) -> Response:
+        identity, err = await _require_identity(request)
+        if err is not None or identity is None:
+            return err if err is not None else _unauthorized()
+        not_ready = _require_ready()
+        if not_ready is not None:
+            return not_ready
+        try:
+            art = await web_chat.get_download_artifact(identity.user_id, artifact_id)
+        except web_chat.WebChatError as exc:
+            return _web_chat_error_response(exc)
+        return Response(
+            content=art.data,
+            media_type=art.media_type,
+            headers={
+                "Content-Disposition": _disposition(art.filename, inline=art.inline),
+                "Content-Security-Policy": "sandbox",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
     @router.post("/api/sessions")
     async def api_create_session(request: Request) -> JSONResponse:
         identity, err = await _require_identity(request)
@@ -425,17 +643,38 @@ def build_router(
         identity, err = await _require_identity(request)
         if err is not None or identity is None:
             return err if err is not None else _unauthorized()
-        csrf_err = _check_csrf(request)
-        if csrf_err is not None:
-            return csrf_err
+        mode, csrf_err = _check_message_csrf(request)
+        if csrf_err is not None or mode is None:
+            return csrf_err if csrf_err is not None else _json({"error": "unsupported_media_type"}, status_code=415)
         not_ready = _require_ready()
         if not_ready is not None:
             return not_ready
-        body, parse_err = await _parse_json_model(request, SendMessageRequest)
-        if parse_err is not None or body is None:
-            return parse_err if parse_err is not None else _json({"error": "validation_error"}, status_code=422)
+        images: list[web_chat.UploadedImage] = []
+        per_image_limit: int | None = None
+        if mode == "json":
+            body, parse_err = await _parse_json_model(request, SendMessageRequest)
+            if parse_err is not None or body is None:
+                return parse_err if parse_err is not None else _json({"error": "validation_error"}, status_code=422)
+        else:
+            max_images = config.QQ_IMAGE_MAX_PER_MESSAGE
+            per_image_limit = (
+                (config.QQ_IMAGE_MAX_MB * 1024 * 1024) if max_image_bytes is None else max(1, int(max_image_bytes))
+            )
+            body_limit = (
+                (max_images * per_image_limit + _MULTIPART_OVERHEAD_BYTES)
+                if max_upload_bytes is None
+                else max(1, int(max_upload_bytes))
+            )
+            body, images, parse_err = await _parse_multipart_message(
+                request,
+                max_body_bytes=body_limit,
+                max_image_bytes=per_image_limit,
+                max_images=max_images,
+            )
+            if parse_err is not None or body is None:
+                return parse_err if parse_err is not None else _json({"error": "validation_error"}, status_code=422)
         try:
-            data = await web_chat.submit_message(identity, body)
+            data = await web_chat.submit_message(identity, body, images=images, max_image_bytes=per_image_limit)
         except web_chat.WebChatError as exc:
             return _web_chat_error_response(exc)
         return _json(data.model_dump(mode="json"), status_code=202)
@@ -575,6 +814,8 @@ def mount_routes(
     static_dir: Path | None = None,
     sse_poll_interval: float | None = None,
     sse_ping_interval: float | None = None,
+    max_upload_bytes: int | None = None,
+    max_image_bytes: int | None = None,
 ) -> bool:
     """幂等挂载网页认证路由与静态占位页；已挂载过则返回 False。"""
     if getattr(app.state, _MOUNTED_ATTR, False):
@@ -585,6 +826,8 @@ def mount_routes(
             static_dir=static_dir,
             sse_poll_interval=sse_poll_interval,
             sse_ping_interval=sse_ping_interval,
+            max_upload_bytes=max_upload_bytes,
+            max_image_bytes=max_image_bytes,
         )
     )
     setattr(app.state, _MOUNTED_ATTR, True)
@@ -597,6 +840,8 @@ def build_app(
     static_dir: Path | None = None,
     sse_poll_interval: float | None = None,
     sse_ping_interval: float | None = None,
+    max_upload_bytes: int | None = None,
+    max_image_bytes: int | None = None,
 ) -> FastAPI:
     """构建独立 FastAPI 应用（关闭全部文档端点），供离线单测直接挂载调用。"""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -606,5 +851,7 @@ def build_app(
         static_dir=static_dir,
         sse_poll_interval=sse_poll_interval,
         sse_ping_interval=sse_ping_interval,
+        max_upload_bytes=max_upload_bytes,
+        max_image_bytes=max_image_bytes,
     )
     return app

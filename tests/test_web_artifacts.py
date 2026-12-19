@@ -1,24 +1,41 @@
 """网页产物存储（web_artifacts）、魔数嗅探、TTL/LRU 清理与回合作业钩子单测（原生 pytest，共享道）。"""
 
+import ast
 import asyncio
+import base64
 import contextvars
+import inspect
+import json
 import os
 import sqlite3
 import time
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from langchain_core.messages import AIMessage, HumanMessage
 from PIL import Image
 
+from app import config
 from app.infra import session_store, web_store
 from app.infra.session_store import SessionStore
 from app.infra.web_store import ARTIFACT_TTL_SECONDS, WebStore, is_valid_artifact_id
-from app.runtime import outbox
-from app.services import chat_round, chat_service, web_hub
-from app.services.web_contract import ArtifactEvent
+from app.runtime import outbox, progress
+from app.services import chat_commands, chat_round, chat_service, web_auth, web_chat, web_hub
+from app.services.chat_types import ChatReply
+from app.services.web_contract import ArtifactEvent, MessageListResponse, SendMessageResponse
 from app.utils.images import sniff_safe_image_mime
+from plugins import _web_app
+
+ROOT = Path(__file__).resolve().parent.parent
+OWNER_OID = "OWNEROPENID00001"
+MEMBER_A_OID = "MEMBEROPENID0001"
+MEMBER_B_OID = "MEMBEROPENID0002"
+HOST = "bot.example.test"
+HTTPS_ORIGIN = f"https://{HOST}"
 
 
 def _make_image_bytes(fmt: str, size: tuple[int, int] = (8, 8), color: tuple[int, int, int] = (40, 120, 200)) -> bytes:
@@ -329,3 +346,594 @@ def test_finalize_round_artifact_sink_only_affects_web_turns(tmp_path):
         web_store.close_web_store()
         s.close()
         w.close()
+
+
+# ── Part 2: 下载安全头、网页产物闭环、流式上传 413 与静态守卫 ─────────
+
+
+@pytest.fixture
+def web_env(tmp_path, monkeypatch):
+    w = WebStore(str(tmp_path / "web.db"))
+    s = SessionStore(str(tmp_path / "sessions.db"))
+    web_store.set_web_store(w)
+    session_store.set_store(s)
+    web_chat.reset_runtime_state()
+    monkeypatch.setattr(config, "OWNER_USER_IDS", frozenset({OWNER_OID}))
+    monkeypatch.setattr(config, "DEPLOY_MODE", "cloud")
+    monkeypatch.setattr(config, "WEB_ENABLED", True)
+    monkeypatch.setattr(config, "WEB_COOKIE_SECURE", True)
+    monkeypatch.setattr(config, "WEB_TRUST_PROXY", False)
+    monkeypatch.setattr(chat_service.chat_state, "_initialized", True)
+    saved_locks = dict(chat_service.chat_state._user_locks)
+    saved_turns = dict(chat_service.chat_state._current_turns)
+    chat_service.chat_state._user_locks.clear()
+    chat_service.chat_state._current_turns.clear()
+    try:
+        yield w, s
+    finally:
+        for t in list(web_chat._background_tasks):
+            t.cancel()
+        web_chat.reset_runtime_state()
+        chat_service.chat_state._user_locks.clear()
+        chat_service.chat_state._user_locks.update(saved_locks)
+        chat_service.chat_state._current_turns.clear()
+        chat_service.chat_state._current_turns.update(saved_turns)
+        web_store.close_web_store()
+        session_store.close_store()
+        w.close()
+        s.close()
+
+
+def _login_cookie(oid: str) -> dict[str, str]:
+    code = web_auth.issue_login_code(oid)
+    assert code is not None
+    result = web_auth.redeem_login_code(code)
+    assert result is not None
+    return {_web_app.cookie_name(): result.token}
+
+
+def _client(app: FastAPI, cookies: dict[str, str] | None = None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=HTTPS_ORIGIN,
+        cookies=cookies or {},
+    )
+
+
+def _csrf_headers(origin: str | None = HTTPS_ORIGIN) -> dict[str, str]:
+    headers = {"Host": HOST}
+    if origin is not None:
+        headers["Origin"] = origin
+    return headers
+
+
+def _build_multipart_body(
+    boundary: str,
+    fields: list[tuple[str, str]],
+    files: list[tuple[str, str, str, bytes]],
+) -> bytes:
+    chunks: list[bytes] = []
+    for name, value in fields:
+        chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+    for field_name, filename, content_type, data in files:
+        header = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode()
+        chunks.append(header + data + b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return b"".join(chunks)
+
+
+async def _raw_asgi_post(
+    app: FastAPI,
+    path: str,
+    headers: list[tuple[bytes, bytes]],
+    chunks: list[bytes],
+) -> tuple[int, dict[str, str], bytes, int]:
+    """直接驱动 ASGI send/receive 以验证缺失或伪造 Content-Length 时服务端是否在读完前即中断返 413。"""
+    sent_index = 0
+    status_code = 0
+    resp_headers: dict[str, str] = {}
+    body_parts: list[bytes] = []
+
+    async def receive():
+        nonlocal sent_index
+        if sent_index < len(chunks):
+            data = chunks[sent_index]
+            sent_index += 1
+            return {"type": "http.request", "body": data, "more_body": sent_index < len(chunks)}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = int(message["status"])
+            for k, v in message.get("headers", []):
+                resp_headers[k.decode("latin1").lower()] = v.decode("latin1")
+        elif message["type"] == "http.response.body":
+            body_parts.append(message.get("body", b""))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 12345),
+        "server": (HOST, 443),
+    }
+    await app(scope, receive, send)
+    return status_code, resp_headers, b"".join(body_parts), sent_index
+
+
+async def test_file_download_auth_ownership_archive_and_magic_headers(web_env, monkeypatch):
+    w, s = web_env
+    owner_uid = "owner"
+    member_uid = MEMBER_A_OID
+    s_owner = s.create_session("owner-sess", user_id=owner_uid)
+    s_archived = s.create_session("arch-sess", user_id=owner_uid)
+    s.archive_session(s_archived.id, user_id=owner_uid)
+    s_member = s.create_session("member-sess", user_id=member_uid)
+
+    img_png = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="image", name="ok.png", mime="image/png", data=PNG_BYTES
+    )
+    img_jpg = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="image", name="ok.jpg", mime="image/jpeg", data=JPEG_BYTES
+    )
+    img_gif = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="image", name="ok.gif", mime="image/gif", data=GIF_BYTES
+    )
+    img_webp = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="image", name="ok.webp", mime="image/webp", data=WEBP_BYTES
+    )
+    # 故意伪装 DB MIME 与扩展名，验证下载时按真实魔数强制 attachment + octet-stream
+    fake_png = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="image", name="evil.png", mime="image/png", data=HTML_BYTES
+    )
+    svg_art = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="file", name="xss.svg", mime="image/svg+xml", data=SVG_BYTES
+    )
+    pdf_art = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="file", name="报告.pdf", mime="application/pdf", data=PDF_BYTES
+    )
+    arch_art = w.save_artifact(
+        user_id=owner_uid, session_id=s_archived.id, kind="image", name="old.png", mime="image/png", data=PNG_BYTES
+    )
+    expired_art = w.save_artifact(
+        user_id=owner_uid,
+        session_id=s_owner.id,
+        kind="image",
+        name="exp.png",
+        mime="image/png",
+        data=PNG_BYTES,
+        now=time.time() - ARTIFACT_TTL_SECONDS - 5,
+    )
+    missing_art = w.save_artifact(
+        user_id=owner_uid, session_id=s_owner.id, kind="image", name="gone.png", mime="image/png", data=PNG_BYTES
+    )
+    (w.artifacts_dir / missing_art.artifact_id).unlink()
+    member_art = w.save_artifact(
+        user_id=member_uid, session_id=s_member.id, kind="image", name="m.png", mime="image/png", data=PNG_BYTES
+    )
+
+    app = _web_app.build_app()
+    owner_cookies = _login_cookie(OWNER_OID)
+    member_cookies = _login_cookie(MEMBER_A_OID)
+
+    async with _client(app) as anon:
+        assert (await anon.get(f"/api/files/{img_png.artifact_id}")).status_code == 401
+
+    s.touch_user(member_uid)
+    s.set_user_blocked(member_uid, True)
+    async with _client(app, member_cookies) as blocked:
+        assert (await blocked.get(f"/api/files/{member_art.artifact_id}")).status_code == 403
+    s.set_user_blocked(member_uid, False)
+
+    monkeypatch.setattr(chat_service.chat_state, "_initialized", False)
+    async with _client(app, owner_cookies) as not_ready:
+        r = await not_ready.get(f"/api/files/{img_png.artifact_id}")
+        assert r.status_code == 503 and r.json()["error"] == "not_ready"
+    monkeypatch.setattr(chat_service.chat_state, "_initialized", True)
+
+    async with _client(app, owner_cookies) as c:
+        # 合法四种图片允许 inline，且均带 sandbox CSP + nosniff + no-store
+        for art, expected_mime, expected_bytes in (
+            (img_png, "image/png", PNG_BYTES),
+            (img_jpg, "image/jpeg", JPEG_BYTES),
+            (img_gif, "image/gif", GIF_BYTES),
+            (img_webp, "image/webp", WEBP_BYTES),
+        ):
+            r = await c.get(f"/api/files/{art.artifact_id}")
+            assert r.status_code == 200
+            assert r.content == expected_bytes
+            assert r.headers["content-type"] == expected_mime
+            assert r.headers["content-disposition"].startswith("inline; filename*=UTF-8''")
+            assert r.headers["content-security-policy"] == "sandbox"
+            assert r.headers["x-content-type-options"] == "nosniff"
+            assert r.headers["cache-control"] == "no-store"
+
+        # SVG / HTML / PDF / 假 PNG 一律强制 attachment + application/octet-stream + sandbox + nosniff
+        for art, expected_bytes in (
+            (fake_png, HTML_BYTES),
+            (svg_art, SVG_BYTES),
+            (pdf_art, PDF_BYTES),
+        ):
+            r = await c.get(f"/api/files/{art.artifact_id}")
+            assert r.status_code == 200
+            assert r.content == expected_bytes
+            assert r.headers["content-type"] == "application/octet-stream"
+            assert r.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
+            assert r.headers["content-security-policy"] == "sandbox"
+            assert r.headers["x-content-type-options"] == "nosniff"
+            assert r.headers["cache-control"] == "no-store"
+
+        # 跨用户、归档、过期、缺失文件、非法 ID 统一 404
+        for bad in (
+            member_art.artifact_id,
+            arch_art.artifact_id,
+            expired_art.artifact_id,
+            missing_art.artifact_id,
+            "not-a-valid-id",
+            "0" * 32,
+        ):
+            r = await c.get(f"/api/files/{bad}")
+            assert r.status_code == 404 and r.json()["error"] == "not_found"
+            assert r.headers["cache-control"] == "no-store"
+
+    # 验证下载刷新 last_accessed_at
+    before = w.get_artifact(img_png.artifact_id)
+    assert before is not None and before.last_accessed_at >= before.created_at
+
+
+async def test_web_turn_persists_assistant_artifacts_and_preserves_qq_only(web_env, monkeypatch):
+    w, s = web_env
+    uid = "owner"
+    sess = s.create_session("art-chat", user_id=uid)
+    # 预先写入一条 QQ 回合助手消息（无 origin / 无 artifacts）
+    s.emit_event(
+        sess.id,
+        "assistant_message",
+        {"text": "QQ 回复", "image_count": 1, "file_count": 1, "file_names": ["qq.pdf"]},
+    )
+
+    hub = web_hub.get_hub()
+    sub = hub.subscribe(uid, sess.id)
+    png_b64 = base64.b64encode(PNG_BYTES).decode("ascii")
+
+    async def fake_process_message(text, image_url=None, identity=None, files=None):
+        agent = _FakeAgent([HumanMessage(content=text), AIMessage(content="图表已生成")])
+        outbox.begin()
+        outbox.push({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}})
+        outbox.push_file({"name": "report.pdf", "data": PDF_BYTES, "mime": "application/pdf"})
+        return await chat_round._finalize_round(sess.id, identity.user_id, agent, {}, time.perf_counter(), None)
+
+    monkeypatch.setattr(chat_service, "process_message", fake_process_message)
+    app = _web_app.build_app()
+    cookies = _login_cookie(OWNER_OID)
+
+    async with _client(app, cookies) as c:
+        r = await c.post(
+            "/api/messages",
+            json={"session_id": sess.id, "client_msg_id": "art-msg-1", "text": "帮我出图"},
+            headers=_csrf_headers(),
+        )
+        assert r.status_code == 202
+        for t in list(web_chat._background_tasks):
+            await t
+
+        # artifact_sink / turn_source / progress_sink 均已重置
+        assert chat_service.chat_state._artifact_sink.get() is None
+        assert chat_service.chat_state._turn_source.get() == "chat"
+        assert progress.current_sink() is None
+
+        # Hub 收到 2 条 artifact 事件（image + file）
+        art_events = []
+        while not sub.queue.empty():
+            ev = sub.queue.get_nowait()
+            if ev is not None and ev.event == "artifact":
+                art_events.append(ArtifactEvent.model_validate(ev.data))
+        assert {e.kind for e in art_events} == {"image", "file"}
+
+        # 历史接口：QQ 保持 qq_only=True，网页回合带真实 artifact_id 且可下载
+        mr = await c.get(f"/api/sessions/{sess.id}/messages")
+        assert mr.status_code == 200
+        parsed = MessageListResponse.model_validate(mr.json())
+        qq_msg, web_msg = parsed.messages[0], parsed.messages[1]
+        assert any(p.type == "image" and p.qq_only and p.alt == "仅 QQ 可见" for p in qq_msg.parts)
+        assert any(p.type == "file" and p.qq_only for p in qq_msg.parts)
+
+        assert web_msg.origin == "web"
+        img_parts = [p for p in web_msg.parts if p.type == "image"]
+        file_parts = [p for p in web_msg.parts if p.type == "file"]
+        assert len(img_parts) == 1 and img_parts[0].artifact_id and not img_parts[0].qq_only
+        assert len(file_parts) == 1 and file_parts[0].artifact_id and not file_parts[0].qq_only
+
+        dl_img = await c.get(f"/api/files/{img_parts[0].artifact_id}")
+        assert dl_img.status_code == 200 and dl_img.headers["content-type"] == "image/png"
+        assert dl_img.headers["content-disposition"].startswith("inline;")
+
+        dl_pdf = await c.get(f"/api/files/{file_parts[0].artifact_id}")
+        assert dl_pdf.status_code == 200 and dl_pdf.headers["content-type"] == "application/octet-stream"
+        assert dl_pdf.headers["content-disposition"].startswith("attachment;")
+        assert dl_pdf.headers["content-security-policy"] == "sandbox"
+
+        # 网页回合即使落盘失败也不应误标「仅 QQ 可见」
+        s.emit_event(
+            sess.id,
+            "assistant_message",
+            {"text": "no-art", "image_count": 1, "origin": "web"},
+        )
+        sse_msgs = await web_chat.read_new_display_events(sess.id, 0)
+        assert sse_msgs[1].parts == web_msg.parts
+        assert not any(getattr(p, "qq_only", False) for p in sse_msgs[-1].parts)
+        assert w.get_artifact(img_parts[0].artifact_id).event_seq == web_msg.seq
+
+
+async def test_multipart_upload_security_limits_dedup_and_forwarding(web_env, monkeypatch):
+    _, s = web_env
+    uid = "owner"
+    sess = s.create_session("upload-chat", user_id=uid)
+    other_sess = s.create_session("other-chat", user_id=MEMBER_A_OID)
+    monkeypatch.setattr(config, "QQ_IMAGE_MAX_PER_MESSAGE", 2)
+
+    received: list[tuple[str, list[str] | None]] = []
+    next_reply: dict[str, ChatReply | None] = {"value": ChatReply("ok", [], persisted=True)}
+
+    async def fake_process_message(text, image_url=None, identity=None, files=None):
+        received.append((text, list(image_url) if image_url is not None else None))
+        return next_reply["value"]
+
+    monkeypatch.setattr(chat_service, "process_message", fake_process_message)
+    app = _web_app.build_app(max_upload_bytes=1600, max_image_bytes=700)
+    cookies = _login_cookie(OWNER_OID)
+    cookie_header = f"{_web_app.cookie_name()}={cookies[_web_app.cookie_name()]}"
+    boundary = "----gnk48boundary"
+
+    # 1) 401 / 403 CSRF / 415
+    async with _client(app) as anon:
+        body = _build_multipart_body(boundary, [("session_id", sess.id), ("client_msg_id", "u0")], [])
+        r = await anon.post(
+            "/api/messages",
+            content=body,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 401
+
+    async with _client(app, cookies) as c:
+        body = _build_multipart_body(boundary, [("session_id", sess.id), ("client_msg_id", "u1")], [])
+        # 缺失 / null / 跨源 Origin -> 403
+        for bad_origin in (None, "null", "https://evil.example"):
+            r = await c.post(
+                "/api/messages",
+                content=body,
+                headers={**_csrf_headers(bad_origin), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r.status_code == 403 and r.json()["error"] == "forbidden"
+        # 不支持的媒体类型 -> 415
+        r = await c.post(
+            "/api/messages",
+            content=b"hello",
+            headers={**_csrf_headers(), "Content-Type": "text/plain"},
+        )
+        assert r.status_code == 415 and r.json()["error"] == "unsupported_media_type"
+
+        # Content-Length 预检超限 -> 413
+        r = await c.post(
+            "/api/messages",
+            content=b"x" * 1700,
+            headers={
+                **_csrf_headers(),
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Content-Length": "1700",
+            },
+        )
+        assert r.status_code == 413 and r.json()["error"] == "payload_too_large"
+
+        # 单张图片超 max_image_bytes -> 413（总请求体仍低于 max_upload_bytes）
+        big_png = PNG_BYTES + (b"\x00" * 720)
+        body_big_img = _build_multipart_body(
+            boundary,
+            [("session_id", sess.id), ("client_msg_id", "u-big")],
+            [("images", "big.png", "image/png", big_png)],
+        )
+        assert len(body_big_img) < 1600
+        r = await c.post(
+            "/api/messages",
+            content=body_big_img,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 413 and r.json()["error"] == "payload_too_large"
+
+        # 超过张数上限 -> 422
+        body_too_many = _build_multipart_body(
+            boundary,
+            [("session_id", sess.id), ("client_msg_id", "u-many")],
+            [
+                ("images", "1.png", "image/png", PNG_BYTES),
+                ("images", "2.png", "image/png", PNG_BYTES),
+                ("images", "3.png", "image/png", PNG_BYTES),
+            ],
+        )
+        r = await c.post(
+            "/api/messages",
+            content=body_too_many,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 422 and r.json()["error"] == "validation_error"
+
+        # 非法魔数（伪造 .png / SVG）同步返回 415
+        for fname, fake_bytes in (("fake.png", HTML_BYTES), ("x.svg", SVG_BYTES)):
+            body_bad = _build_multipart_body(
+                boundary,
+                [("session_id", sess.id), ("client_msg_id", f"u-bad-{fname}")],
+                [("images", fname, "image/png", fake_bytes)],
+            )
+            r = await c.post(
+                "/api/messages",
+                content=body_bad,
+                headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r.status_code == 415 and r.json()["error"] == "unsupported_media_type"
+
+        # 跨用户会话 -> 404；非活动会话 -> 409 session_changed；用户锁忙 -> 409 busy
+        body_other = _build_multipart_body(
+            boundary,
+            [("session_id", other_sess.id), ("client_msg_id", "u-404")],
+            [("images", "1.png", "image/png", PNG_BYTES)],
+        )
+        r = await c.post(
+            "/api/messages",
+            content=body_other,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 404
+
+        inactive_sess = s.create_session("inactive-chat", activate=False, user_id=uid)
+        body_inactive = _build_multipart_body(
+            boundary,
+            [("session_id", inactive_sess.id), ("client_msg_id", "u-changed")],
+            [("images", "1.png", "image/png", PNG_BYTES)],
+        )
+        r = await c.post(
+            "/api/messages",
+            content=body_inactive,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 409 and r.json()["error"] == "session_changed"
+
+        lock = chat_service.chat_state._user_lock(uid)
+        await lock.acquire()
+        try:
+            body_busy = _build_multipart_body(
+                boundary,
+                [("session_id", sess.id), ("client_msg_id", "u-busy")],
+                [("images", "1.png", "image/png", PNG_BYTES)],
+            )
+            r = await c.post(
+                "/api/messages",
+                content=body_busy,
+                headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r.status_code == 409 and r.json()["error"] == "busy"
+        finally:
+            lock.release()
+
+        # 正常纯图上传闭环：空 text + PNG + JPEG -> data: URI 列表透传给 process_message
+        body_ok = _build_multipart_body(
+            boundary,
+            [("session_id", sess.id), ("client_msg_id", "u-ok"), ("text", "")],
+            [
+                ("images", "a.png", "image/png", PNG_BYTES),
+                ("images", "b.jpg", "image/jpeg", JPEG_BYTES),
+            ],
+        )
+        r = await c.post(
+            "/api/messages",
+            content=body_ok,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 202
+        resp = SendMessageResponse.model_validate(r.json())
+        assert resp.duplicate is False
+        for t in list(web_chat._background_tasks):
+            await t
+        assert len(received) == 1
+        assert received[0][0] == ""
+        assert received[0][1] is not None and len(received[0][1]) == 2
+        assert received[0][1][0].startswith("data:image/png;base64,")
+        assert received[0][1][1].startswith("data:image/jpeg;base64,")
+
+        # 损坏图片（合法头 + 损坏载荷）经 process_message 返回 persisted=False 时推 SSE notice
+        hub = web_hub.get_hub()
+        sub = hub.subscribe(uid, sess.id)
+        next_reply["value"] = ChatReply("图片格式无法解析或分辨率过高，请换一张再试。", [], persisted=False)
+        body_corrupt = _build_multipart_body(
+            boundary,
+            [("session_id", sess.id), ("client_msg_id", "u-corrupt")],
+            [("images", "broken.png", "image/png", b"\x89PNG\r\n\x1a\nbroken")],
+        )
+        r = await c.post(
+            "/api/messages",
+            content=body_corrupt,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r.status_code == 202
+        for t in list(web_chat._background_tasks):
+            await t
+        notice_ev = sub.queue.get_nowait()
+        assert notice_ev is not None and notice_ev.event == "notice"
+        assert notice_ev.data["client_msg_id"] == "u-corrupt"
+        assert "level" not in notice_ev.data
+
+        # 归档会话后重复相同 client_msg_id 仍命中去重（放在 404/409 之前）
+        s.archive_session(sess.id, user_id=uid)
+        r_dup = await c.post(
+            "/api/messages",
+            content=body_ok,
+            headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        assert r_dup.status_code == 202
+        assert SendMessageResponse.model_validate(r_dup.json()).duplicate is True
+
+    # 流式分块超限（缺失与伪造较小 Content-Length）：服务端在读完前即中断返回 413
+    big_stream = _build_multipart_body(
+        boundary,
+        [("session_id", sess.id), ("client_msg_id", "u-stream")],
+        [("images", "big.png", "image/png", PNG_BYTES + (b"\x00" * 2200))],
+    )
+    stream_chunks = [big_stream[i : i + 600] for i in range(0, len(big_stream), 600)]
+    assert len(stream_chunks) >= 4
+    for extra_hdr in ([], [(b"content-length", b"10")]):
+        hdrs = [
+            (b"host", HOST.encode("ascii")),
+            (b"origin", HTTPS_ORIGIN.encode("ascii")),
+            (b"cookie", cookie_header.encode("ascii")),
+            (b"content-type", f"multipart/form-data; boundary={boundary}".encode("ascii")),
+            *extra_hdr,
+        ]
+        status, _, raw_body, consumed = await _raw_asgi_post(app, "/api/messages", hdrs, stream_chunks)
+        assert status == 413
+        assert json.loads(raw_body)["error"] == "payload_too_large"
+        assert consumed < len(stream_chunks)
+
+    # 总字节流式上限独立校验（单图上限大于总上限时仍由 total_bytes 拦截）
+    app_total = _web_app.build_app(max_upload_bytes=1000, max_image_bytes=5000)
+    hdrs_total = [
+        (b"host", HOST.encode("ascii")),
+        (b"origin", HTTPS_ORIGIN.encode("ascii")),
+        (b"cookie", cookie_header.encode("ascii")),
+        (b"content-type", f"multipart/form-data; boundary={boundary}".encode("ascii")),
+    ]
+    status, _, raw_body, consumed = await _raw_asgi_post(app_total, "/api/messages", hdrs_total, stream_chunks)
+    assert status == 413
+    assert json.loads(raw_body)["error"] == "payload_too_large"
+    assert consumed < len(stream_chunks)
+
+
+def test_step5_static_invariants():
+    # plugins/_web_app.py 禁止 import app.* 下划线私有名
+    web_app_path = ROOT / "plugins" / "_web_app.py"
+    tree = ast.parse(web_app_path.read_text(encoding="utf-8"), str(web_app_path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app"):
+            for alias in node.names:
+                assert not alias.name.startswith("_"), f"forbidden private import: {node.module}.{alias.name}"
+
+    # process_message 签名保持不变
+    assert list(inspect.signature(chat_service.process_message).parameters) == [
+        "text",
+        "image_url",
+        "identity",
+        "files",
+    ]
+
+    # _cleanup_session_resources 未触碰 web_store / web_artifacts
+    cleanup_src = inspect.getsource(chat_commands._cleanup_session_resources)
+    assert "web_store" not in cleanup_src
+    assert "web_artifacts" not in cleanup_src
