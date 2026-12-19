@@ -1,0 +1,1184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnk48-agent.local/schemas/web_contract_v1.json",
+  "title": "GNK48 Web Chat API v1",
+  "x-contract-version": "1.0",
+  "x-web-contract-constants": {
+    "DISPLAY_EVENT_TYPES": [
+      "user_message",
+      "assistant_message",
+      "scheduled_push",
+      "turn_failed",
+      "session_reset",
+      "file_uploaded",
+      "approval_request"
+    ],
+    "TURN_FAILED_REASONS": [
+      "user_stop",
+      "cancelled",
+      "recursion_limit",
+      "timeout",
+      "error",
+      "no_pending_approval",
+      "process_restart",
+      "vision_rejected"
+    ],
+    "TURN_FAILED_TEXT_MAP": {
+      "user_stop": "已停止",
+      "cancelled": "处理时出了点问题，请稍后再试",
+      "recursion_limit": "这个任务步骤太多，我先停下了，可以拆成几步再试。",
+      "timeout": "这次处理超过 10 分钟还没完成，我先停下了，可以换个说法或拆成几步再试。",
+      "error": "处理时出了点问题，请稍后再试",
+      "no_pending_approval": "当前没有待授权的操作。",
+      "process_restart": "服务已重启，上一轮处理中断，请重新发送。",
+      "vision_rejected": "当前模型无法处理这张图片，请换一张图片或用文字描述后再试。"
+    },
+    "TURN_FAILED_FALLBACK_TEXT": "处理时出了点问题，请稍后再试",
+    "API_ERROR_CODES": [
+      "unauthorized",
+      "forbidden",
+      "not_found",
+      "unsupported_media_type",
+      "payload_too_large",
+      "too_many_requests",
+      "busy",
+      "session_changed",
+      "command_not_allowed",
+      "validation_error",
+      "internal_error"
+    ],
+    "SSE_EVENT_NAMES": [
+      "hello",
+      "message",
+      "turn_start",
+      "progress",
+      "artifact",
+      "turn_end",
+      "notice",
+      "active_session",
+      "session_gone",
+      "auth_revoked",
+      "delta",
+      "trace"
+    ],
+    "V2_RESERVED_SSE_EVENTS": [
+      "delta",
+      "trace"
+    ]
+  },
+  "$defs": {
+    "ActivateSessionResponse": {
+      "additionalProperties": false,
+      "description": "POST /api/sessions/{sid}/activate 200 响应体。",
+      "properties": {
+        "active_session_id": {
+          "minLength": 1,
+          "title": "Active Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "active_session_id"
+      ],
+      "title": "ActivateSessionResponse",
+      "type": "object"
+    },
+    "ActiveSessionEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "active_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Active Session Id"
+        }
+      },
+      "required": [
+        "active_session_id"
+      ],
+      "title": "ActiveSessionEvent",
+      "type": "object"
+    },
+    "ArtifactEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "artifact_id": {
+          "minLength": 1,
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "image",
+            "file"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "mime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mime"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "artifact_id",
+        "kind",
+        "name",
+        "size"
+      ],
+      "title": "ArtifactEvent",
+      "type": "object"
+    },
+    "AuthRevokedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "unauthorized",
+            "forbidden"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "AuthRevokedEvent",
+      "type": "object"
+    },
+    "BusyErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "const": "busy",
+          "default": "busy",
+          "title": "Error",
+          "type": "string"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunningTurn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        }
+      },
+      "title": "BusyErrorResponse",
+      "type": "object"
+    },
+    "CreateSessionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "default": "",
+          "maxLength": 200,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "title": "CreateSessionRequest",
+      "type": "object"
+    },
+    "CreateSessionResponse": {
+      "additionalProperties": false,
+      "description": "POST /api/sessions 201 响应体。",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionSummary"
+        },
+        "active_session_id": {
+          "minLength": 1,
+          "title": "Active Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "active_session_id"
+      ],
+      "title": "CreateSessionResponse",
+      "type": "object"
+    },
+    "DeltaEvent": {
+      "additionalProperties": false,
+      "description": "v2 预留：token 级增量文本事件。",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Turn Id"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "title": "DeltaEvent",
+      "type": "object"
+    },
+    "ErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "unauthorized",
+            "forbidden",
+            "not_found",
+            "unsupported_media_type",
+            "payload_too_large",
+            "too_many_requests",
+            "busy",
+            "session_changed",
+            "command_not_allowed",
+            "validation_error",
+            "internal_error"
+          ],
+          "title": "Error",
+          "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "ErrorResponse",
+      "type": "object"
+    },
+    "FilePart": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "file",
+          "default": "file",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "mime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mime"
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
+        "qq_only": {
+          "default": false,
+          "title": "Qq Only",
+          "type": "boolean"
+        },
+        "direction": {
+          "default": "download",
+          "enum": [
+            "upload",
+            "download"
+          ],
+          "title": "Direction",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FilePart",
+      "type": "object"
+    },
+    "HelloEvent": {
+      "additionalProperties": false,
+      "description": "SSE 首帧：running 与 GET /api/state.running 统一为 RunningTurn | None。",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "latest_seq": {
+          "minimum": 0,
+          "title": "Latest Seq",
+          "type": "integer"
+        },
+        "active_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Active Session Id"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunningTurn"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "latest_seq",
+        "active_session_id",
+        "running"
+      ],
+      "title": "HelloEvent",
+      "type": "object"
+    },
+    "ImagePart": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "image",
+          "default": "image",
+          "title": "Type",
+          "type": "string"
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
+        "count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "qq_only": {
+          "default": false,
+          "title": "Qq Only",
+          "type": "boolean"
+        },
+        "alt": {
+          "default": "",
+          "title": "Alt",
+          "type": "string"
+        }
+      },
+      "title": "ImagePart",
+      "type": "object"
+    },
+    "Message": {
+      "additionalProperties": false,
+      "description": "单条展示消息（由事件日志映射，绝不含 detail / path / raw_id / user_id）。",
+      "properties": {
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "ts": {
+          "title": "Ts",
+          "type": "number"
+        },
+        "type": {
+          "enum": [
+            "user_message",
+            "assistant_message",
+            "scheduled_push",
+            "turn_failed",
+            "session_reset",
+            "file_uploaded",
+            "approval_request"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant",
+            "system"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "parts": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/$defs/FilePart",
+                "image": "#/$defs/ImagePart",
+                "progress": "#/$defs/ProgressPart",
+                "text": "#/$defs/TextPart",
+                "trace": "#/$defs/TracePart"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextPart"
+              },
+              {
+                "$ref": "#/$defs/ImagePart"
+              },
+              {
+                "$ref": "#/$defs/FilePart"
+              },
+              {
+                "$ref": "#/$defs/ProgressPart"
+              },
+              {
+                "$ref": "#/$defs/TracePart"
+              }
+            ]
+          },
+          "title": "Parts",
+          "type": "array"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "enum": [
+                "web",
+                "qq",
+                "scheduled",
+                "system"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Origin"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "user_stop",
+                "cancelled",
+                "recursion_limit",
+                "timeout",
+                "error",
+                "no_pending_approval",
+                "process_restart",
+                "vision_rejected"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "seq",
+        "ts",
+        "type",
+        "role",
+        "parts"
+      ],
+      "title": "Message",
+      "type": "object"
+    },
+    "MessageListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "has_more": {
+          "title": "Has More",
+          "type": "boolean"
+        },
+        "next_before_seq": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Before Seq"
+        }
+      },
+      "required": [
+        "session_id",
+        "messages",
+        "has_more"
+      ],
+      "title": "MessageListResponse",
+      "type": "object"
+    },
+    "NoticeEvent": {
+      "additionalProperties": false,
+      "description": "非持久化提示（固定三字段，不含 level）。",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "client_msg_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Msg Id"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "title": "NoticeEvent",
+      "type": "object"
+    },
+    "ProgressEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "title": "ProgressEvent",
+      "type": "object"
+    },
+    "ProgressPart": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "progress",
+          "default": "progress",
+          "title": "Type",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "ProgressPart",
+      "type": "object"
+    },
+    "RunningTurn": {
+      "additionalProperties": false,
+      "description": "正在运行的回合摘要。禁止暴露 time.monotonic() 的 started_at。",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "elapsed_seconds": {
+          "minimum": 0,
+          "title": "Elapsed Seconds",
+          "type": "number"
+        },
+        "source": {
+          "enum": [
+            "web",
+            "qq",
+            "scheduled"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "elapsed_seconds",
+        "source"
+      ],
+      "title": "RunningTurn",
+      "type": "object"
+    },
+    "SendMessageRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "client_msg_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Client Msg Id",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "client_msg_id"
+      ],
+      "title": "SendMessageRequest",
+      "type": "object"
+    },
+    "SendMessageResponse": {
+      "additionalProperties": false,
+      "description": "POST /api/messages 202 响应体。",
+      "properties": {
+        "status": {
+          "const": "accepted",
+          "default": "accepted",
+          "title": "Status",
+          "type": "string"
+        },
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "client_msg_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Client Msg Id",
+          "type": "string"
+        },
+        "base_seq": {
+          "minimum": 0,
+          "title": "Base Seq",
+          "type": "integer"
+        },
+        "duplicate": {
+          "title": "Duplicate",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "client_msg_id",
+        "base_seq",
+        "duplicate"
+      ],
+      "title": "SendMessageResponse",
+      "type": "object"
+    },
+    "SessionChangedErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "const": "session_changed",
+          "default": "session_changed",
+          "title": "Error",
+          "type": "string"
+        },
+        "active_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Active Session Id"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        }
+      },
+      "required": [
+        "active_session_id"
+      ],
+      "title": "SessionChangedErrorResponse",
+      "type": "object"
+    },
+    "SessionGoneEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "reason": {
+          "default": "archived",
+          "enum": [
+            "archived",
+            "not_found"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "SessionGoneEvent",
+      "type": "object"
+    },
+    "SessionListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionSummary"
+          },
+          "title": "Sessions",
+          "type": "array"
+        },
+        "active_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Active Session Id"
+        }
+      },
+      "required": [
+        "sessions",
+        "active_session_id"
+      ],
+      "title": "SessionListResponse",
+      "type": "object"
+    },
+    "SessionSummary": {
+      "additionalProperties": false,
+      "description": "面向前端的会话摘要（脱敏：不含 user_id / archived_at）。",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "short_id": {
+          "minLength": 1,
+          "title": "Short Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "number"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "number"
+        },
+        "turns": {
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "events": {
+          "minimum": 0,
+          "title": "Events",
+          "type": "integer"
+        },
+        "is_active": {
+          "default": false,
+          "title": "Is Active",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "short_id",
+        "title",
+        "created_at",
+        "updated_at",
+        "turns",
+        "events"
+      ],
+      "title": "SessionSummary",
+      "type": "object"
+    },
+    "StopRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "StopRequest",
+      "type": "object"
+    },
+    "StopResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "idle",
+            "stopped",
+            "timeout"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "StopResponse",
+      "type": "object"
+    },
+    "TextPart": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "text",
+          "default": "text",
+          "title": "Type",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "format": {
+          "default": "plain",
+          "enum": [
+            "plain",
+            "markdown"
+          ],
+          "title": "Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "TextPart",
+      "type": "object"
+    },
+    "TraceEvent": {
+      "additionalProperties": false,
+      "description": "v2 预留：工具/专家执行轨迹事件。",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "ok",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "name",
+        "status"
+      ],
+      "title": "TraceEvent",
+      "type": "object"
+    },
+    "TracePart": {
+      "additionalProperties": false,
+      "description": "v2 预留：工具调用 / 专家委派轨迹片段。",
+      "properties": {
+        "type": {
+          "const": "trace",
+          "default": "trace",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "default": "running",
+          "enum": [
+            "running",
+            "ok",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "TracePart",
+      "type": "object"
+    },
+    "TurnEndEvent": {
+      "additionalProperties": false,
+      "description": "回合结束事件（不带 outcome）。",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "latest_seq": {
+          "minimum": 0,
+          "title": "Latest Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "latest_seq"
+      ],
+      "title": "TurnEndEvent",
+      "type": "object"
+    },
+    "TurnStartEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "web",
+            "qq",
+            "scheduled"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "source"
+      ],
+      "title": "TurnStartEvent",
+      "type": "object"
+    },
+    "WebStateResponse": {
+      "additionalProperties": false,
+      "description": "GET /api/state 响应体（cloud 无 HITL，不含 awaiting_approval）。",
+      "properties": {
+        "active_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Active Session Id"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunningTurn"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "active_session_id",
+        "running"
+      ],
+      "title": "WebStateResponse",
+      "type": "object"
+    }
+  }
+}

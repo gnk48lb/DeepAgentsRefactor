@@ -1,45 +1,13 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GNK48 网页登录</title>
-  <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
-</head>
-<body>
-  <main class="card">
-    <h1>GNK48 网页入口</h1>
-
-    <section id="loading-view" class="view">
-      <p class="muted">正在检查登录状态…</p>
-    </section>
-
-    <section id="login-view" class="view" hidden>
-      <p class="muted">在 QQ 私聊发送 <code>/web</code> 获取一次性登录码，输入下方即可登录。</p>
-      <form id="login-form" novalidate>
-        <label for="code-input">登录码</label>
-        <input
-          id="code-input"
-          name="code"
-          type="text"
-          autocomplete="one-time-code"
-          inputmode="text"
-          placeholder="XXXX-XXXX"
-          maxlength="32"
-          required
-        >
-        <button id="login-btn" type="submit">登录</button>
-      </form>
-      <p id="login-error" class="error" role="alert" hidden></p>
-    </section>
-
-    <section id="me-view" class="view" hidden>
-      <p class="status">当前身份：<strong id="role-text">-</strong></p>
-      <p class="muted">当前阶段仅提供登录与身份确认占位页，尚未开放网页聊天功能。</p>
-      <button id="logout-btn" type="button" class="secondary">退出登录</button>
-      <p id="me-error" class="error" role="alert" hidden></p>
-    </section>
-  </main>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#fafafa" />
+    <title>GNK48 助理</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>
