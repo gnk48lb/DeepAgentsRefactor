@@ -133,36 +133,3 @@ code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13px;
 }
-
-/* TEMPORARY: Step 2 SSE smoke start（验收后整块删除） */
-.sse-smoke {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-}
-
-.sse-status {
-  margin: 0 0 10px;
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.sse-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.sse-log {
-  margin: 10px 0 0;
-  padding: 10px;
-  max-height: 160px;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--text);
-}
-/* TEMPORARY: Step 2 SSE smoke end */
