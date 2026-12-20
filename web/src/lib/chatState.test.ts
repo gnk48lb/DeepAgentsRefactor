@@ -1,0 +1,255 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  advanceCursor,
+  applyActiveSession,
+  createPendingMessage,
+  latestMessageSeq,
+  markPendingAccepted,
+  mergeMessages,
+  reconcilePendingMessages,
+  removePendingByClientId,
+  removePendingForSession,
+  resolveSessionChangedBanner,
+} from "@/lib/chatState";
+import type { Message, SessionSummary } from "@/types/api";
+
+function makeUserMessage(
+  seq: number,
+  text: string,
+  options?: { origin?: "web" | "qq"; imageCount?: number },
+): Message {
+  const parts: Message["parts"] = [];
+  if (text) {
+    parts.push({ type: "text", text, format: "plain" });
+  }
+  if (options?.imageCount && options.imageCount > 0) {
+    parts.push({
+      type: "image",
+      artifact_id: null,
+      count: options.imageCount,
+      qq_only: false,
+      alt: "用户上传图片",
+    });
+  }
+  return {
+    seq,
+    ts: 1700000000 + seq,
+    type: "user_message",
+    role: "user",
+    parts,
+    origin: options?.origin ?? "web",
+  };
+}
+
+function makeAssistantMessage(seq: number, text: string): Message {
+  return {
+    seq,
+    ts: 1700000000 + seq,
+    type: "assistant_message",
+    role: "assistant",
+    parts: [{ type: "text", text, format: "markdown" }],
+    origin: "web",
+  };
+}
+
+function makeSession(id: string, isActive: boolean): SessionSummary {
+  return {
+    id,
+    short_id: id.slice(0, 6),
+    title: `会话 ${id}`,
+    created_at: 1700000000,
+    updated_at: 1700000100,
+    turns: 1,
+    events: 2,
+    is_active: isActive,
+  };
+}
+
+describe("mergeMessages", () => {
+  it("deduplicates by seq, keeps incoming update, and sorts ascending", () => {
+    const existing = [makeUserMessage(3, "third"), makeUserMessage(1, "first")];
+    const incoming = [makeAssistantMessage(2, "second"), makeUserMessage(3, "third-updated")];
+    const merged = mergeMessages(existing, incoming);
+    expect(merged.map((m) => m.seq)).toEqual([1, 2, 3]);
+    expect(merged[2].parts[0]).toEqual({ type: "text", text: "third-updated", format: "plain" });
+  });
+
+  it("merges paginated older messages with overlapping boundary without duplicates", () => {
+    const current = [makeUserMessage(4, "m4"), makeAssistantMessage(5, "m5")];
+    const olderPage = [makeUserMessage(2, "m2"), makeAssistantMessage(3, "m3"), makeUserMessage(4, "m4")];
+    const merged = mergeMessages(olderPage, current);
+    expect(merged.map((m) => m.seq)).toEqual([2, 3, 4, 5]);
+  });
+});
+
+describe("advanceCursor & latestMessageSeq", () => {
+  it("advances monotonically and ignores invalid or older values", () => {
+    expect(advanceCursor(null, null)).toBeNull();
+    expect(advanceCursor(null, -1)).toBeNull();
+    expect(advanceCursor(null, 0)).toBe(0);
+    expect(advanceCursor(5, 3)).toBe(5);
+    expect(advanceCursor(5, 5)).toBe(5);
+    expect(advanceCursor(5, 8.9)).toBe(8);
+    expect(advanceCursor(8, Number.NaN)).toBe(8);
+  });
+
+  it("computes highest seq from messages list", () => {
+    expect(latestMessageSeq([])).toBe(0);
+    expect(latestMessageSeq([makeUserMessage(9, "a"), makeAssistantMessage(4, "b")])).toBe(9);
+  });
+});
+
+describe("pending bubble reconciliation", () => {
+  it("reconciles normal send after 202 accepted and ignores older identical text", () => {
+    const history = [makeUserMessage(2, "继续")];
+    let pending = [
+      createPendingMessage({
+        clientMsgId: "c1",
+        sessionId: "s1",
+        text: "继续",
+        imageCount: 0,
+        initialAfterSeq: 2,
+        isFollowup: false,
+      }),
+    ];
+    pending = markPendingAccepted(pending, "c1", 2);
+    // 历史 seq=2 不能误核销新消息
+    expect(reconcilePendingMessages(pending, history, "s1")).toHaveLength(1);
+    // SSE 返回新消息 seq=3 后精准核销
+    const updated = mergeMessages(history, [makeUserMessage(3, "继续", { origin: "web" })]);
+    expect(reconcilePendingMessages(pending, updated, "s1")).toEqual([]);
+  });
+
+  it("reconciles multiple steering follow-ups FIFO without leaving duplicates", () => {
+    let pending = [
+      createPendingMessage({
+        clientMsgId: "f1",
+        sessionId: "s1",
+        text: "补充点",
+        imageCount: 0,
+        initialAfterSeq: 10,
+        isFollowup: true,
+      }),
+      createPendingMessage({
+        clientMsgId: "f2",
+        sessionId: "s1",
+        text: "补充点",
+        imageCount: 0,
+        initialAfterSeq: 10,
+        isFollowup: true,
+      }),
+    ];
+    pending = markPendingAccepted(pending, "f1", 10);
+    pending = markPendingAccepted(pending, "f2", 10);
+
+    // 只到达第一条时，只核销 f1，保留 f2
+    const afterOne = reconcilePendingMessages(pending, [makeUserMessage(11, "补充点", { origin: "web" })], "s1");
+    expect(afterOne.map((p) => p.client_msg_id)).toEqual(["f2"]);
+
+    // 两条都到达后全部核销
+    const afterTwo = reconcilePendingMessages(
+      pending,
+      [makeUserMessage(12, "补充点", { origin: "web" }), makeUserMessage(11, "补充点", { origin: "web" })],
+      "s1",
+    );
+    expect(afterTwo).toEqual([]);
+  });
+
+  it("handles SSE arriving before HTTP 202 using initialAfterSeq", () => {
+    const pending = [
+      createPendingMessage({
+        clientMsgId: "race-1",
+        sessionId: "s1",
+        text: "快消息",
+        imageCount: 0,
+        initialAfterSeq: 5,
+        isFollowup: true,
+      }),
+    ];
+    expect(pending[0].baseSeq).toBeNull();
+    const afterSse = reconcilePendingMessages(pending, [makeUserMessage(6, "快消息", { origin: "web" })], "s1");
+    expect(afterSse).toEqual([]);
+  });
+
+  it("does not reconcile against QQ-origin messages or mismatched image counts", () => {
+    const pending = [
+      createPendingMessage({
+        clientMsgId: "web-img-1",
+        sessionId: "s1",
+        text: "看这张图",
+        imageCount: 2,
+        initialAfterSeq: 1,
+        isFollowup: false,
+      }),
+    ];
+    const qqMsg = makeUserMessage(2, "看这张图", { origin: "qq", imageCount: 2 });
+    const wrongCount = makeUserMessage(3, "看这张图", { origin: "web", imageCount: 1 });
+    expect(reconcilePendingMessages(pending, [qqMsg, wrongCount], "s1")).toHaveLength(1);
+
+    const exact = makeUserMessage(4, "看这张图", { origin: "web", imageCount: 2 });
+    expect(reconcilePendingMessages(pending, [qqMsg, wrongCount, exact], "s1")).toEqual([]);
+  });
+
+  it("keeps other sessions' pending bubbles and supports removal by client_msg_id or session_id", () => {
+    const p1 = createPendingMessage({
+      clientMsgId: "c-s1",
+      sessionId: "s1",
+      text: "hello",
+      imageCount: 0,
+      initialAfterSeq: 0,
+      isFollowup: false,
+    });
+    const p2 = createPendingMessage({
+      clientMsgId: "c-s2",
+      sessionId: "s2",
+      text: "hello",
+      imageCount: 0,
+      initialAfterSeq: 0,
+      isFollowup: false,
+    });
+    const unchanged = reconcilePendingMessages([p1, p2], [makeUserMessage(1, "hello", { origin: "web" })], "s1");
+    expect(unchanged.map((p) => p.client_msg_id)).toEqual(["c-s2"]);
+
+    expect(removePendingByClientId([p1, p2], "c-s1").map((p) => p.client_msg_id)).toEqual(["c-s2"]);
+    expect(removePendingForSession([p1, p2], "s2").map((p) => p.client_msg_id)).toEqual(["c-s1"]);
+  });
+
+  it("returns the exact same array reference when nothing reconciles", () => {
+    const pending = [
+      createPendingMessage({
+        clientMsgId: "same-ref",
+        sessionId: "s1",
+        text: "pending",
+        imageCount: 0,
+        initialAfterSeq: 3,
+        isFollowup: false,
+      }),
+    ];
+    expect(reconcilePendingMessages(pending, [makeAssistantMessage(4, "other")], "s1")).toBe(pending);
+  });
+});
+
+describe("active_session & session_changed state helpers", () => {
+  it("updates is_active flags and notifies only when another session becomes active", () => {
+    const sessions = [makeSession("s1", true), makeSession("s2", false)];
+
+    const same = applyActiveSession(sessions, "s1", "s1");
+    expect(same.shouldNotifySwitch).toBe(false);
+    expect(same.sessions.map((s) => s.is_active)).toEqual([true, false]);
+
+    const switched = applyActiveSession(sessions, "s2", "s1");
+    expect(switched.shouldNotifySwitch).toBe(true);
+    expect(switched.sessions.map((s) => s.is_active)).toEqual([false, true]);
+
+    const cleared = applyActiveSession(sessions, null, "s1");
+    expect(cleared.shouldNotifySwitch).toBe(false);
+    expect(cleared.sessions.map((s) => s.is_active)).toEqual([false, false]);
+  });
+
+  it("returns clear banner copy for session_changed conflicts", () => {
+    expect(resolveSessionChangedBanner("s2", "s1")).toContain("其他端切换");
+    expect(resolveSessionChangedBanner("s1", "s1")).toContain("状态已变化");
+    expect(resolveSessionChangedBanner(null, "s1")).toContain("状态已变化");
+  });
+});

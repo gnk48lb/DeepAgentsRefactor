@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
+import { advanceCursor } from "@/lib/chatState";
 import type {
   ActiveSessionEvent,
   ArtifactEvent,
@@ -44,9 +45,7 @@ export function useSessionStream(options: UseSessionStreamOptions) {
       latestSeqRef.current = null;
       return;
     }
-    if (latestSeqRef.current == null || seq > latestSeqRef.current) {
-      latestSeqRef.current = seq;
-    }
+    latestSeqRef.current = advanceCursor(latestSeqRef.current, seq);
   };
 
   useEffect(() => {

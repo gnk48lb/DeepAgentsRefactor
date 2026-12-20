@@ -16,3 +16,22 @@ jobs:
       - run: uv run --group test --with mypy==2.4.1 mypy
       - run: uv run --group test python tests/run_tests.py --check-collection
       - run: uv run --group test python tests/run_tests.py
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Assert no production sourcemaps
+        run: test -z "$(find dist -name '*.map')"
