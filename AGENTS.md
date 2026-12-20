@@ -31,7 +31,7 @@ GNK48-Agent 是基于 deepagents + LangGraph 的多智能体 QQ 机器人助理�
 其它顶层目录：
 
 - `plugins/`：NoneBot2 接入层（`chat.py`、`web.py` 与纯 FastAPI 模块 `_web_app.py`）；`bot.py` 是 QQ 生产入口，`main.py` 是本地 CLI 入口（见 README 第 5 节）。
-- `web/`：网页登录占位静态页（`index.html`、`app.js`、`style.css`，无前端构建链，见 README 2.19）。
+- `web/`：网页聊天前端工程（React + Vite + TypeScript + Tailwind CSS + shadcn/ui，构建输出 `web/dist/`，见 README 2.19 与 `docs/web_api_v1.md`）。
 - `scripts/` 运维脚本；`deploy/` 部署与沙箱镜像；`skills/`、`skills_member/` 专家技能（后者只读且物理分离，见 README 2.7）。
 - `tests/` 离线测试（pytest；见下面第 3、4 节）。
 - `data/`、`storage/`、`workspace/`、`scratch/`、`logs/`：运行时数据，已被 git 忽略（`logs/` 是应用日志，见 README 2.18）。

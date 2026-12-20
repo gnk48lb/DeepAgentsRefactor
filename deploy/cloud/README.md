@@ -482,7 +482,7 @@ du -sh logs                                                   # 日志占用
 
 排障需要更细的记录（`[Tool Call]`、查询改写原文、代码 stdout 预览、模型的思考文本）时，在 `.env` 里临时加 `APP_LOG_LEVEL=DEBUG` 或 `APP_LOG_THINKING=1`，`sudo systemctl restart gnk48-bot`；用完删掉再重启（DEBUG 量很大）。其余 `APP_LOG_*` 见根目录 README 2.18 与 `.env.example`。
 
-**更新：** `deploy/cloud/update.sh [--ref REF] [--yes]`。流程：检查工作区干净、有 `.env` → 拉取并对比 → 打印新增的提交与改动文件并询问 → 记录当前提交到 `/home/ubuntu/gnk48-data/last_good_commit` → 停服务 → 冷备份 → 合并（分支）或 `checkout --detach`（tag / 提交号）→ `uv sync --locked` → 启动 → 最多等 30 秒确认 active 并打印最近 20 行日志。启动失败不会自动回退，按提示运行 `rollback.sh`。工作区有未提交改动时它会拒绝，不会去动你的改动；仓库里的 `gnk48-bot.service` 与 `/etc` 里的不一致时只打印提醒和重装命令，不改 `/etc`。服务原本没在运行、也没设置开机自启时，更新代码后不会把它启动起来（避免切换日之前误把 bot 拉起来）。
+**更新：** `deploy/cloud/update.sh [--ref REF] [--yes]`。流程：检查工作区干净、有 `.env` → 拉取并对比 → 打印新增的提交与改动文件并询问 → 记录当前提交到 `/home/ubuntu/gnk48-data/last_good_commit` → 停服务 → 冷备份 → 合并（分支）或 `checkout --detach`（tag / 提交号）→ `uv sync --locked` → 若存在 `web/package-lock.json`，使用 Docker `node:24-alpine` 镜像执行 `npm ci --ignore-scripts && npm run build` 构建前端 `web/dist/`（不在宿主机装 Node；`ubuntu` 需有 `docker` 权限，构建失败或缺少 `web/dist/index.html` 会使更新整体失败退出）→ 启动 → 最多等 30 秒确认 active 并打印最近 20 行日志。启动失败不会自动回退，按提示运行 `rollback.sh`。工作区有未提交改动时它会拒绝，不会去动你的改动；仓库里的 `gnk48-bot.service` 与 `/etc` 里的不一致时只打印提醒和重装命令，不改 `/etc`。服务原本没在运行、也没设置开机自启时，更新代码后不会把它启动起来（避免切换日之前误把 bot 拉起来）。
 
 **回退：** `deploy/cloud/rollback.sh [COMMIT] [--yes]`，不给 COMMIT 就回到 `last_good_commit`。只回退代码，不动 `storage/`；结尾会打印“数据也要回退”的手动步骤（先停服务，把 `storage` 改名成 `storage.bad-<时间>`，再从选定的备份解包），脚本不执行。回退后 HEAD 是 detached 的，下次 `update.sh` 会先切回 `main`。启动规则与上面的更新一致：回退前服务在运行、或者已经设置开机自启，回退后才会启动它；否则只回退代码，并打印手动启动的命令（`sudo -n systemctl start gnk48-bot`），不替你启动（避免切换日之前误把 bot 拉起来，和 Windows 上还在跑的 bot 同时连 QQ）。
 
@@ -515,6 +515,43 @@ docker stats --no-stream gnk48-neo4j gnk48-mysql
 ```
 
 `.env`（项目根目录与 `deploy/cloud/` 各一个）要自己另外备份，比如用 `rsync` 拉回你自己的机器再放进密码管理器；它们不会出现在 `backup.sh` 的备份里。
+
+### 网页入口与 Cloudflare Tunnel
+
+线上网页聊天通过 Cloudflare Tunnel 出站接入，**不装 Caddy、不开放公网 80/443 端口、也不挂 Cloudflare Access**（鉴权由应用自身的 `/web` 一次性登录码与 `__Host-gnk48_web` Cookie 承担，见根目录 `README.md` 2.19 与 `docs/web_api_v1.md`）。
+
+- **容器与网络**：独立容器 `gnk48-cloudflared`，使用 `--network host` 直接回环转发到本机 `http://127.0.0.1:8080`（bot 默认监听 `127.0.0.1:8080`）。
+- **Token 文件**：`/home/ubuntu/gnk48-data/cloudflared.env`，仅含一行 `TUNNEL_TOKEN=<真实 token>`，权限 `600`。**严禁把真实 token 写进仓库、命令历史或截图**；它也不进 `backup.sh` 的备份，请另存密码管理器。
+- **域名路由与 DNS**：在 Cloudflare Zero Trust 的该 Tunnel Public Hostname 中配置：
+  - `azumaseren.dpdns.org` → `http://127.0.0.1:8080`（HTTP）；
+  - DNS 记录由 Tunnel 自动维护为指向 `<tunnel-id>.cfargotunnel.com` 的代理（Proxied / 橙云）CNAME。
+- **bot 侧 `.env` 配合项**：
+  - `WEB_ENABLED=true`
+  - `WEB_TRUST_PROXY=true`（仅在回环对端信任 `CF-Connecting-IP` 做单 IP 登录限速）
+  - `WEB_COOKIE_SECURE=true`（强制 `__Host-` / `Secure` Cookie 与 `https` `Origin` 校验）
+- **前端构建依赖**：`update.sh` 通过 `docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/.npm -v "$REPO_ROOT/web:/app" -w /app node:24-alpine sh -c 'npm ci --ignore-scripts && npm run build'` 产出 `web/dist/`；`ubuntu` 用户需在 `docker` 组内，宿主机无需安装 Node。
+
+重装 VPS 时的 Tunnel 重建步骤：
+
+```bash
+# 1) 写入 token（用 read -rs 避免进入 shell 历史）
+mkdir -p /home/ubuntu/gnk48-data
+read -rs -p "Cloudflare Tunnel token: " CF_TOKEN; echo
+printf 'TUNNEL_TOKEN=%s\n' "$CF_TOKEN" > /home/ubuntu/gnk48-data/cloudflared.env
+unset CF_TOKEN
+chmod 600 /home/ubuntu/gnk48-data/cloudflared.env
+
+# 2) 启动 gnk48-cloudflared（--network host 直连 127.0.0.1:8080）
+docker run -d --name gnk48-cloudflared --restart unless-stopped --network host \
+  --env-file /home/ubuntu/gnk48-data/cloudflared.env \
+  cloudflare/cloudflared:latest tunnel --no-autoupdate run
+
+# 3) 验证隧道与本机入口
+docker logs --tail 20 gnk48-cloudflared
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/me   # 预期：401
+```
+
+如果更换了 Tunnel 实例，需同步在 Cloudflare 控制台确认 `azumaseren.dpdns.org` 的 Public Hostname 仍指向 `http://127.0.0.1:8080` 且对应 CNAME 已更新。
 
 ## 12. 排错表
 
