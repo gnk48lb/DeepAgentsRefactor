@@ -154,14 +154,27 @@ function ImagePartView({
 
   const url = api.artifactUrl(part.artifact_id);
   return (
-    <div className="group relative inline-block max-w-full overflow-hidden rounded-xl border bg-muted/30">
+    <div
+      className={cn(
+        "group relative inline-block max-w-full overflow-hidden rounded-xl border",
+        isUser ? "border-white/15 bg-zinc-800/80" : "bg-muted/30",
+      )}
+    >
       <button
         type="button"
         onClick={() => onPreviewImage({ src: url, alt: part.alt || "图片", downloadUrl: url })}
-        className="block cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          "block cursor-zoom-in focus-visible:outline-none focus-visible:ring-2",
+          isUser ? "focus-visible:ring-white/60" : "focus-visible:ring-ring",
+        )}
         aria-label={`放大查看 ${part.alt || "图片"}`}
       >
-        <img src={url} alt={part.alt || "图片"} className="max-h-80 w-auto max-w-full object-contain" loading="lazy" />
+        <img
+          src={url}
+          alt={part.alt || "图片"}
+          className={cn("w-auto max-w-full object-contain", isUser ? "max-h-52" : "max-h-80")}
+          loading="lazy"
+        />
       </button>
       <a
         href={url}

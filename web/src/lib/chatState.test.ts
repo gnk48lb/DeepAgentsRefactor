@@ -191,6 +191,80 @@ describe("pending bubble reconciliation", () => {
     expect(reconcilePendingMessages(pending, [qqMsg, wrongCount, exact], "s1")).toEqual([]);
   });
 
+  it("reconciles single, multi-artifact, partial-fallback, and steering image messages by summed image count", () => {
+    const singlePending = [
+      createPendingMessage({
+        clientMsgId: "img-single",
+        sessionId: "s1",
+        text: "单图",
+        imageCount: 1,
+        initialAfterSeq: 1,
+        isFollowup: false,
+      }),
+    ];
+    const singleServer: Message = {
+      seq: 2,
+      ts: 1700000002,
+      type: "user_message",
+      role: "user",
+      origin: "web",
+      parts: [
+        { type: "text", text: "单图", format: "plain" },
+        { type: "image", artifact_id: "a".repeat(32), count: 1, qq_only: false, alt: "image_1.jpg" },
+      ],
+    };
+    expect(reconcilePendingMessages(singlePending, [singleServer], "s1")).toEqual([]);
+
+    const multiPending = [
+      createPendingMessage({
+        clientMsgId: "img-multi-1",
+        sessionId: "s1",
+        text: "两张图",
+        imageCount: 2,
+        initialAfterSeq: 2,
+        isFollowup: true,
+      }),
+      createPendingMessage({
+        clientMsgId: "img-multi-2",
+        sessionId: "s1",
+        text: "两张图",
+        imageCount: 2,
+        initialAfterSeq: 2,
+        isFollowup: true,
+      }),
+    ];
+    const multiArtifactServer: Message = {
+      seq: 3,
+      ts: 1700000003,
+      type: "user_message",
+      role: "user",
+      origin: "web",
+      parts: [
+        { type: "text", text: "两张图", format: "plain" },
+        { type: "image", artifact_id: "b".repeat(32), count: 1, qq_only: false, alt: "image_1.jpg" },
+        { type: "image", artifact_id: "c".repeat(32), count: 1, qq_only: false, alt: "image_2.jpg" },
+      ],
+    };
+    // 第一条到达（两张独立 ImagePart），FIFO 只核销 img-multi-1
+    const afterFirst = reconcilePendingMessages(multiPending, [multiArtifactServer], "s1");
+    expect(afterFirst.map((p) => p.client_msg_id)).toEqual(["img-multi-2"]);
+
+    // 第二条部分落盘失败（1 张真实 artifact + 1 张占位），总 count 仍为 2，准确核销 img-multi-2
+    const partialFallbackServer: Message = {
+      seq: 4,
+      ts: 1700000004,
+      type: "user_message",
+      role: "user",
+      origin: "web",
+      parts: [
+        { type: "text", text: "两张图", format: "plain" },
+        { type: "image", artifact_id: "d".repeat(32), count: 1, qq_only: false, alt: "image_1.jpg" },
+        { type: "image", artifact_id: null, count: 1, qq_only: false, alt: "用户上传图片" },
+      ],
+    };
+    expect(reconcilePendingMessages(multiPending, [multiArtifactServer, partialFallbackServer], "s1")).toEqual([]);
+  });
+
   it("keeps other sessions' pending bubbles and supports removal by client_msg_id or session_id", () => {
     const p1 = createPendingMessage({
       clientMsgId: "c-s1",

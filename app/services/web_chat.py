@@ -305,9 +305,26 @@ def map_event_to_message(ev: SessionEvent) -> Message:
         parts: list[MessagePart] = []
         if text:
             parts.append(TextPart(text=text, format="plain"))
-        if payload.get("has_image"):
-            count = _safe_int(payload.get("image_count"), default=1, minimum=1)
-            parts.append(ImagePart(artifact_id=None, count=count, qq_only=False, alt="用户上传图片"))
+        art_parts: list[ImagePart] = []
+        raw_artifacts = payload.get("artifacts")
+        if isinstance(raw_artifacts, (list, tuple)):
+            for item in raw_artifacts:
+                if not isinstance(item, dict):
+                    continue
+                aid = item.get("artifact_id")
+                kind = item.get("kind")
+                if not isinstance(aid, str) or not aid or kind != "image":
+                    continue
+                art_name = sanitize_filename(item.get("name") or "用户上传图片")
+                art_parts.append(ImagePart(artifact_id=aid, count=1, qq_only=False, alt=art_name))
+        parts.extend(art_parts)
+        has_image = bool(payload.get("has_image"))
+        if has_image or art_parts:
+            default_count = max(1, len(art_parts)) if has_image else len(art_parts)
+            image_count = _safe_int(payload.get("image_count"), default=default_count, minimum=0)
+            remaining = image_count - len(art_parts)
+            if remaining > 0:
+                parts.append(ImagePart(artifact_id=None, count=remaining, qq_only=False, alt="用户上传图片"))
         return Message(
             seq=ev.seq,
             ts=ev.ts,
@@ -543,13 +560,7 @@ async def stop_session_turn(uid: str, session_id: str) -> StopResponse:
     return StopResponse(status=status)
 
 
-def _decode_outbox_image(item: Any) -> tuple[bytes, str] | None:
-    if not isinstance(item, dict):
-        return None
-    image_obj = item.get("image_url")
-    url = image_obj.get("url") if isinstance(image_obj, dict) else None
-    if not isinstance(url, str):
-        return None
+def _decode_image_data_uri(url: str) -> tuple[bytes, str] | None:
     m = _DATA_URI_RE.match(url.strip())
     if m is None:
         return None
@@ -566,8 +577,69 @@ def _decode_outbox_image(item: Any) -> tuple[bytes, str] | None:
     return data, (sniffed if sniffed is not None else "application/octet-stream")
 
 
+def _decode_outbox_image(item: Any) -> tuple[bytes, str] | None:
+    if not isinstance(item, dict):
+        return None
+    image_obj = item.get("image_url")
+    url = image_obj.get("url") if isinstance(image_obj, dict) else None
+    if not isinstance(url, str):
+        return None
+    return _decode_image_data_uri(url)
+
+
+def _cleanup_artifacts_if_needed(wstore: web_store.WebStore) -> None:
+    try:
+        expired_cnt, total_bytes = wstore.artifact_quota_state()
+        if expired_cnt > 0 or total_bytes > web_store.ARTIFACT_MAX_TOTAL_BYTES:
+            wstore.cleanup_artifacts()
+    except Exception as exc:
+        logger.warning(f"⚠️ [web_artifacts] 清理过期/超配额产物失败（非致命）: {type(exc).__name__}")
+
+
+def _artifact_descriptor(art: web_store.WebArtifact) -> dict[str, Any]:
+    return {
+        "artifact_id": art.artifact_id,
+        "kind": art.kind,
+        "name": art.name,
+        "mime": art.mime,
+        "size": art.size,
+    }
+
+
 class _WebArtifactSink:
-    """绑定在网页回合上下文里的助手产物落盘钩子（QQ/定时回合不绑定）。"""
+    """绑定在网页回合上下文里的产物落盘钩子（QQ/定时回合不绑定）。"""
+
+    def save_user_images(self, session_id: str, user_id: str, data_uris: Sequence[str]) -> list[dict[str, Any]]:
+        """同步落盘经 image_intake 规范化（去 EXIF/GPS、重编码 JPEG）的用户上传图片，无需回填 event_seq。"""
+        wstore = web_store.get_web_store()
+        saved: list[web_store.WebArtifact] = []
+        for idx, data_uri in enumerate(data_uris, start=1):
+            if not isinstance(data_uri, str):
+                continue
+            decoded = _decode_image_data_uri(data_uri)
+            if decoded is None:
+                continue
+            raw, mime = decoded
+            ext = _IMAGE_EXT_BY_MIME.get(mime)
+            if ext is None:
+                continue
+            try:
+                saved.append(
+                    wstore.save_artifact(
+                        user_id=user_id,
+                        session_id=session_id,
+                        event_seq=None,
+                        kind="image",
+                        name=f"image_{idx}{ext}",
+                        mime=mime,
+                        data=raw,
+                    )
+                )
+            except Exception as exc:
+                logger.warning(f"⚠️ [web_artifacts] 保存用户上传图片失败（非致命）: {type(exc).__name__}")
+        if saved:
+            _cleanup_artifacts_if_needed(wstore)
+        return [_artifact_descriptor(art) for art in saved]
 
     async def save_outputs(
         self,
@@ -623,12 +695,7 @@ class _WebArtifactSink:
                     )
                 except Exception as exc:
                     logger.warning(f"⚠️ [web_artifacts] 保存助手文件失败（非致命）: {type(exc).__name__}")
-            try:
-                expired_cnt, total_bytes = wstore.artifact_quota_state()
-                if expired_cnt > 0 or total_bytes > web_store.ARTIFACT_MAX_TOTAL_BYTES:
-                    wstore.cleanup_artifacts()
-            except Exception as exc:
-                logger.warning(f"⚠️ [web_artifacts] 清理过期/超配额产物失败（非致命）: {type(exc).__name__}")
+            _cleanup_artifacts_if_needed(wstore)
             return saved
 
         saved_items = await asyncio.to_thread(_persist)
@@ -644,15 +711,7 @@ class _WebArtifactSink:
                 mime=art.mime,
                 size=art.size,
             )
-            descriptors.append(
-                {
-                    "artifact_id": art.artifact_id,
-                    "kind": art.kind,
-                    "name": art.name,
-                    "mime": art.mime,
-                    "size": art.size,
-                }
-            )
+            descriptors.append(_artifact_descriptor(art))
         return descriptors
 
     async def bind_seq(self, artifact_ids: Sequence[str], event_seq: int) -> None:

@@ -92,11 +92,22 @@ def _emit_user_message(store: Any, uid: str, sid: str, text: str, data_uris: Seq
         if is_web:
             payload["origin"] = "web"
         return store.emit_event(sid, "user_message", payload)
+    user_artifacts: list[dict[str, Any]] = []
+    if is_web:
+        artifact_sink = chat_state._artifact_sink.get()
+        if artifact_sink is not None and hasattr(artifact_sink, "save_user_images"):
+            try:
+                user_artifacts = list(artifact_sink.save_user_images(sid, uid, data_uris))
+            except Exception as art_err:
+                logger.warning(f"⚠️ [web_artifacts] 持久化网页用户图片失败（非致命）: {type(art_err).__name__}")
+                user_artifacts = []
     refs = image_stash.put(uid, sid, data_uris)
     try:
         payload = {"text": text, "has_image": True, "image_count": len(data_uris)}
         if is_web:
             payload["origin"] = "web"
+            if user_artifacts:
+                payload["artifacts"] = user_artifacts
         seq = store.emit_event(sid, "user_message", payload)
     except BaseException:
         image_stash.evict(refs)

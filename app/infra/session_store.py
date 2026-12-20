@@ -142,11 +142,16 @@ class TurnState:
     outbox: list
 
 
+_EXCLUDED_SEARCH_KEYS = frozenset({"artifact_id"})
+
+
 def _string_leaves(obj: Any) -> Iterable[str]:
     if isinstance(obj, str):
         yield obj
     elif isinstance(obj, dict):
-        for v in obj.values():
+        for k, v in obj.items():
+            if k in _EXCLUDED_SEARCH_KEYS:
+                continue
             yield from _string_leaves(v)
     elif isinstance(obj, (list, tuple)):
         for v in obj:

@@ -23,9 +23,10 @@ from app import config
 from app.infra import session_store, web_store
 from app.infra.session_store import SessionStore
 from app.infra.web_store import ARTIFACT_TTL_SECONDS, WebStore, is_valid_artifact_id
-from app.runtime import outbox, progress
+from app.memory import extractor, injector
+from app.runtime import image_stash, outbox, progress
 from app.services import chat_commands, chat_round, chat_service, web_auth, web_chat, web_hub
-from app.services.chat_types import ChatReply
+from app.services.chat_types import ChatReply, _TurnHandle
 from app.services.web_contract import ArtifactEvent, MessageListResponse, SendMessageResponse
 from app.utils.images import sniff_safe_image_mime
 from plugins import _web_app
@@ -59,6 +60,9 @@ class _FakeAgent:
 
     async def aget_state(self, _cfg):
         return SimpleNamespace(values={"messages": self._messages}, tasks=())
+
+    async def ainvoke(self, _payload, _cfg):
+        return {"messages": self._messages}
 
 
 def test_sniff_safe_image_mime_strict():
@@ -924,6 +928,309 @@ async def test_multipart_upload_security_limits_dedup_and_forwarding(web_env, mo
     assert status == 413
     assert json.loads(raw_body)["error"] == "payload_too_large"
     assert consumed < len(stream_chunks)
+
+
+def _make_jpeg_with_exif(size: tuple[int, int] = (24, 16), color: tuple[int, int, int] = (10, 80, 160)) -> bytes:
+    img = Image.new("RGB", size, color)
+    exif = Image.Exif()
+    exif[0x010F] = "EXIF_SECRET_MAKE"
+    exif[0x0110] = "EXIF_SECRET_MODEL"
+    exif[0x0112] = 6  # Orientation: 90° CW，确认 exif_transpose 生效且元数据被剥离
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=95, exif=exif.tobytes())
+    raw = buf.getvalue()
+    assert b"EXIF_SECRET_MAKE" in raw
+    return raw
+
+
+def _search_text_of(store: SessionStore, session_id: str, seq: int) -> str:
+    row = store._conn.execute(
+        "SELECT search_text FROM events WHERE session_id = ? AND seq = ?",
+        (session_id, seq),
+    ).fetchone()
+    assert row is not None
+    return str(row["search_text"])
+
+
+async def test_user_uploaded_images_normalized_artifacts_e2e_and_fallbacks(web_env, monkeypatch):
+    w, s = web_env
+    uid = "owner"
+    sess = s.create_session("user-img-chat", activate=True, user_id=uid)
+    s.touch_user(uid)
+    s.touch_user(MEMBER_A_OID)
+
+    assert not inspect.iscoroutinefunction(chat_round._emit_user_message)
+    monkeypatch.setattr(config, "QQ_IMAGE_MAX_PER_MESSAGE", 3)
+    monkeypatch.setattr(config, "STEERING_ENABLED", False)
+    monkeypatch.setattr(config, "PROGRESS_ENABLED", False)
+    monkeypatch.setattr(config, "QQ_FILE_ENABLED", False)
+    monkeypatch.setattr(config, "SCHEDULER_ENABLED", False)
+    monkeypatch.setattr(config, "CHECKPOINT_PRUNE_NESTED", False)
+
+    saved_agents = dict(chat_service.chat_state._agents)
+    saved_cp = chat_service.chat_state._checkpointer
+    chat_service.chat_state._agents.clear()
+    chat_service.chat_state._agents["owner"] = _FakeAgent([AIMessage(content="收到图片")])
+    chat_service.chat_state._checkpointer = None
+    monkeypatch.setattr(injector, "build_initial_messages", lambda q, **kw: [HumanMessage(content=q, name="user")])
+
+    async def _noop_extract(text: str, *, user_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(extractor, "extract_and_store_memory", _noop_extract)
+
+    exif_jpeg_1 = _make_jpeg_with_exif((24, 16), (10, 80, 160))
+    exif_jpeg_2 = _make_jpeg_with_exif((32, 20), (200, 60, 40))
+    app = _web_app.build_app()
+    owner_cookies = _login_cookie(OWNER_OID)
+    member_cookies = _login_cookie(MEMBER_A_OID)
+    boundary = "----UserImgBoundary"
+
+    try:
+        async with _client(app, owner_cookies) as c, _client(app, member_cookies) as mc:
+            # 1. 网页多图上传（带真实 EXIF/GPS）：落盘规范化字节且去 EXIF、不入 search_text
+            body_multi = _build_multipart_body(
+                boundary,
+                [("session_id", sess.id), ("client_msg_id", "u-exif-2"), ("text", "两张图看看")],
+                [
+                    ("images", "p1.jpg", "image/jpeg", exif_jpeg_1),
+                    ("images", "p2.jpg", "image/jpeg", exif_jpeg_2),
+                ],
+            )
+            r = await c.post(
+                "/api/messages",
+                content=body_multi,
+                headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r.status_code == 202
+            for t in list(web_chat._background_tasks):
+                await t
+
+            user_ev = s.get_last_events(sess.id, limit=5, types=("user_message",))[-1]
+            assert user_ev.payload["origin"] == "web"
+            arts = user_ev.payload["artifacts"]
+            assert len(arts) == 2
+            aids = [item["artifact_id"] for item in arts]
+            assert all(is_valid_artifact_id(aid) for aid in aids)
+            assert [item["name"] for item in arts] == ["image_1.jpg", "image_2.jpg"]
+            assert all(item["kind"] == "image" and item["mime"] == "image/jpeg" for item in arts)
+
+            user_search = _search_text_of(s, sess.id, user_ev.seq)
+            for aid, orig_bytes, expected_size in zip(aids, (exif_jpeg_1, exif_jpeg_2), ((16, 24), (20, 32))):
+                saved_bytes = w.read_artifact_bytes(aid)
+                assert saved_bytes is not None
+                assert saved_bytes != orig_bytes
+                assert sniff_safe_image_mime(saved_bytes) == "image/jpeg"
+                assert b"EXIF_SECRET_MAKE" not in saved_bytes
+                assert b"EXIF_SECRET_MODEL" not in saved_bytes
+                with Image.open(BytesIO(saved_bytes)) as norm_img:
+                    assert norm_img.size == expected_size
+                    assert len(norm_img.getexif()) == 0
+                stored_meta = w.get_artifact(aid)
+                assert stored_meta is not None and stored_meta.event_seq is None
+                # artifact_id 不进入 search_text（也搜不到）
+                assert aid not in user_search
+                assert s.search_events(aid, user_id=uid) == []
+
+            # 历史接口、SSE message 与 /api/files/{aid} 端到端可用
+            mr = await c.get(f"/api/sessions/{sess.id}/messages")
+            assert mr.status_code == 200
+            parsed = MessageListResponse.model_validate(mr.json())
+            user_msg = next(m for m in parsed.messages if m.seq == user_ev.seq)
+            img_parts = [p for p in user_msg.parts if p.type == "image"]
+            assert [p.artifact_id for p in img_parts] == aids
+            assert all(p.count == 1 and not p.qq_only for p in img_parts)
+
+            sse_msgs = await web_chat.read_new_display_events(sess.id, user_ev.seq - 1)
+            assert sse_msgs[0].parts == user_msg.parts
+
+            dl_ok = await c.get(f"/api/files/{aids[0]}")
+            assert dl_ok.status_code == 200
+            assert dl_ok.headers["content-type"] == "image/jpeg"
+            assert dl_ok.headers["content-disposition"].startswith("inline;")
+            assert dl_ok.headers["content-security-policy"] == "sandbox"
+            assert dl_ok.headers["x-content-type-options"] == "nosniff"
+            assert (await mc.get(f"/api/files/{aids[0]}")).status_code == 404
+
+            # 2. 单图上传 + 助手产物同样验证 artifact_id 不进入 search_text
+            body_one = _build_multipart_body(
+                boundary,
+                [("session_id", sess.id), ("client_msg_id", "u-exif-1"), ("text", "单图")],
+                [("images", "single.jpg", "image/jpeg", exif_jpeg_1)],
+            )
+            r = await c.post(
+                "/api/messages",
+                content=body_one,
+                headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r.status_code == 202
+            for t in list(web_chat._background_tasks):
+                await t
+            single_ev = s.get_last_events(sess.id, limit=5, types=("user_message",))[-1]
+            assert len(single_ev.payload["artifacts"]) == 1
+            single_aid = single_ev.payload["artifacts"][0]["artifact_id"]
+            assert single_aid not in _search_text_of(s, sess.id, single_ev.seq)
+
+            asst_art_id = "a" * 32
+            asst_seq = s.emit_event(
+                sess.id,
+                "assistant_message",
+                {
+                    "text": "助手已出图",
+                    "origin": "web",
+                    "artifacts": [
+                        {
+                            "artifact_id": asst_art_id,
+                            "kind": "image",
+                            "name": "plot.png",
+                            "mime": "image/png",
+                            "size": 9,
+                        }
+                    ],
+                },
+            )
+            assert asst_seq is not None
+            assert asst_art_id not in _search_text_of(s, sess.id, asst_seq)
+            assert s.search_events(asst_art_id, user_id=uid) == []
+
+            # 3. save_artifact 全部失败与部分失败：不中断发送且 map_event_to_message 保持总图数
+            real_save = w.save_artifact
+            call_count = {"n": 0}
+
+            def _fail_all(*args, **kwargs):
+                raise OSError("disk full")
+
+            monkeypatch.setattr(w, "save_artifact", _fail_all)
+            r_all_fail = await c.post(
+                "/api/messages",
+                content=_build_multipart_body(
+                    boundary,
+                    [("session_id", sess.id), ("client_msg_id", "u-save-fail-all"), ("text", "全失败")],
+                    [
+                        ("images", "1.jpg", "image/jpeg", exif_jpeg_1),
+                        ("images", "2.jpg", "image/jpeg", exif_jpeg_2),
+                    ],
+                ),
+                headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r_all_fail.status_code == 202
+            for t in list(web_chat._background_tasks):
+                await t
+            fail_ev = s.get_last_events(sess.id, limit=5, types=("user_message",))[-1]
+            assert "artifacts" not in fail_ev.payload
+            fail_msg = web_chat.map_event_to_message(fail_ev)
+            fail_imgs = [p for p in fail_msg.parts if p.type == "image"]
+            assert len(fail_imgs) == 1 and fail_imgs[0].artifact_id is None and fail_imgs[0].count == 2
+
+            def _fail_second(*args, **kwargs):
+                call_count["n"] += 1
+                if call_count["n"] == 2:
+                    raise OSError("second failed")
+                return real_save(*args, **kwargs)
+
+            monkeypatch.setattr(w, "save_artifact", _fail_second)
+            r_partial = await c.post(
+                "/api/messages",
+                content=_build_multipart_body(
+                    boundary,
+                    [("session_id", sess.id), ("client_msg_id", "u-save-fail-partial"), ("text", "部分失败")],
+                    [
+                        ("images", "1.jpg", "image/jpeg", exif_jpeg_1),
+                        ("images", "2.jpg", "image/jpeg", exif_jpeg_2),
+                    ],
+                ),
+                headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r_partial.status_code == 202
+            for t in list(web_chat._background_tasks):
+                await t
+            partial_ev = s.get_last_events(sess.id, limit=5, types=("user_message",))[-1]
+            assert len(partial_ev.payload["artifacts"]) == 1
+            partial_msg = web_chat.map_event_to_message(partial_ev)
+            partial_imgs = [p for p in partial_msg.parts if p.type == "image"]
+            assert len(partial_imgs) == 2
+            assert partial_imgs[0].artifact_id == partial_ev.payload["artifacts"][0]["artifact_id"]
+            assert partial_imgs[0].count == 1
+            assert partial_imgs[1].artifact_id is None and partial_imgs[1].count == 1
+            monkeypatch.setattr(w, "save_artifact", real_save)
+
+            # 4. 网页运行中带图插话（steering）经 _queue_followup 同样自动落盘规范化图
+            monkeypatch.setattr(config, "STEERING_ENABLED", True)
+            monkeypatch.setattr(config, "STEERING_MAX_QUEUED", 2)
+            lock = chat_service.chat_state._user_lock(uid)
+            await lock.acquire()
+            dummy_task = asyncio.create_task(asyncio.sleep(10))
+            chat_service.chat_state._current_turns[uid] = _TurnHandle(
+                task=dummy_task,
+                session_id=sess.id,
+                user_id=uid,
+                started_at=time.monotonic(),
+                source="web",
+            )
+            before_seq = s.last_seq(sess.id)
+            try:
+                r_steer = await c.post(
+                    "/api/messages",
+                    content=_build_multipart_body(
+                        boundary,
+                        [("session_id", sess.id), ("client_msg_id", "u-steer-img"), ("text", "补充一张图")],
+                        [("images", "steer.jpg", "image/jpeg", exif_jpeg_1)],
+                    ),
+                    headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
+                )
+                assert r_steer.status_code == 202
+                steer_ev = None
+                for _ in range(100):
+                    candidates = s.get_events(sess.id, start_seq=before_seq + 1, types=("user_message",))
+                    if candidates:
+                        steer_ev = candidates[-1]
+                        break
+                    await asyncio.sleep(0.02)
+                assert steer_ev is not None
+                assert steer_ev.payload["origin"] == "web"
+                assert len(steer_ev.payload["artifacts"]) == 1
+                steer_aid = steer_ev.payload["artifacts"][0]["artifact_id"]
+                steer_bytes = w.read_artifact_bytes(steer_aid)
+                assert steer_bytes is not None and b"EXIF_SECRET_MAKE" not in steer_bytes
+                s.mark_processed(sess.id)
+            finally:
+                chat_service.chat_state._current_turns.pop(uid, None)
+                dummy_task.cancel()
+                lock.release()
+                for t in list(web_chat._background_tasks):
+                    await t
+                await asyncio.gather(dummy_task, return_exceptions=True)
+
+            # 5. QQ 回合 user_message 不含 artifacts / origin；历史旧网页事件无 artifacts 仍回退占位
+            chat_round._emit_user_message(
+                s,
+                uid,
+                sess.id,
+                "QQ 图片消息",
+                [f"data:image/jpeg;base64,{base64.b64encode(JPEG_BYTES).decode('ascii')}"],
+            )
+            qq_ev = s.get_last_events(sess.id, limit=5, types=("user_message",))[-1]
+            assert qq_ev.payload == {"text": "QQ 图片消息", "has_image": True, "image_count": 1}
+
+            legacy_seq = s.emit_event(
+                sess.id,
+                "user_message",
+                {"text": "旧网页图", "has_image": True, "image_count": 2, "origin": "web"},
+            )
+            assert legacy_seq is not None
+            legacy_ev = s.get_events(sess.id, start_seq=legacy_seq, limit=1)[0]
+            legacy_msg = web_chat.map_event_to_message(legacy_ev)
+            legacy_imgs = [p for p in legacy_msg.parts if p.type == "image"]
+            assert len(legacy_imgs) == 1 and legacy_imgs[0].artifact_id is None and legacy_imgs[0].count == 2
+
+            # 6. 归档会话后用户上传图同样返 404
+            s.archive_session(sess.id, user_id=uid)
+            assert (await c.get(f"/api/files/{aids[0]}")).status_code == 404
+    finally:
+        image_stash.reset_runtime_state()
+        chat_service.chat_state._agents.clear()
+        chat_service.chat_state._agents.update(saved_agents)
+        chat_service.chat_state._checkpointer = saved_cp
 
 
 def test_step5_static_invariants():
