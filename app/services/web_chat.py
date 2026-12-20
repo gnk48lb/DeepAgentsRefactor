@@ -19,7 +19,7 @@ from typing import Any, Literal
 from app import config
 from app.infra import session_store, web_store
 from app.infra.session_store import SessionEvent, SessionInfo
-from app.services import chat_commands, chat_service, session_log, web_hub
+from app.services import chat_commands, chat_service, file_staging, session_log, web_hub
 from app.services.chat_types import ChatReply
 from app.services.web_contract import (
     DISPLAY_EVENT_TYPES,
@@ -171,6 +171,23 @@ class UploadedImage:
 
     filename: str
     data: bytes
+
+
+@dataclass(frozen=True)
+class UploadedSessionFileInput:
+    """流式解析后待暂存的网页上传文件（字节仅在内存中流转，绝不返回 path）。"""
+
+    filename: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class UploadedSessionFile:
+    """返回给前端的脱敏文件暂存结果（严禁包含服务器/沙箱路径）。"""
+
+    name: str
+    size: int
+    seq: int
 
 
 @dataclass(frozen=True)
@@ -1005,6 +1022,48 @@ async def submit_message(
         base_seq=base_seq,
         duplicate=False,
     )
+
+
+async def upload_session_files(
+    identity: Identity,
+    session_id: str,
+    files: Sequence[UploadedSessionFileInput],
+    *,
+    max_file_bytes: int | None = None,
+) -> list[UploadedSessionFile]:
+    """把网页上传的非图片文件经 file_staging 字节入口暂存到当前会话（返回脱敏清单，严禁含 path）。"""
+    uid = identity.user_id
+    if not await check_session_exists(uid, session_id):
+        raise SessionNotFoundError()
+    ok, why = file_staging.gate(identity, member_code_enabled=chat_service.is_member_code_enabled())
+    if not ok:
+        raise ValidationChatError(why)
+    if not files:
+        raise ValidationChatError("请选择要上传的文件")
+    max_count = config.QQ_FILE_MAX_PER_MESSAGE
+    if len(files) > max_count:
+        raise ValidationChatError(f"一次最多上传 {max_count} 个文件，请分批上传。")
+    limit_mb = config.QQ_FILE_MAX_MB_OWNER if identity.is_owner else config.QQ_FILE_MAX_MB_MEMBER
+    limit = (limit_mb * 1024 * 1024) if max_file_bytes is None else max(1, int(max_file_bytes))
+    for item in files:
+        if not item.data:
+            raise ValidationChatError(f"文件「{sanitize_filename(item.filename)}」是空的，请重新选择。")
+        if len(item.data) > limit:
+            raise PayloadTooLargeError("文件超过单文件大小上限")
+
+    outcome = await file_staging.stage_uploaded_bytes(
+        [(item.filename, item.data) for item in files],
+        identity=identity,
+        session_id=session_id,
+        max_file_bytes=max_file_bytes,
+    )
+    results: list[UploadedSessionFile] = []
+    for staged_item, seq in zip(outcome.staged, outcome.seqs, strict=False):
+        if seq is not None:
+            results.append(UploadedSessionFile(name=staged_item.display_name, size=staged_item.size, seq=seq))
+    if not results:
+        raise ValidationChatError(outcome.errors[0] if outcome.errors else "文件上传失败，请稍后重试。")
+    return results
 
 
 async def check_session_exists(uid: str, session_id: str) -> bool:

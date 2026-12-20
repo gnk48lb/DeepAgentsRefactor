@@ -21,10 +21,10 @@
 - 前端 Markdown 渲染（助手文本一律 `markdown` 且保留单换行，用户文本一律 `plain`）；
 - 图片收发（用户 `multipart/form-data` 上传图片、助手图片产物 `inline` 展示）；
 - 助手产物文件下载（`GET /api/files/{artifact_id}`）；
+- 网页端非图片文件上传（`POST /api/sessions/{sid}/files`，复用 `file_staging` 字节入口供 CodeAgent 使用）；
 - 手机端适配。
 
 ### v2+（不在 v1 范围，仅在模型/事件名中按需预留）
-- 任意文件上传（非图片）；
 - token 级 `delta` 流与工具级 `trace` 流（`SSE_EVENT_NAMES` 与 `MessagePart` 已预留 `delta` / `trace`）；
 - 定时任务管理 UI；
 - 长期记忆管理 UI；
@@ -215,6 +215,12 @@
   - 一律带 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: sandbox`、`Cache-Control: no-store`；
   - 按文件字节**魔数**确认属于 `png` / `jpeg` / `gif` / `webp` 时才返回 `Content-Disposition: inline` 及对应图片 MIME；
   - 其余一律强制 `Content-Disposition: attachment`（文件名经净化处理）+ `Content-Type: application/octet-stream`。
+
+### 5.11 `POST /api/sessions/{sid}/files`
+- 鉴权顺序：`authenticate_identity`（401 / 403）→ 校验 `multipart/form-data` 与同源 `Origin` / `Host` / `scheme`（415 / 403）→ 服务就绪（503 `not_ready`）→ 会话归属与未归档校验（404 `not_found`）。
+- 请求：`multipart/form-data`，仅接受 `files` 字段（可多个，上限 `QQ_FILE_MAX_PER_MESSAGE`）；服务端使用流式分块限长解析（先查 `Content-Length`，读流累计超单文件上限 `QQ_FILE_MAX_MB_OWNER`/`MEMBER` 或请求体总上限立即中断返回 `413 payload_too_large`）。
+- 校验策略与 `file_staging` 完全一致（不做额外扩展名拦截，由 `file_staging.gate`、文件名清洗、单文件大小与 `QQ_FILE_MAX_PER_SESSION` 会话配额及隔离沙箱兜底）；空文件、`gate` 拒绝或超配额返回 `422 validation_error`。
+- 成功返回 `201 {"files": [{"name": str, "size": int, "seq": int}, ...]}`（`Cache-Control: no-store`，**严禁包含 `path` / `gen` / `user_id`**）；写入的 `file_uploaded` 事件由现有 SSE 流推送给前端，并在下一轮消息中由 `_attach_uploaded_files` 自动注入给模型与 CodeAgent。
 
 ---
 

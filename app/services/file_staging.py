@@ -90,6 +90,15 @@ class StageOutcome:
 
 
 @dataclass(frozen=True)
+class ByteUploadOutcome:
+    """字节入口（如网页上传）的结果：与 StageOutcome 平行，额外带上每条 file_uploaded 事件的 seq。"""
+
+    staged: tuple[StagedFile, ...]
+    seqs: tuple[int | None, ...]
+    errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class FileNotice:
     name: str
     size: int
@@ -311,6 +320,29 @@ def _prepare_session_dir(session_id: str) -> Path:
     return sid_dir
 
 
+async def _finalize_owner_tmp(
+    tmp: Path,
+    sid_dir: Path,
+    *,
+    display: str,
+    head: bytes,
+    sha8: str,
+    size: int,
+    session_id: str,
+) -> StagedFile:
+    name_for_disk = display if split_suffix(display)[1] else display + guess_suffix_from_bytes(head)
+    disk_name = make_disk_name(name_for_disk, sha8)
+    final = sid_dir / disk_name
+    if os.path.islink(final) or not _within(str(final.parent), str(sid_dir)):  # noqa: ASYNC240  单次 lstat，无需 to_thread
+        raise FileStageError("文件保存失败，请稍后重新发送")
+    if not final.exists():
+        os.replace(tmp, final)  # 同卷原子；同内容重发时 final 已存在，不再替换（Windows 上目标被占用会失败）
+    await _maybe_cleanup()
+    return StagedFile(
+        display_name=display, disk_name=disk_name, size=size, path=f"{_VIRTUAL_INBOX_PREFIX}{session_id}/{disk_name}"
+    )
+
+
 async def _stage_owner(url: str, *, display: str, limit: int, session_id: str) -> StagedFile:
     sid_dir = _prepare_session_dir(session_id)
     tmp = sid_dir / f".tmp_{uuid.uuid4().hex}"
@@ -326,23 +358,42 @@ async def _stage_owner(url: str, *, display: str, limit: int, session_id: str) -
                 out.write(chunk)
 
             size = await _download(url, limit=limit, on_chunk=write)
-        sha8 = digest.hexdigest()[:8]
-        name_for_disk = display if split_suffix(display)[1] else display + guess_suffix_from_bytes(bytes(head))
-        disk_name = make_disk_name(name_for_disk, sha8)
-        final = sid_dir / disk_name
-        if os.path.islink(final) or not _within(str(final.parent), str(sid_dir)):  # noqa: ASYNC240  单次 lstat，无需 to_thread
-            raise FileStageError("文件保存失败，请稍后重新发送")
-        if not final.exists():
-            os.replace(tmp, final)  # 同卷原子；同内容重发时 final 已存在，不再替换（Windows 上目标被占用会失败）
+        return await _finalize_owner_tmp(
+            tmp,
+            sid_dir,
+            display=display,
+            head=bytes(head),
+            sha8=digest.hexdigest()[:8],
+            size=size,
+            session_id=session_id,
+        )
     finally:
         try:
             os.unlink(tmp)
         except OSError:
             pass
-    await _maybe_cleanup()
-    return StagedFile(
-        display_name=display, disk_name=disk_name, size=size, path=f"{_VIRTUAL_INBOX_PREFIX}{session_id}/{disk_name}"
-    )
+
+
+async def _stage_owner_bytes(data: bytes, *, display: str, session_id: str) -> StagedFile:
+    sid_dir = _prepare_session_dir(session_id)
+    tmp = sid_dir / f".tmp_{uuid.uuid4().hex}"
+    try:
+        with open(tmp, "xb") as out:  # noqa: ASYNC230  复用 owner 临时文件原子落盘逻辑
+            out.write(data)
+        return await _finalize_owner_tmp(
+            tmp,
+            sid_dir,
+            display=display,
+            head=data[:16],
+            sha8=hashlib.sha256(data).hexdigest()[:8],
+            size=len(data),
+            session_id=session_id,
+        )
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 async def _maybe_cleanup() -> None:
@@ -363,12 +414,8 @@ async def _maybe_cleanup() -> None:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-async def _stage_member(url: str, *, display: str, limit: int, user_id: str, session_id: str) -> StagedFile:
-    """没有任何宿主机文件操作：下载结果累积在内存里，经 modal_sandbox 直传到沙箱的上传目录。"""
-    buf = bytearray()
-    await _download(url, limit=limit, on_chunk=buf.extend)
-    data = bytes(buf)
-    del buf
+async def _upload_member_bytes(data: bytes, *, display: str, limit: int, user_id: str, session_id: str) -> StagedFile:
+    """没有任何宿主机文件操作：经 modal_sandbox 直传内存字节到云端沙箱的上传目录。"""
     sha8 = hashlib.sha256(data).hexdigest()[:8]
     name_for_disk = display if split_suffix(display)[1] else display + guess_suffix_from_bytes(data[:16])
     disk_name = make_disk_name(name_for_disk, sha8)
@@ -383,6 +430,15 @@ async def _stage_member(url: str, *, display: str, limit: int, user_id: str, ses
     if not ok:
         raise FileStageError(info)
     return StagedFile(display_name=display, disk_name=disk_name, size=len(data), path=remote, gen=info)
+
+
+async def _stage_member(url: str, *, display: str, limit: int, user_id: str, session_id: str) -> StagedFile:
+    """没有任何宿主机文件操作：下载结果累积在内存里，经 modal_sandbox 直传到沙箱的上传目录。"""
+    buf = bytearray()
+    await _download(url, limit=limit, on_chunk=buf.extend)
+    data = bytes(buf)
+    del buf
+    return await _upload_member_bytes(data, display=display, limit=limit, user_id=user_id, session_id=session_id)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -414,6 +470,106 @@ async def stage_incoming(files: Sequence[IncomingFile], *, identity: Identity, s
         return await _stage_incoming(list(files or ()), identity=identity, session_id=session_id)
     finally:
         _unregister(uid)
+
+
+def _emit_file_uploaded(session_id: str, item: StagedFile, *, is_owner: bool) -> int | None:
+    return session_store.get_store().emit_event(
+        session_id,
+        session_store.EVENT_FILE_UPLOADED,
+        {
+            "name": item.display_name,
+            "path": item.path,
+            "size": item.size,
+            "role": "owner" if is_owner else "member",
+            "gen": item.gen,
+        },
+    )
+
+
+async def stage_uploaded_bytes(
+    files: Sequence[tuple[str, bytes]],
+    *,
+    identity: Identity,
+    session_id: str,
+    max_file_bytes: int | None = None,
+) -> ByteUploadOutcome:
+    """把内存字节（如网页上传）按与 QQ 相同规则暂存到宿主机 inbox 或云端沙箱，并写 file_uploaded 事件。"""
+    uid = identity.user_id
+    _register(uid)
+    try:
+        return await _stage_uploaded_bytes(
+            list(files or ()), identity=identity, session_id=session_id, max_file_bytes=max_file_bytes
+        )
+    finally:
+        _unregister(uid)
+
+
+async def _stage_uploaded_bytes(
+    files: list[tuple[str, bytes]],
+    *,
+    identity: Identity,
+    session_id: str,
+    max_file_bytes: int | None = None,
+) -> ByteUploadOutcome:
+    uid = identity.user_id
+    is_owner = identity.is_owner
+    started = time.monotonic()
+    staged: list[StagedFile] = []
+    seqs: list[int | None] = []
+    errors: list[str] = []
+    total_bytes = 0
+    try:
+        batch = files[: config.QQ_FILE_MAX_PER_MESSAGE]
+        if len(files) > len(batch):
+            errors.append(
+                f"一次最多接收 {config.QQ_FILE_MAX_PER_MESSAGE} 个文件，多出的 {len(files) - len(batch)} 个没有接收。"
+            )
+        limit_mb = config.QQ_FILE_MAX_MB_OWNER if is_owner else config.QQ_FILE_MAX_MB_MEMBER
+        limit = (limit_mb * 1024 * 1024) if max_file_bytes is None else max(1, int(max_file_bytes))
+        limit_label = f"{limit_mb} MB" if max_file_bytes is None else format_file_size(limit)
+        for raw_name, raw_data in batch:
+            display = sanitize_filename(raw_name)
+            shown = receipt_name(display, safe=config.QQ_FILE_SAFE_NAMES)
+            try:
+                if _session_file_count(session_id) >= config.QQ_FILE_MAX_PER_SESSION:
+                    errors.append(
+                        f"本会话已接收的文件数达到上限（{config.QQ_FILE_MAX_PER_SESSION} 个），"
+                        "请发送 /reset 清空或 /new 开始新对话后再发。"
+                    )
+                    break
+                if not isinstance(raw_data, (bytes, bytearray)):
+                    raise FileStageError(f"文件「{shown}」内容不合法，请重新发送。")
+                data = bytes(raw_data)
+                if not data:
+                    raise FileStageError(f"文件「{shown}」是空的，请重新发送。")
+                if len(data) > limit:
+                    raise _TooLarge()
+                async with _get_sem():
+                    if uses_host_inbox(is_owner):
+                        item = await _stage_owner_bytes(data, display=display, session_id=session_id)
+                    else:
+                        item = await _upload_member_bytes(
+                            data, display=display, limit=limit, user_id=uid, session_id=session_id
+                        )
+                seq = _emit_file_uploaded(session_id, item, is_owner=is_owner)
+                staged.append(item)
+                seqs.append(seq)
+                total_bytes += item.size
+            except _TooLarge:
+                errors.append(f"文件「{shown}」超过 {limit_label} 的上限，没有接收。")
+            except FileStageError as e:
+                errors.append(e.user_message)
+            except Exception as e:
+                logger.warning(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
+                errors.append(f"文件「{shown}」处理失败，请稍后重新发送。")
+    except Exception as e:
+        logger.warning(f"⚠️ [file] 文件处理失败（非致命）: user={_uid8(uid)} {type(e).__name__}")
+        errors.append("文件处理失败，请稍后重新发送。")
+    logger.info(
+        f"📎 [file] user={_uid8(uid)} role={'owner' if is_owner else 'member'} source=web "
+        f"staged={len(staged)} failed={len(errors)} bytes={total_bytes} ms={int((time.monotonic() - started) * 1000)}"
+    )
+    return ByteUploadOutcome(staged=tuple(staged), seqs=tuple(seqs), errors=tuple(errors))
 
 
 async def _stage_incoming(files: list[IncomingFile], *, identity: Identity, session_id: str) -> StageOutcome:
@@ -450,17 +606,7 @@ async def _stage_incoming(files: list[IncomingFile], *, identity: Identity, sess
                         item = await _stage_member(
                             f.url, display=display, limit=limit, user_id=uid, session_id=session_id
                         )
-                session_store.get_store().emit_event(
-                    session_id,
-                    session_store.EVENT_FILE_UPLOADED,
-                    {
-                        "name": item.display_name,
-                        "path": item.path,
-                        "size": item.size,
-                        "role": "owner" if is_owner else "member",
-                        "gen": item.gen,
-                    },
-                )
+                _emit_file_uploaded(session_id, item, is_owner=is_owner)
                 staged.append(item)
                 total_bytes += item.size
             except _TooLarge:

@@ -189,6 +189,11 @@ def is_user_busy(uid: str) -> bool:
     return bool(lock is not None and lock.locked())
 
 
+def is_member_code_enabled() -> bool:
+    """只读返回当前编译出的 member / cloud 图是否启用了 CodeAgent（供网页文件上传门控使用）。"""
+    return bool(chat_state._member_code_enabled)
+
+
 async def stop_turn(uid: str, *, session_id: str | None = None) -> Literal["idle", "stopped", "timeout"]:
     """中止指定用户当前运行中的回合；传入 session_id 时仅当正在运行的回合匹配该会话才中止。"""
     handle = _current_turns.get(uid)
