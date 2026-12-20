@@ -307,6 +307,7 @@ async def _run_user_message(
 
     messages = await _attach_uploaded_files(messages, session_id, user_id, ev)
     messages = await _attach_scheduled_context(messages, session_id, user_id, ev)
+    messages = _attach_channel_context(messages)
     steer = steering.current()
     n0 = len(steer.injected_texts) if steer is not None else 0  # 必须在第一次 ainvoke 之前取
     t0 = time.perf_counter()
@@ -346,6 +347,27 @@ async def _recheck_followups(agent: Any, cfg: dict, steer: Any, t0: float) -> No
         if isinstance(last, AIMessage) and not last.tool_calls and getattr(last, "id", None):
             inp = [RemoveMessage(id=last.id), *extra]  # 撤掉没发出去的草稿，模型看到的就是 […, A, B]
         await asyncio.wait_for(agent.ainvoke({"messages": inp}, cfg), timeout=remaining)
+
+
+_WEB_CHANNEL_CONTEXT = (
+    "<channel_context>\n"
+    "本轮输出渠道为网页端：以下规则仅针对本轮网页输出，覆盖上文系统提示中关于纯文本、网址与文件名的格式限制。\n"
+    "- 本轮在网页端阅读，可以使用标准 Markdown（加粗、标题、列表、表格、代码围栏）和完整网址。\n"
+    "- 文件名可以写带后缀的完整名字；专家汇报里的 Markdown 无需去掉，数据和数字照旧原样保留。\n"
+    "- 仍然不要自己生成图片链接、Base64 或 Markdown 图片语法，图片由系统自动发送。\n"
+    "</channel_context>"
+)
+
+
+def _attach_channel_context(messages: list) -> list:
+    """网页回合在送入模型前给末条消息前置渠道格式覆盖块（QQ 与定时回合原样返回）。
+
+    只在 build_initial_messages 之后动 messages，不改动入参对象，不影响 RAG 查询、记忆提取与事件日志；
+    复用 file_staging.inject_files_block 以同时兼容 str 与 list content（带图多段消息）。
+    """
+    if chat_state._turn_source.get() != "web":
+        return messages
+    return file_staging.inject_files_block(messages, _WEB_CHANNEL_CONTEXT)
 
 
 async def _attach_uploaded_files(messages: list, session_id: str, user_id: str, ev: Any) -> list:
