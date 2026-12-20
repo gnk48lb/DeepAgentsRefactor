@@ -54,6 +54,7 @@ export function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [sending, setSending] = useState(false);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
   const [preview, setPreview] = useState<PreviewPayload | null>(null);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -347,6 +348,51 @@ export function App() {
     }
   };
 
+  const handleUploadFiles = async (files: File[]): Promise<void> => {
+    if (files.length === 0 || uploadingFiles) return;
+    setUploadingFiles(true);
+    setErrorBanner(null);
+    try {
+      let targetSid = activeSessionId;
+      if (!targetSid) {
+        const created = await api.createSession("");
+        targetSid = created.active_session_id;
+        setActiveSessionId(targetSid);
+        setSelectedSessionId(targetSid);
+        setSessions((prev) => [created.session, ...prev.map((s) => ({ ...s, is_active: false }))]);
+      } else if (selectedSessionId && selectedSessionId !== activeSessionId) {
+        const activated = await api.activateSession(selectedSessionId);
+        targetSid = activated.active_session_id;
+        setActiveSessionId(targetSid);
+        setSessions((prev) => prev.map((s) => ({ ...s, is_active: s.id === targetSid })));
+      }
+
+      await api.uploadSessionFiles(targetSid, files);
+      const res = await api.getMessages(targetSid, { limit: 50 });
+      if (selectedSessionIdRef.current === targetSid) {
+        setMessages((prev) => mergeMessages(prev, res.messages));
+        const lastSeq = res.messages.length > 0 ? res.messages[res.messages.length - 1].seq : null;
+        streamSetLatestSeqRef.current(lastSeq);
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 401 || err.status === 403) {
+          forceLogout(err.message);
+        } else if (err.status === 413) {
+          setErrorBanner(err.message || "文件体积超过上限，请压缩或拆分后重试。");
+        } else if (err.status === 415) {
+          setErrorBanner(err.message || "不支持该文件上传格式，请重试。");
+        } else {
+          setErrorBanner(err.message);
+        }
+      } else {
+        setErrorBanner("文件上传失败，请稍后重试。");
+      }
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+
   const handleSend = async (text: string, images: File[]): Promise<boolean> => {
     setSending(true);
     setErrorBanner(null);
@@ -511,9 +557,11 @@ export function App() {
         <Composer
           running={isCurrentRunning}
           sending={sending}
+          uploadingFiles={uploadingFiles}
           error={errorBanner}
           onDismissError={() => setErrorBanner(null)}
           onSend={handleSend}
+          onUploadFiles={handleUploadFiles}
           onStop={handleStop}
           onValidationError={setErrorBanner}
         />

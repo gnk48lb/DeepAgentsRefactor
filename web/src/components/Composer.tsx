@@ -1,4 +1,4 @@
-import { AlertCircle, ImagePlus, Send, Square, X } from "lucide-react";
+import { AlertCircle, ImagePlus, Loader2, Paperclip, Send, Square, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -11,6 +11,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { splitIncomingFiles } from "@/lib/chatState";
 import { cn, formatFileSize } from "@/lib/utils";
 
 const MAX_IMAGES = 4;
@@ -26,9 +27,11 @@ interface PendingImage {
 interface ComposerProps {
   running: boolean;
   sending: boolean;
+  uploadingFiles: boolean;
   error: string | null;
   onDismissError: () => void;
   onSend: (text: string, images: File[]) => Promise<boolean>;
+  onUploadFiles: (files: File[]) => Promise<void>;
   onStop: () => Promise<void>;
   onValidationError: (message: string) => void;
 }
@@ -36,9 +39,11 @@ interface ComposerProps {
 export function Composer({
   running,
   sending,
+  uploadingFiles,
   error,
   onDismissError,
   onSend,
+  onUploadFiles,
   onStop,
   onValidationError,
 }: ComposerProps) {
@@ -47,6 +52,7 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imagesRef = useRef<PendingImage[]>([]);
   imagesRef.current = images;
@@ -174,8 +180,13 @@ export function Composer({
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
-    if (event.dataTransfer?.files?.length) {
-      appendFiles(event.dataTransfer.files);
+    if (!event.dataTransfer?.files?.length) return;
+    const { images: droppedImages, otherFiles } = splitIncomingFiles(Array.from(event.dataTransfer.files));
+    if (droppedImages.length > 0) {
+      appendFiles(droppedImages);
+    }
+    if (otherFiles.length > 0) {
+      void onUploadFiles(otherFiles);
     }
   };
 
@@ -234,7 +245,7 @@ export function Composer({
 
           <div className="flex items-end gap-1.5">
             <input
-              ref={fileInputRef}
+              ref={imageInputRef}
               type="file"
               accept="image/png,image/jpeg,image/gif,image/webp"
               multiple
@@ -244,17 +255,41 @@ export function Composer({
                 e.target.value = "";
               }}
             />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void onUploadFiles(Array.from(e.target.files));
+                }
+                e.target.value = "";
+              }}
+            />
             <Button
               type="button"
               variant="ghost"
               size="touch"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => imageInputRef.current?.click()}
               disabled={images.length >= MAX_IMAGES}
               className="h-11 w-11 shrink-0 p-0 text-zinc-600 hover:text-zinc-900"
               aria-label="添加图片"
               title="添加图片（支持粘贴或拖拽，最多 4 张）"
             >
               <ImagePlus className="h-5 w-5" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="touch"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingFiles}
+              className="h-11 w-11 shrink-0 p-0 text-zinc-600 hover:text-zinc-900"
+              aria-label="上传文件"
+              title="上传文件（CSV / PDF / 文档等，供分析或加工）"
+            >
+              {uploadingFiles ? <Loader2 className="h-5 w-5 animate-spin" /> : <Paperclip className="h-5 w-5" />}
             </Button>
 
             <Textarea
@@ -264,7 +299,13 @@ export function Composer({
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              placeholder={running ? "继续输入可补充当前回合…（或点停止）" : "输入消息…（粘贴或拖入图片）"}
+              placeholder={
+                uploadingFiles
+                  ? "正在上传文件…"
+                  : running
+                    ? "继续输入可补充当前回合…（或点停止）"
+                    : "输入消息…（粘贴图片或拖入图片/文件）"
+              }
               className="max-h-40 min-h-11 min-w-0 flex-1 px-1.5 py-2.5 text-base"
             />
 

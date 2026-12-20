@@ -162,6 +162,16 @@ export interface StopResponse {
   status: StopStatus;
 }
 
+export interface UploadedFileItem {
+  name: string;
+  size: number;
+  seq: number;
+}
+
+export interface UploadSessionFilesResponse {
+  files: UploadedFileItem[];
+}
+
 export interface HelloEvent {
   session_id: string;
   latest_seq: number;

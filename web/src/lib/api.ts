@@ -8,6 +8,7 @@ import type {
   SendMessageResponse,
   SessionListResponse,
   StopResponse,
+  UploadSessionFilesResponse,
   WebStateResponse,
 } from "@/types/api";
 
@@ -67,8 +68,8 @@ function defaultErrorMessage(status: number, code: string, retryAfter: number | 
   if (code === "busy") return "当前有任务正在处理中，请稍候或先停止后再试。";
   if (code === "session_changed") return "当前活动会话已切换，请刷新后重试。";
   if (code === "command_not_allowed") return "该命令请在 QQ 使用。";
-  if (code === "payload_too_large" || status === 413) return "图片或请求体积超过限制，请压缩后重试。";
-  if (code === "unsupported_media_type" || status === 415) return "仅支持 PNG、JPEG、GIF、WEBP 图片。";
+  if (code === "payload_too_large" || status === 413) return "文件或图片体积超过上限，请压缩或拆分后重试。";
+  if (code === "unsupported_media_type" || status === 415) return "不支持的媒体类型（图片仅支持 PNG/JPEG/GIF/WEBP）。";
   if (code === "forbidden" || status === 403) return "当前账号无权限访问或请求来源被拒绝。";
   if (code === "unauthorized" || status === 401) return "登录已失效，请重新登录。";
   if (code === "not_found" || status === 404) return "会话或资源不存在，或已被归档。";
@@ -154,6 +155,16 @@ export const api = {
       form.append("images", file, file.name);
     }
     return requestJson<SendMessageResponse>("/api/messages", {
+      method: "POST",
+      body: form,
+    });
+  },
+  uploadSessionFiles(sessionId: string, files: File[]): Promise<UploadSessionFilesResponse> {
+    const form = new FormData();
+    for (const file of files) {
+      form.append("files", file, file.name);
+    }
+    return requestJson<UploadSessionFilesResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/files`, {
       method: "POST",
       body: form,
     });

@@ -12,6 +12,7 @@ import {
   removePendingByClientId,
   removePendingForSession,
   resolveSessionChangedBanner,
+  splitIncomingFiles,
 } from "@/lib/chatState";
 import type { Message, SessionSummary } from "@/types/api";
 
@@ -326,6 +327,23 @@ describe("active_session & session_changed state helpers", () => {
     expect(resolveSessionChangedBanner("s2", "s1")).toContain("其他端切换");
     expect(resolveSessionChangedBanner("s1", "s1")).toContain("状态已变化");
     expect(resolveSessionChangedBanner(null, "s1")).toContain("状态已变化");
+  });
+});
+
+describe("splitIncomingFiles", () => {
+  it("routes supported image types to images and documents/svg to otherFiles", () => {
+    const inputs = [
+      { name: "photo.png", type: "image/png" },
+      { name: "shot.JPG", type: "" },
+      { name: "anim.webp", type: "image/webp" },
+      { name: "vector.svg", type: "image/svg+xml" },
+      { name: "sales.csv", type: "text/csv" },
+      { name: "report.pdf", type: "application/pdf" },
+      { name: "notes.txt", type: "" },
+    ];
+    const { images, otherFiles } = splitIncomingFiles(inputs);
+    expect(images.map((f) => f.name)).toEqual(["photo.png", "shot.JPG", "anim.webp"]);
+    expect(otherFiles.map((f) => f.name)).toEqual(["vector.svg", "sales.csv", "report.pdf", "notes.txt"]);
   });
 });
 

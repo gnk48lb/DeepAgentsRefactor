@@ -189,7 +189,7 @@ function ImagePartView({
   );
 }
 
-function FilePartView({ part }: { part: FilePart }) {
+function FilePartView({ part, isUser }: { part: FilePart; isUser: boolean }) {
   const sizeLabel = formatFileSize(part.size);
 
   if (part.qq_only) {
@@ -204,14 +204,21 @@ function FilePartView({ part }: { part: FilePart }) {
 
   if (part.direction === "upload" || !part.artifact_id) {
     return (
-      <div className="inline-flex max-w-full items-center gap-2 rounded-xl border bg-muted/60 px-3 py-2 text-xs text-zinc-700">
+      <div
+        className={cn(
+          "inline-flex max-w-full items-center gap-2 rounded-xl border px-3 py-2 text-xs",
+          isUser ? "border-white/15 bg-white/10 text-zinc-100" : "bg-muted/60 text-zinc-700",
+        )}
+      >
         {part.direction === "upload" ? (
-          <Upload className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <Upload className={cn("h-4 w-4 shrink-0", isUser ? "text-zinc-300" : "text-muted-foreground")} />
         ) : (
-          <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <FileText className={cn("h-4 w-4 shrink-0", isUser ? "text-zinc-300" : "text-muted-foreground")} />
         )}
         <span className="truncate font-medium">{part.name}</span>
-        {sizeLabel ? <span className="shrink-0 text-muted-foreground">{sizeLabel}</span> : null}
+        {sizeLabel ? (
+          <span className={cn("shrink-0", isUser ? "text-zinc-300/80" : "text-muted-foreground")}>{sizeLabel}</span>
+        ) : null}
       </div>
     );
   }
@@ -246,7 +253,7 @@ export function MessageParts({ parts, isUser, onPreviewImage }: MessagePartsProp
           return <ImagePartView key={idx} part={part} isUser={isUser} onPreviewImage={onPreviewImage} />;
         }
         if (part.type === "file") {
-          return <FilePartView key={idx} part={part} />;
+          return <FilePartView key={idx} part={part} isUser={isUser} />;
         }
         if (part.type === "progress") {
           return (

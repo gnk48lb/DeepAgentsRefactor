@@ -181,3 +181,27 @@ export function needsArtifactRefresh(messages: Message[], event: ArtifactEvent):
       msg.parts.some((part) => part.type === event.kind && part.qq_only),
   );
 }
+
+const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const SUPPORTED_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
+
+/**
+ * 将拖拽或选择的文件分为聊天图片（PNG/JPEG/GIF/WEBP）与其他文件（CSV/PDF/文档等）。
+ * 其他文件（含 SVG 等不适合直接走内联图片管线的文件）归入 otherFiles 交由文件暂存接口处理。
+ */
+export function splitIncomingFiles<T extends { name: string; type: string }>(
+  files: Iterable<T>,
+): { images: T[]; otherFiles: T[] } {
+  const images: T[] = [];
+  const otherFiles: T[] = [];
+  for (const file of files) {
+    const mime = (file.type || "").toLowerCase();
+    const isImage = mime ? SUPPORTED_IMAGE_TYPES.has(mime) : SUPPORTED_IMAGE_EXT_RE.test(file.name || "");
+    if (isImage) {
+      images.push(file);
+    } else {
+      otherFiles.push(file);
+    }
+  }
+  return { images, otherFiles };
+}
