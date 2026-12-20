@@ -20,6 +20,7 @@ from app import config
 from app.infra import session_store, web_store
 from app.infra.session_store import SessionEvent, SessionInfo
 from app.services import chat_commands, chat_service, session_log, web_hub
+from app.services.chat_types import ChatReply
 from app.services.web_contract import (
     DISPLAY_EVENT_TYPES,
     TURN_FAILED_FALLBACK_TEXT,
@@ -296,7 +297,11 @@ def _to_session_summary(info: SessionInfo, *, active_session_id: str | None) -> 
     )
 
 
-def map_event_to_message(ev: SessionEvent) -> Message:
+def map_event_to_message(
+    ev: SessionEvent,
+    *,
+    external_artifacts: Sequence[dict[str, Any]] | None = None,
+) -> Message:
     """将单条展示白名单内的事件映射为脱敏 Message（供历史分页与后续 SSE 复用）。"""
     payload = ev.payload if isinstance(ev.payload, dict) else {}
 
@@ -341,53 +346,63 @@ def map_event_to_message(ev: SessionEvent) -> Message:
         if text:
             parts.append(TextPart(text=text, format="markdown"))
         raw_artifacts = payload.get("artifacts")
-        has_artifacts = False
-        if isinstance(raw_artifacts, (list, tuple)):
-            for item in raw_artifacts:
-                if not isinstance(item, dict):
-                    continue
-                aid = item.get("artifact_id")
-                kind = item.get("kind")
-                if not isinstance(aid, str) or not aid or kind not in ("image", "file"):
-                    continue
-                has_artifacts = True
-                art_name = sanitize_filename(item.get("name") or ("image" if kind == "image" else "file"))
-                if kind == "image":
-                    parts.append(ImagePart(artifact_id=aid, count=1, qq_only=False, alt=art_name))
-                else:
-                    art_mime = item.get("mime")
-                    mime_str = art_mime if isinstance(art_mime, str) and art_mime else None
-                    art_size = _safe_optional_nonneg_int(item.get("size"))
+        has_inline_artifacts = isinstance(raw_artifacts, (list, tuple)) and len(raw_artifacts) > 0
+        source_artifacts = raw_artifacts if has_inline_artifacts else (external_artifacts or ())
+        matched_images = 0
+        matched_file_names: list[str] = []
+        for item in source_artifacts:
+            if not isinstance(item, dict):
+                continue
+            aid = item.get("artifact_id")
+            kind = item.get("kind")
+            if not isinstance(aid, str) or not aid or kind not in ("image", "file"):
+                continue
+            art_name = sanitize_filename(item.get("name") or ("image" if kind == "image" else "file"))
+            if kind == "image":
+                matched_images += 1
+                parts.append(ImagePart(artifact_id=aid, count=1, qq_only=False, alt=art_name))
+            else:
+                matched_file_names.append(art_name)
+                art_mime = item.get("mime")
+                mime_str = art_mime if isinstance(art_mime, str) and art_mime else None
+                art_size = _safe_optional_nonneg_int(item.get("size"))
+                parts.append(
+                    FilePart(
+                        name=art_name,
+                        size=art_size,
+                        mime=mime_str,
+                        artifact_id=aid,
+                        qq_only=False,
+                        direction="download",
+                    )
+                )
+        if not has_inline_artifacts and origin != "web":
+            # QQ 发起回合：无产物或仅部分未过期/存在时，剩余部分继续回退「仅 QQ 可见」占位
+            image_count = _safe_int(payload.get("image_count"), default=0, minimum=0)
+            remaining_images = image_count - matched_images
+            if remaining_images > 0:
+                parts.append(ImagePart(artifact_id=None, count=remaining_images, qq_only=True, alt="仅 QQ 可见"))
+            raw_files = payload.get("file_names")
+            if isinstance(raw_files, (list, tuple)):
+                remaining_names = [sanitize_filename(n) for n in matched_file_names]
+                for raw_name in raw_files:
+                    name = str(raw_name or "").strip()
+                    if not name:
+                        continue
+                    clean_raw = sanitize_filename(name)
+                    if clean_raw in remaining_names:
+                        remaining_names.remove(clean_raw)
+                        continue
                     parts.append(
                         FilePart(
-                            name=art_name,
-                            size=art_size,
-                            mime=mime_str,
-                            artifact_id=aid,
-                            qq_only=False,
+                            name=name,
+                            size=None,
+                            mime=None,
+                            artifact_id=None,
+                            qq_only=True,
                             direction="download",
                         )
                     )
-        if not has_artifacts and origin != "web":
-            # QQ 发起的历史回合不落盘到网页产物库，按契约用 qq_only 占位
-            image_count = _safe_int(payload.get("image_count"), default=0, minimum=0)
-            if image_count > 0:
-                parts.append(ImagePart(artifact_id=None, count=image_count, qq_only=True, alt="仅 QQ 可见"))
-            raw_files = payload.get("file_names")
-            if isinstance(raw_files, (list, tuple)):
-                for raw_name in raw_files:
-                    name = str(raw_name or "").strip()
-                    if name:
-                        parts.append(
-                            FilePart(
-                                name=name,
-                                size=None,
-                                mime=None,
-                                artifact_id=None,
-                                qq_only=True,
-                                direction="download",
-                            )
-                        )
         if not parts:
             parts.append(TextPart(text="", format="markdown"))
         return Message(
@@ -483,6 +498,27 @@ async def list_sessions(uid: str, limit: int = DEFAULT_SESSIONS_LIMIT) -> Sessio
     return SessionListResponse(sessions=summaries, active_session_id=active_sid)
 
 
+def _load_external_artifacts(session_id: str, events: Sequence[SessionEvent]) -> dict[int, list[dict[str, Any]]]:
+    """为无内联 artifacts 且带图/文件的 QQ assistant_message 批量加载 web_artifacts 描述符。"""
+    target_seqs: list[int] = []
+    for ev in events:
+        if ev.type != "assistant_message":
+            continue
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        if payload.get("origin") == "web" or payload.get("artifacts"):
+            continue
+        if _safe_int(payload.get("image_count"), default=0, minimum=0) > 0 or bool(payload.get("file_names")):
+            target_seqs.append(ev.seq)
+    if not target_seqs:
+        return {}
+    try:
+        grouped = web_store.get_web_store().get_artifacts_for_events(session_id, target_seqs)
+    except Exception as exc:
+        logger.warning(f"⚠️ [web_artifacts] 批量查询 QQ 产物失败（降级为占位）: {type(exc).__name__}")
+        return {}
+    return {seq: [_artifact_descriptor(art) for art in arts] for seq, arts in grouped.items()}
+
+
 async def get_messages(
     uid: str,
     session_id: str,
@@ -492,16 +528,18 @@ async def get_messages(
     """按 before_seq 向前分页读取展示白名单事件（limit 夹紧至 [1, 200]）。"""
     safe_limit = _clamp_limit(limit, maximum=MAX_MESSAGES_LIMIT)
 
-    def _query() -> session_store.EventPage | None:
+    def _query() -> tuple[session_store.EventPage, dict[int, list[dict[str, Any]]]] | None:
         store = session_store.get_store()
         if store.get_session(session_id, user_id=uid) is None:
             return None
-        return store.get_events_before(session_id, before_seq=before_seq, limit=safe_limit, types=DISPLAY_EVENT_TYPES)
+        page = store.get_events_before(session_id, before_seq=before_seq, limit=safe_limit, types=DISPLAY_EVENT_TYPES)
+        return page, _load_external_artifacts(session_id, page.events)
 
-    page = await asyncio.to_thread(_query)
-    if page is None:
+    result = await asyncio.to_thread(_query)
+    if result is None:
         raise SessionNotFoundError()
-    messages = [map_event_to_message(ev) for ev in page.events]
+    page, ext_map = result
+    messages = [map_event_to_message(ev, external_artifacts=ext_map.get(ev.seq)) for ev in page.events]
     next_before_seq = page.events[0].seq if page.has_more and page.events else None
     return MessageListResponse(
         session_id=session_id,
@@ -606,6 +644,144 @@ def _artifact_descriptor(art: web_store.WebArtifact) -> dict[str, Any]:
     }
 
 
+def _persist_output_items(
+    session_id: str,
+    user_id: str,
+    round_images: Sequence[Any],
+    round_files: Sequence[dict[str, Any]],
+    *,
+    event_seq: int | None = None,
+) -> list[web_store.WebArtifact]:
+    wstore = web_store.get_web_store()
+    saved: list[web_store.WebArtifact] = []
+    for idx, item in enumerate(round_images, start=1):
+        decoded = _decode_outbox_image(item)
+        if decoded is None:
+            continue
+        raw, mime = decoded
+        ext = _IMAGE_EXT_BY_MIME.get(mime)
+        kind: Literal["image", "file"] = "image" if ext is not None else "file"
+        name = f"image_{idx}{ext}" if ext is not None else f"image_{idx}.bin"
+        try:
+            saved.append(
+                wstore.save_artifact(
+                    user_id=user_id,
+                    session_id=session_id,
+                    event_seq=event_seq,
+                    kind=kind,
+                    name=name,
+                    mime=mime,
+                    data=raw,
+                )
+            )
+        except Exception as exc:
+            logger.warning(f"⚠️ [web_artifacts] 保存助手图片失败（非致命）: {type(exc).__name__}")
+    for file_item in round_files:
+        if not isinstance(file_item, dict):
+            continue
+        raw_data = file_item.get("data")
+        if not isinstance(raw_data, (bytes, bytearray)) or not raw_data:
+            continue
+        data = bytes(raw_data)
+        clean_name = sanitize_filename(file_item.get("name"))
+        sniffed = sniff_safe_image_mime(data)
+        stored_mime = sniffed if sniffed is not None else "application/octet-stream"
+        try:
+            saved.append(
+                wstore.save_artifact(
+                    user_id=user_id,
+                    session_id=session_id,
+                    event_seq=event_seq,
+                    kind="file",
+                    name=clean_name,
+                    mime=stored_mime,
+                    data=data,
+                )
+            )
+        except Exception as exc:
+            logger.warning(f"⚠️ [web_artifacts] 保存助手文件失败（非致命）: {type(exc).__name__}")
+    if saved:
+        _cleanup_artifacts_if_needed(wstore)
+    return saved
+
+
+def _emit_and_describe_artifacts(
+    user_id: str,
+    session_id: str,
+    saved_items: Sequence[web_store.WebArtifact],
+) -> list[dict[str, Any]]:
+    hub = web_hub.get_hub()
+    descriptors: list[dict[str, Any]] = []
+    for art in saved_items:
+        hub.emit_artifact(
+            user_id,
+            session_id,
+            artifact_id=art.artifact_id,
+            kind=art.kind,
+            name=art.name,
+            mime=art.mime,
+            size=art.size,
+        )
+        descriptors.append(_artifact_descriptor(art))
+    return descriptors
+
+
+async def persist_qq_reply_artifacts(user_id: str, reply: ChatReply) -> list[dict[str, Any]]:
+    """QQ 回合结束后把已落盘 assistant_message 对应的助手图片/文件写入 web_artifacts 并广播 artifact 事件。
+
+    不改动 assistant_message.payload 键集，仅通过 (session_id, event_seq) 关联；
+    网页未开启、非 cloud、未落盘（如 /export）、等待审批或任何异常均安全跳过，绝不影响 QQ 回复。
+    """
+    if (
+        not (config.WEB_ENABLED and config.is_cloud_mode())
+        or not getattr(reply, "persisted", False)
+        or getattr(reply, "awaiting_approval", False)
+    ):
+        return []
+    images = list(getattr(reply, "images", None) or ())
+    raw_files = list(getattr(reply, "files", None) or ())
+    round_files = [
+        {"name": str(f.filename), "data": f.data, "mime": str(getattr(f, "mime", "") or "")}
+        for f in raw_files
+        if getattr(f, "filename", None) and isinstance(getattr(f, "data", None), (bytes, bytearray))
+    ]
+    if not images and not round_files:
+        return []
+
+    def _save() -> tuple[str | None, list[web_store.WebArtifact]]:
+        sstore = session_store.get_store()
+        sid = sstore.peek_active_session_id(user_id=user_id)
+        if not sid:
+            return None, []
+        events = sstore.get_last_events(sid, limit=1, types=("assistant_message",))
+        if not events:
+            return None, []
+        ev = events[-1]
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        if payload.get("origin") == "web" or payload.get("artifacts"):
+            return None, []
+        if _safe_int(payload.get("image_count"), default=0, minimum=0) != len(images):
+            return None, []
+        if _safe_int(payload.get("file_count"), default=0, minimum=0) != len(round_files):
+            return None, []
+        raw_names = payload.get("file_names")
+        ev_names = [str(n) for n in raw_names] if isinstance(raw_names, (list, tuple)) else []
+        if ev_names != [item["name"] for item in round_files]:
+            return None, []
+        if web_store.get_web_store().get_artifacts_for_events(sid, [ev.seq]):
+            return None, []
+        return sid, _persist_output_items(sid, user_id, images, round_files, event_seq=ev.seq)
+
+    try:
+        sid, saved_items = await asyncio.to_thread(_save)
+    except Exception as exc:
+        logger.warning(f"⚠️ [web_artifacts] 持久化 QQ 回合助手产物失败（非致命）: {type(exc).__name__}")
+        return []
+    if not sid or not saved_items:
+        return []
+    return _emit_and_describe_artifacts(user_id, sid, saved_items)
+
+
 class _WebArtifactSink:
     """绑定在网页回合上下文里的产物落盘钩子（QQ/定时回合不绑定）。"""
 
@@ -648,71 +824,8 @@ class _WebArtifactSink:
         round_images: Sequence[Any],
         round_files: Sequence[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        def _persist() -> list[web_store.WebArtifact]:
-            wstore = web_store.get_web_store()
-            saved: list[web_store.WebArtifact] = []
-            for idx, item in enumerate(round_images, start=1):
-                decoded = _decode_outbox_image(item)
-                if decoded is None:
-                    continue
-                raw, mime = decoded
-                ext = _IMAGE_EXT_BY_MIME.get(mime)
-                kind: Literal["image", "file"] = "image" if ext is not None else "file"
-                name = f"image_{idx}{ext}" if ext is not None else f"image_{idx}.bin"
-                try:
-                    saved.append(
-                        wstore.save_artifact(
-                            user_id=user_id,
-                            session_id=session_id,
-                            kind=kind,
-                            name=name,
-                            mime=mime,
-                            data=raw,
-                        )
-                    )
-                except Exception as exc:
-                    logger.warning(f"⚠️ [web_artifacts] 保存助手图片失败（非致命）: {type(exc).__name__}")
-            for file_item in round_files:
-                if not isinstance(file_item, dict):
-                    continue
-                raw_data = file_item.get("data")
-                if not isinstance(raw_data, (bytes, bytearray)) or not raw_data:
-                    continue
-                data = bytes(raw_data)
-                clean_name = sanitize_filename(file_item.get("name"))
-                sniffed = sniff_safe_image_mime(data)
-                stored_mime = sniffed if sniffed is not None else "application/octet-stream"
-                try:
-                    saved.append(
-                        wstore.save_artifact(
-                            user_id=user_id,
-                            session_id=session_id,
-                            kind="file",
-                            name=clean_name,
-                            mime=stored_mime,
-                            data=data,
-                        )
-                    )
-                except Exception as exc:
-                    logger.warning(f"⚠️ [web_artifacts] 保存助手文件失败（非致命）: {type(exc).__name__}")
-            _cleanup_artifacts_if_needed(wstore)
-            return saved
-
-        saved_items = await asyncio.to_thread(_persist)
-        hub = web_hub.get_hub()
-        descriptors: list[dict[str, Any]] = []
-        for art in saved_items:
-            hub.emit_artifact(
-                user_id,
-                session_id,
-                artifact_id=art.artifact_id,
-                kind=art.kind,
-                name=art.name,
-                mime=art.mime,
-                size=art.size,
-            )
-            descriptors.append(_artifact_descriptor(art))
-        return descriptors
+        saved_items = await asyncio.to_thread(_persist_output_items, session_id, user_id, round_images, round_files)
+        return _emit_and_describe_artifacts(user_id, session_id, saved_items)
 
     async def bind_seq(self, artifact_ids: Sequence[str], event_seq: int) -> None:
         await asyncio.to_thread(web_store.get_web_store().bind_artifact_event_seq, artifact_ids, event_seq)
@@ -923,7 +1036,7 @@ async def build_hello_event(uid: str, session_id: str) -> HelloEvent:
 async def read_new_display_events(session_id: str, after_seq: int) -> list[Message]:
     """按 DISPLAY_EVENT_TYPES 白名单分页拉取 seq > after_seq 的全部新展示事件（升序）。"""
 
-    def _query() -> list[SessionEvent]:
+    def _query() -> tuple[list[SessionEvent], dict[int, list[dict[str, Any]]]]:
         store = session_store.get_store()
         collected: list[SessionEvent] = []
         start_seq = max(1, int(after_seq) + 1)
@@ -936,8 +1049,9 @@ async def read_new_display_events(session_id: str, after_seq: int) -> list[Messa
             )
             collected.extend(page)
             if len(page) < _SSE_EVENT_PAGE_SIZE:
-                return collected
+                break
             start_seq = page[-1].seq + 1
+        return collected, _load_external_artifacts(session_id, collected)
 
-    events = await asyncio.to_thread(_query)
-    return [map_event_to_message(ev) for ev in events]
+    events, ext_map = await asyncio.to_thread(_query)
+    return [map_event_to_message(ev, external_artifacts=ext_map.get(ev.seq)) for ev in events]

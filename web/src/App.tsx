@@ -17,6 +17,7 @@ import {
   latestMessageSeq,
   markPendingAccepted,
   mergeMessages,
+  needsArtifactRefresh,
   reconcilePendingMessages,
   removePendingByClientId,
   removePendingForSession,
@@ -62,6 +63,18 @@ export function App() {
   const streamSetLatestSeqRef = useRef<(seq: number | null) => void>(() => {});
   const messagesRef = useRef<Message[]>(messages);
   messagesRef.current = messages;
+  const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
+  const artifactRefreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (artifactRefreshTimerRef.current != null) {
+        window.clearTimeout(artifactRefreshTimerRef.current);
+        artifactRefreshTimerRef.current = null;
+      }
+    };
+  }, [selectedSessionId]);
 
   // 每当持久消息或选中会话更新时，按 FIFO 核销对应的 pending 气泡（涵盖普通发送与运行中插话）
   useEffect(() => {
@@ -138,7 +151,25 @@ export function App() {
       }
       setNotices((prev) => [...prev.slice(-4), evt]);
     },
-    onArtifact: () => {
+    onArtifact: (evt) => {
+      if (evt.session_id === selectedSessionIdRef.current && needsArtifactRefresh(messagesRef.current, evt)) {
+        const targetSid = evt.session_id;
+        if (artifactRefreshTimerRef.current != null) {
+          window.clearTimeout(artifactRefreshTimerRef.current);
+        }
+        artifactRefreshTimerRef.current = window.setTimeout(() => {
+          artifactRefreshTimerRef.current = null;
+          if (selectedSessionIdRef.current !== targetSid) return;
+          void api
+            .getMessages(targetSid, { limit: 50 })
+            .then((res) => {
+              if (selectedSessionIdRef.current !== targetSid) return;
+              setMessages((prev) => mergeMessages(prev, res.messages));
+            })
+            .catch(() => {});
+        }, 120);
+        return;
+      }
       // 紧随其后的 assistant_message 会带完整 artifact_id；此处保持静默等待或触发状态提示
       setProgressText((prev) => prev ?? "正在保存生成结果…");
     },

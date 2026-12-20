@@ -26,7 +26,7 @@ from app.infra.web_store import ARTIFACT_TTL_SECONDS, WebStore, is_valid_artifac
 from app.memory import extractor, injector
 from app.runtime import image_stash, outbox, progress
 from app.services import chat_commands, chat_round, chat_service, web_auth, web_chat, web_hub
-from app.services.chat_types import ChatReply, _TurnHandle
+from app.services.chat_types import ChatReply, OutgoingFile, _TurnHandle
 from app.services.web_contract import ArtifactEvent, MessageListResponse, SendMessageResponse
 from app.utils.images import sniff_safe_image_mime
 from plugins import _web_app
@@ -1233,14 +1233,320 @@ async def test_user_uploaded_images_normalized_artifacts_e2e_and_fallbacks(web_e
         chat_service.chat_state._checkpointer = saved_cp
 
 
+def _load_qq_chat_plugin():
+    import importlib.util
+
+    import nonebot
+
+    class _Driver:
+        def on_startup(self, func):
+            return func
+
+        def on_shutdown(self, func):
+            return func
+
+    class _MatcherFactory:
+        def handle(self):
+            return lambda func: func
+
+    orig = (nonebot.on_message, nonebot.get_driver)
+    nonebot.on_message = lambda *a, **k: _MatcherFactory()
+    nonebot.get_driver = lambda: _Driver()
+    try:
+        spec = importlib.util.spec_from_file_location("qq_chat_plugin_artifacts_test", ROOT / "plugins" / "chat.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        nonebot.on_message, nonebot.get_driver = orig
+    return mod
+
+
+def test_web_store_get_artifacts_for_events_filters_expired_and_missing(tmp_path):
+    store = WebStore(str(tmp_path / "web.db"))
+    try:
+        base = 1_700_000_000.0
+        a1 = store.save_artifact(
+            user_id="owner",
+            session_id="s1",
+            event_seq=3,
+            kind="image",
+            name="img1.png",
+            mime="image/png",
+            data=PNG_BYTES,
+            now=base,
+        )
+        a2 = store.save_artifact(
+            user_id="owner",
+            session_id="s1",
+            event_seq=3,
+            kind="file",
+            name="doc.pdf",
+            mime="application/octet-stream",
+            data=PDF_BYTES,
+            now=base + 1,
+        )
+        expired = store.save_artifact(
+            user_id="owner",
+            session_id="s1",
+            event_seq=5,
+            kind="image",
+            name="old.png",
+            mime="image/png",
+            data=PNG_BYTES,
+            now=base,
+            ttl_seconds=10,
+        )
+        missing = store.save_artifact(
+            user_id="owner",
+            session_id="s1",
+            event_seq=5,
+            kind="file",
+            name="gone.pdf",
+            mime="application/octet-stream",
+            data=PDF_BYTES,
+            now=base,
+        )
+        (store.artifacts_dir / missing.artifact_id).unlink()
+        other = store.save_artifact(
+            user_id="owner",
+            session_id="s2",
+            event_seq=3,
+            kind="image",
+            name="other.png",
+            mime="image/png",
+            data=PNG_BYTES,
+            now=base,
+        )
+
+        grouped = store.get_artifacts_for_events("s1", [3, 5, 9], now=base + 20)
+        assert list(grouped.keys()) == [3]
+        assert [a.artifact_id for a in grouped[3]] == [a1.artifact_id, a2.artifact_id]
+        assert expired.artifact_id not in {a.artifact_id for arts in grouped.values() for a in arts}
+        assert missing.artifact_id not in {a.artifact_id for arts in grouped.values() for a in arts}
+        assert other.artifact_id not in {a.artifact_id for arts in grouped.values() for a in arts}
+        assert store.get_artifacts_for_events("s1", [], now=base + 20) == {}
+    finally:
+        store.close()
+
+
+async def test_qq_plugin_persists_assistant_artifacts_for_web_and_falls_back(web_env, monkeypatch):
+    from nonebot.adapters.qq.event import C2CMessageCreateEvent
+    from nonebot.adapters.qq.message import Message, MessageSegment
+    from nonebot.adapters.qq.models import FriendAuthor
+    from nonebot.exception import FinishedException
+
+    w, s = web_env
+    uid = "owner"
+    sess = s.create_session("qq-art-chat", activate=True, user_id=uid)
+    s.touch_user(uid)
+    s.touch_user(MEMBER_A_OID)
+
+    mod = _load_qq_chat_plugin()
+    png_b64 = base64.b64encode(PNG_BYTES).decode("ascii")
+    reply_holder: dict[str, ChatReply] = {}
+
+    class _FakeMatcher:
+        def __init__(self):
+            self.sent = []
+            self.finished = False
+
+        async def send(self, msg):
+            self.sent.append(msg)
+
+        async def finish(self, msg=None):
+            if msg is not None:
+                self.sent.append(msg)
+            self.finished = True
+            raise FinishedException()
+
+    class _FakeQQBot:
+        def __init__(self):
+            self.adapter = SimpleNamespace(
+                get_api_base=lambda: SimpleNamespace(
+                    joinpath=lambda *parts: f"https://api.sgroup.qq.com/{'/'.join(parts)}"
+                )
+            )
+            self.posted = []
+
+        async def _request(self, _req):
+            return {"file_info": f"fi-{len(self.posted) + 1}"}
+
+        async def post_c2c_messages(self, **kwargs):
+            self.posted.append(kwargs)
+
+    def _make_c2c_event(openid: str = OWNER_OID, text: str = "帮我出图和报告"):
+        sub = type(
+            "TestC2CEvent",
+            (C2CMessageCreateEvent,),
+            {"get_message": lambda self: Message([MessageSegment.text(text)])},
+        )
+        return sub.model_construct(id="msg-1", author=FriendAuthor.model_construct(id="x", user_openid=openid))
+
+    async def _fake_process(text, image_url=None, *, identity, **kw):
+        return reply_holder["value"]
+
+    monkeypatch.setattr(mod.chat_service, "is_initialized", lambda: True)
+    monkeypatch.setattr(mod.chat_service, "process_message", _fake_process)
+    monkeypatch.setattr(mod, "_FILE_SEND_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(config, "PROGRESS_ENABLED", False)
+    monkeypatch.setattr(config, "QQ_PASSIVE_REPLY_LIMIT", 4)
+
+    async def _invoke_qq():
+        matcher = _FakeMatcher()
+        bot = _FakeQQBot()
+        try:
+            await mod.handle_chat(matcher, _make_c2c_event(), bot)
+        except FinishedException:
+            pass
+        return matcher, bot
+
+    # 1. 正常 QQ 回合（WEB_ENABLED=True + cloud）：落盘 web_artifacts、广播 SSE artifact、payload 键集不变、QQ 正常发出
+    ev_seq = s.emit_event(
+        sess.id,
+        "assistant_message",
+        {"text": "已生成", "image_count": 1, "file_count": 1, "file_names": ["qq_report.pdf"]},
+    )
+    assert ev_seq is not None
+    expected_payload_keys = {"text", "image_count", "file_count", "file_names"}
+    reply_holder["value"] = ChatReply(
+        text="已生成",
+        images=[{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}}],
+        files=[OutgoingFile("qq_report.pdf", PDF_BYTES, "application/pdf")],
+        atomic_files=False,
+        persisted=True,
+    )
+    hub = web_hub.get_hub()
+    sub = hub.subscribe(uid, sess.id)
+    try:
+        matcher, bot = await _invoke_qq()
+        assert matcher.finished and len(bot.posted) == 1
+        raw_ev = s.get_events(sess.id, start_seq=ev_seq, limit=1)[0]
+        assert set(raw_ev.payload.keys()) == expected_payload_keys
+
+        art_events = []
+        while not sub.queue.empty():
+            item = sub.queue.get_nowait()
+            if item is not None and item.event == "artifact":
+                art_events.append(ArtifactEvent.model_validate(item.data))
+        assert {e.kind for e in art_events} == {"image", "file"}
+
+        # 网页历史、SSE read_new_display_events、/api/files 下载均返回真实 artifact_id（qq_only=False）
+        app = _web_app.build_app()
+        async with _client(app, _login_cookie(OWNER_OID)) as c, _client(app, _login_cookie(MEMBER_A_OID)) as mc:
+            mr = await c.get(f"/api/sessions/{sess.id}/messages")
+            assert mr.status_code == 200
+            msg = next(m for m in MessageListResponse.model_validate(mr.json()).messages if m.seq == ev_seq)
+            img_parts = [p for p in msg.parts if p.type == "image"]
+            file_parts = [p for p in msg.parts if p.type == "file"]
+            assert len(img_parts) == 1 and img_parts[0].artifact_id and not img_parts[0].qq_only
+            assert len(file_parts) == 1 and file_parts[0].artifact_id and not file_parts[0].qq_only
+            assert file_parts[0].name == "qq_report.pdf"
+
+            sse_msgs = await web_chat.read_new_display_events(sess.id, ev_seq - 1)
+            assert sse_msgs[0].parts == msg.parts
+
+            img_dl = await c.get(f"/api/files/{img_parts[0].artifact_id}")
+            assert img_dl.status_code == 200 and img_dl.headers["content-type"] == "image/png"
+            assert img_dl.headers["content-disposition"].startswith("inline;")
+            pdf_dl = await c.get(f"/api/files/{file_parts[0].artifact_id}")
+            assert pdf_dl.status_code == 200 and pdf_dl.headers["content-disposition"].startswith("attachment;")
+            assert pdf_dl.headers["content-security-policy"] == "sandbox"
+            assert (await mc.get(f"/api/files/{img_parts[0].artifact_id}")).status_code == 404
+
+            # 2. 文件实体缺失 -> 该文件回退「仅 QQ 可见」，未缺失图片仍可查看
+            (w.artifacts_dir / file_parts[0].artifact_id).unlink()
+            mr_partial = await c.get(f"/api/sessions/{sess.id}/messages")
+            msg_partial = next(
+                m for m in MessageListResponse.model_validate(mr_partial.json()).messages if m.seq == ev_seq
+            )
+            p_imgs = [p for p in msg_partial.parts if p.type == "image"]
+            p_files = [p for p in msg_partial.parts if p.type == "file"]
+            assert len(p_imgs) == 1 and p_imgs[0].artifact_id == img_parts[0].artifact_id and not p_imgs[0].qq_only
+            assert len(p_files) == 1 and p_files[0].artifact_id is None and p_files[0].qq_only
+
+            # 3. 过期后 -> 图片也回退「仅 QQ 可见」
+            w._conn.execute(
+                "UPDATE web_artifacts SET expires_at = ? WHERE artifact_id = ?",
+                (time.time() - 10, img_parts[0].artifact_id),
+            )
+            w._conn.commit()
+            mr_exp = await c.get(f"/api/sessions/{sess.id}/messages")
+            msg_exp = next(m for m in MessageListResponse.model_validate(mr_exp.json()).messages if m.seq == ev_seq)
+            assert all(p.qq_only and p.artifact_id is None for p in msg_exp.parts if p.type in ("image", "file"))
+
+            # 4. 归档会话后下载返 404
+            img_aid_keep = w.save_artifact(
+                user_id=uid,
+                session_id=sess.id,
+                event_seq=ev_seq,
+                kind="image",
+                name="arch.png",
+                mime="image/png",
+                data=PNG_BYTES,
+            ).artifact_id
+            s.archive_session(sess.id, user_id=uid)
+            assert (await c.get(f"/api/files/{img_aid_keep}")).status_code == 404
+    finally:
+        hub.unsubscribe(sub)
+
+    # 5. /export（persisted=False）、WEB_ENABLED=False、desktop 模式均跳过；save_artifact 异常不影响 QQ 回复
+    sess2 = s.create_session("qq-skip-chat", activate=True, user_id=uid)
+    seq_skip = s.emit_event(
+        sess2.id,
+        "assistant_message",
+        {"text": "仅文件", "image_count": 0, "file_count": 1, "file_names": ["skip.pdf"]},
+    )
+    assert seq_skip is not None
+
+    reply_holder["value"] = ChatReply(
+        text="已导出",
+        images=[],
+        files=[OutgoingFile("skip.pdf", PDF_BYTES, "application/pdf")],
+        atomic_files=True,
+        persisted=False,
+    )
+    matcher_exp, _ = await _invoke_qq()
+    assert matcher_exp.finished
+    assert w.get_artifacts_for_events(sess2.id, [seq_skip]) == {}
+
+    reply_holder["value"] = ChatReply(
+        text="仅文件",
+        images=[],
+        files=[OutgoingFile("skip.pdf", PDF_BYTES, "application/pdf")],
+        atomic_files=False,
+        persisted=True,
+    )
+    monkeypatch.setattr(config, "WEB_ENABLED", False)
+    matcher_off, _ = await _invoke_qq()
+    assert matcher_off.finished
+    assert w.get_artifacts_for_events(sess2.id, [seq_skip]) == {}
+
+    monkeypatch.setattr(config, "WEB_ENABLED", True)
+    monkeypatch.setattr(config, "DEPLOY_MODE", "desktop")
+    matcher_desk, _ = await _invoke_qq()
+    assert matcher_desk.finished
+    assert w.get_artifacts_for_events(sess2.id, [seq_skip]) == {}
+
+    monkeypatch.setattr(config, "DEPLOY_MODE", "cloud")
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(w, "save_artifact", _boom)
+    matcher_err, bot_err = await _invoke_qq()
+    assert matcher_err.finished and len(bot_err.posted) == 1
+
+
 def test_step5_static_invariants():
-    # plugins/_web_app.py 禁止 import app.* 下划线私有名
-    web_app_path = ROOT / "plugins" / "_web_app.py"
-    tree = ast.parse(web_app_path.read_text(encoding="utf-8"), str(web_app_path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app"):
-            for alias in node.names:
-                assert not alias.name.startswith("_"), f"forbidden private import: {node.module}.{alias.name}"
+    # plugins/_web_app.py 与 plugins/chat.py 禁止 import app.* 下划线私有名
+    for rel in ("_web_app.py", "chat.py"):
+        plugin_path = ROOT / "plugins" / rel
+        tree = ast.parse(plugin_path.read_text(encoding="utf-8"), str(plugin_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app"):
+                for alias in node.names:
+                    assert not alias.name.startswith("_"), f"forbidden private import: {node.module}.{alias.name}"
 
     # process_message 签名保持不变
     assert list(inspect.signature(chat_service.process_message).parameters) == [

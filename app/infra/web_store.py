@@ -381,6 +381,37 @@ class WebStore(SqliteStore):
             row = self._conn.execute("SELECT * FROM web_artifacts WHERE artifact_id = ?", (artifact_id,)).fetchone()
         return _artifact_from_row(row) if row is not None else None
 
+    def get_artifacts_for_events(
+        self,
+        session_id: str,
+        event_seqs: Sequence[int],
+        *,
+        now: float | None = None,
+    ) -> dict[int, list[WebArtifact]]:
+        """按 (session_id, event_seqs) 批量查询未过期且磁盘存在的产物（单次 SQL，按 event_seq 升序分组）。"""
+        seqs = sorted({int(s) for s in event_seqs if int(s) > 0})
+        if not seqs:
+            return {}
+        ts = time.time() if now is None else float(now)
+        placeholders = ",".join("?" for _ in seqs)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM web_artifacts"
+                f" WHERE session_id = ? AND event_seq IN ({placeholders}) AND expires_at > ?"
+                f" ORDER BY event_seq ASC, created_at ASC, rowid ASC",
+                [session_id, *seqs, ts],
+            ).fetchall()
+        grouped: dict[int, list[WebArtifact]] = {}
+        for row in rows:
+            art = _artifact_from_row(row)
+            if art.event_seq is None:
+                continue
+            target = self._safe_artifact_path(art.artifact_id)
+            if target is None or not target.is_file():
+                continue
+            grouped.setdefault(art.event_seq, []).append(art)
+        return grouped
+
     def read_artifact_bytes(self, artifact_id: str) -> bytes | None:
         target = self._safe_artifact_path(artifact_id)
         if target is None or not target.is_file():

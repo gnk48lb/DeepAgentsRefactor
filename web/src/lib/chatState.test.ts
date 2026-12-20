@@ -7,6 +7,7 @@ import {
   latestMessageSeq,
   markPendingAccepted,
   mergeMessages,
+  needsArtifactRefresh,
   reconcilePendingMessages,
   removePendingByClientId,
   removePendingForSession,
@@ -325,5 +326,51 @@ describe("active_session & session_changed state helpers", () => {
     expect(resolveSessionChangedBanner("s2", "s1")).toContain("其他端切换");
     expect(resolveSessionChangedBanner("s1", "s1")).toContain("状态已变化");
     expect(resolveSessionChangedBanner(null, "s1")).toContain("状态已变化");
+  });
+});
+
+describe("needsArtifactRefresh", () => {
+  const sampleEvent = {
+    session_id: "s1",
+    artifact_id: "f".repeat(32),
+    kind: "image" as const,
+    name: "image_1.png",
+    mime: "image/png",
+    size: 128,
+  };
+
+  it("requests refresh only for QQ-origin messages with matching qq_only placeholders", () => {
+    const qqPlaceholder: Message = {
+      seq: 5,
+      ts: 1700000005,
+      type: "assistant_message",
+      role: "assistant",
+      origin: null,
+      parts: [
+        { type: "text", text: "图片已生成", format: "markdown" },
+        { type: "image", artifact_id: null, count: 1, qq_only: true, alt: "仅 QQ 可见" },
+      ],
+    };
+    expect(needsArtifactRefresh([qqPlaceholder], sampleEvent)).toBe(true);
+    expect(needsArtifactRefresh([qqPlaceholder], { ...sampleEvent, kind: "file", name: "a.pdf" })).toBe(false);
+
+    // 若已存在同 artifact_id，则无需重复刷新
+    const alreadyLoaded: Message = {
+      ...qqPlaceholder,
+      parts: [
+        { type: "text", text: "图片已生成", format: "markdown" },
+        { type: "image", artifact_id: sampleEvent.artifact_id, count: 1, qq_only: false, alt: "image_1.png" },
+      ],
+    };
+    expect(needsArtifactRefresh([alreadyLoaded], sampleEvent)).toBe(false);
+
+    // 网页回合不触发 QQ 占位刷新
+    const webMsg: Message = { ...qqPlaceholder, origin: "web" };
+    expect(needsArtifactRefresh([webMsg], sampleEvent)).toBe(false);
+
+    // mergeMessages 按 seq 原地替换 qq_only 占位且不产生重复条目
+    const replaced = mergeMessages([qqPlaceholder], [alreadyLoaded]);
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0].parts[1]).toEqual(alreadyLoaded.parts[1]);
   });
 });

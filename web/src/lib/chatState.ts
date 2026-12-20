@@ -1,4 +1,4 @@
-import type { Message, SessionSummary } from "@/types/api";
+import type { ArtifactEvent, Message, SessionSummary } from "@/types/api";
 
 export interface PendingMessage {
   client_msg_id: string;
@@ -159,4 +159,25 @@ export function resolveSessionChangedBanner(activeSessionId: string | null, sele
     return "活动会话已在其他端切换，正在同步最新状态…";
   }
   return "当前活动会话状态已变化，正在同步最新状态…";
+}
+
+/**
+ * 收到 SSE artifact 事件后判断是否需要刷新最近消息列表以替换 QQ 回合的「仅 QQ 可见」占位：
+ * - 若该 artifact_id 已存在于当前消息列表中，则无需刷新；
+ * - 若存在非网页回合（origin !== "web"）的 assistant_message 且含同类型 qq_only 占位，则触发刷新按 seq 原地替换。
+ */
+export function needsArtifactRefresh(messages: Message[], event: ArtifactEvent): boolean {
+  for (const msg of messages) {
+    for (const part of msg.parts) {
+      if ((part.type === "image" || part.type === "file") && part.artifact_id === event.artifact_id) {
+        return false;
+      }
+    }
+  }
+  return messages.some(
+    (msg) =>
+      msg.type === "assistant_message" &&
+      msg.origin !== "web" &&
+      msg.parts.some((part) => part.type === event.kind && part.qq_only),
+  );
 }

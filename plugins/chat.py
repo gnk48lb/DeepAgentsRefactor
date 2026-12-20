@@ -440,6 +440,19 @@ async def handle_chat(matcher: Matcher, event: MessageEvent, bot: QQBot | None =
             if reply is None:
                 return
 
+            if (
+                config.WEB_ENABLED
+                and config.is_cloud_mode()
+                and getattr(reply, "persisted", False)
+                and (reply.images or reply.files)
+            ):
+                try:
+                    from app.services import web_chat
+
+                    await web_chat.persist_qq_reply_artifacts(identity.user_id, reply)
+                except Exception as e:
+                    logger.warning(f"[plugins.chat] 保存 QQ 回合网页产物失败（不影响 QQ 回复）: {type(e).__name__}")
+
             out_msg = Message()
             if reply.text:
                 reply_text = reply.text
