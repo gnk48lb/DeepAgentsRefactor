@@ -807,8 +807,12 @@ async def test_multipart_upload_security_limits_dedup_and_forwarding(web_env, mo
         )
         assert r.status_code == 409 and r.json()["error"] == "session_changed"
 
+        # 用户锁占用时不再预检 409 busy：返回 202 并交由 process_message 处理 steering（返回 None 不发 notice）
         lock = chat_service.chat_state._user_lock(uid)
         await lock.acquire()
+        next_reply["value"] = None
+        busy_hub = web_hub.get_hub()
+        busy_sub = busy_hub.subscribe(uid, sess.id)
         try:
             body_busy = _build_multipart_body(
                 boundary,
@@ -820,8 +824,14 @@ async def test_multipart_upload_security_limits_dedup_and_forwarding(web_env, mo
                 content=body_busy,
                 headers={**_csrf_headers(), "Content-Type": f"multipart/form-data; boundary={boundary}"},
             )
-            assert r.status_code == 409 and r.json()["error"] == "busy"
+            assert r.status_code == 202
+            for t in list(web_chat._background_tasks):
+                await t
+            assert busy_sub.queue.empty()
         finally:
+            busy_hub.unsubscribe(busy_sub)
+            next_reply["value"] = ChatReply("ok", [], persisted=True)
+            received.clear()
             lock.release()
 
         # 正常纯图上传闭环：空 text + PNG + JPEG -> data: URI 列表透传给 process_message

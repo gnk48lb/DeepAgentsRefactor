@@ -122,7 +122,6 @@ export function Composer({
       await onStop();
       return;
     }
-    if (running) return;
     if (!trimmed && images.length === 0) return;
 
     const ok = await onSend(
@@ -180,7 +179,7 @@ export function Composer({
     }
   };
 
-  const canSend = !running && !sending && (draft.trim().length > 0 || images.length > 0);
+  const canSend = !sending && (draft.trim().length > 0 || images.length > 0);
 
   return (
     <footer className="shrink-0 border-t bg-background px-3 pt-2.5 safe-pb sm:px-6">
@@ -265,22 +264,35 @@ export function Composer({
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              placeholder={running ? "正在回复中… 可点击右侧停止" : "输入消息…（粘贴或拖入图片）"}
-              className="max-h-40 min-h-11 flex-1 px-1.5 py-2.5 text-base"
+              placeholder={running ? "继续输入可补充当前回合…（或点停止）" : "输入消息…（粘贴或拖入图片）"}
+              className="max-h-40 min-h-11 min-w-0 flex-1 px-1.5 py-2.5 text-base"
             />
 
             {running ? (
-              <Button
-                type="button"
-                variant="destructive"
-                size="touch"
-                onClick={() => void onStop()}
-                className="h-11 shrink-0 px-4"
-                aria-label="停止当前回合"
-              >
-                <Square className="h-4 w-4 fill-current" />
-                <span className="hidden sm:inline">停止</span>
-              </Button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="submit"
+                  size="touch"
+                  disabled={!canSend}
+                  className="h-11 shrink-0 gap-1 px-3"
+                  aria-label="补充消息"
+                  title="将补充消息并入当前运行回合"
+                >
+                  <Send className="h-4 w-4" />
+                  <span>补充</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="touch"
+                  onClick={() => void onStop()}
+                  className="h-11 shrink-0 gap-1 px-3"
+                  aria-label="停止当前回合"
+                >
+                  <Square className="h-4 w-4 fill-current" />
+                  <span>停止</span>
+                </Button>
+              </div>
             ) : (
               <Button
                 type="submit"

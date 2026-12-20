@@ -511,3 +511,156 @@ async def test_web_hub_eviction_bounded_queue_and_payload_shapes():
         assert len(evs) == 1 and evs[0] is not None and evs[0].event == "active_session"
         hub.unsubscribe(sub)
     assert hub.connection_count("u1") == 0
+
+
+async def test_steering_followup_merged_no_notice_and_qq_turn(web_env, monkeypatch):
+    _w, s = web_env
+    app = _web_app.build_app()
+    token_a = _issue_token(MEMBER_A_OID)
+    sess = s.create_session("steering-chat", user_id=MEMBER_A_OID)
+    sub = web_hub.get_hub().subscribe(MEMBER_A_OID, sess.id)
+    monkeypatch.setattr(config, "DEPLOY_MODE", "cloud")
+    monkeypatch.setattr(config, "STEERING_ENABLED", True)
+    monkeypatch.setattr(config, "STEERING_MAX_QUEUED", 2)
+
+    # 1. 网页回合运行中：并入后 process_message 返回 None -> 202 且不发 notice
+    merged_calls: list[str] = []
+
+    async def _fake_merged(text, image_url=None, *, identity, files=None):
+        merged_calls.append(text)
+        return None
+
+    lock = chat_service.chat_state._user_lock(MEMBER_A_OID)
+    await lock.acquire()
+    dummy_task = asyncio.create_task(asyncio.sleep(60))
+    chat_service.chat_state._current_turns[MEMBER_A_OID] = _TurnHandle(
+        task=dummy_task, session_id=sess.id, user_id=MEMBER_A_OID, started_at=time.monotonic(), source="web"
+    )
+    with monkeypatch.context() as m:
+        m.setattr(chat_service, "process_message", _fake_merged)
+        try:
+            async with _client(app, token=token_a) as client:
+                r = await client.post(
+                    "/api/messages",
+                    json={"session_id": sess.id, "client_msg_id": "steer-web-1", "text": "补充一下"},
+                    headers=_headers(),
+                )
+                assert r.status_code == 202 and r.json()["duplicate"] is False
+                await _flush_background_tasks()
+            assert merged_calls == ["补充一下"]
+            assert _drain_queue(sub) == []
+        finally:
+            chat_service.chat_state._current_turns.pop(MEMBER_A_OID, None)
+            dummy_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await dummy_task
+            lock.release()
+
+    # 2. QQ 回合运行中（source="chat"）：走真实 process_message -> _queue_followup，落盘 origin="web" 且并入无 notice
+    lock = chat_service.chat_state._user_lock(MEMBER_A_OID)
+    await lock.acquire()
+    qq_task = asyncio.create_task(asyncio.sleep(60))
+    chat_service.chat_state._current_turns[MEMBER_A_OID] = _TurnHandle(
+        task=qq_task, session_id=sess.id, user_id=MEMBER_A_OID, started_at=time.monotonic(), source="chat"
+    )
+    try:
+        async with _client(app, token=token_a) as client:
+            r = await client.post(
+                "/api/messages",
+                json={"session_id": sess.id, "client_msg_id": "steer-qq-1", "text": "从网页补充"},
+                headers=_headers(),
+            )
+            assert r.status_code == 202
+            # 等待补充写入事件日志并站在锁外等待，随后模拟在途 QQ 回合并入（推进 processed_seq）再放锁
+            for _ in range(50):
+                events_now = s.get_events(sess.id, start_seq=1, limit=10, types=("user_message",))
+                if events_now:
+                    break
+                await asyncio.sleep(0.01)
+            events_now = s.get_events(sess.id, start_seq=1, limit=10, types=("user_message",))
+            assert len(events_now) == 1
+            assert events_now[0].payload.get("text") == "从网页补充"
+            assert events_now[0].payload.get("origin") == "web"
+            s.mark_processed(sess.id, up_to_seq=events_now[0].seq)
+            lock.release()
+            await _flush_background_tasks()
+        assert _drain_queue(sub) == []
+        assert MEMBER_A_OID not in chat_service.chat_state._waiting_followups
+    finally:
+        chat_service.chat_state._current_turns.pop(MEMBER_A_OID, None)
+        qq_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await qq_task
+        if lock.locked():
+            lock.release()
+
+
+async def test_steering_disabled_queue_full_and_scheduled_emit_notice(web_env, monkeypatch):
+    _w, s = web_env
+    app = _web_app.build_app()
+    token_a = _issue_token(MEMBER_A_OID)
+    sess = s.create_session("steering-notice", user_id=MEMBER_A_OID)
+    sub = web_hub.get_hub().subscribe(MEMBER_A_OID, sess.id)
+    lock = chat_service.chat_state._user_lock(MEMBER_A_OID)
+    await lock.acquire()
+    dummy_task = asyncio.create_task(asyncio.sleep(60))
+    try:
+        async with _client(app, token=token_a) as client:
+            # 1. STEERING_ENABLED=False -> 202 + notice（忙提示，无 level）
+            monkeypatch.setattr(config, "STEERING_ENABLED", False)
+            chat_service.chat_state._current_turns[MEMBER_A_OID] = _TurnHandle(
+                task=dummy_task, session_id=sess.id, user_id=MEMBER_A_OID, started_at=time.monotonic(), source="web"
+            )
+            r_off = await client.post(
+                "/api/messages",
+                json={"session_id": sess.id, "client_msg_id": "steer-off-1", "text": "忙时消息"},
+                headers=_headers(),
+            )
+            assert r_off.status_code == 202
+            await _flush_background_tasks()
+
+            # 2. 队满 -> 202 + notice（忙提示）
+            monkeypatch.setattr(config, "STEERING_ENABLED", True)
+            monkeypatch.setattr(config, "STEERING_MAX_QUEUED", 1)
+            chat_service.chat_state._waiting_followups[MEMBER_A_OID] = 1
+            r_full = await client.post(
+                "/api/messages",
+                json={"session_id": sess.id, "client_msg_id": "steer-full-1", "text": "队满消息"},
+                headers=_headers(),
+            )
+            assert r_full.status_code == 202
+            await _flush_background_tasks()
+            chat_service.chat_state._waiting_followups.pop(MEMBER_A_OID, None)
+
+            # 3. 定时任务占锁 -> 202 + notice（定时任务提示）
+            chat_service.chat_state._current_turns[MEMBER_A_OID] = _TurnHandle(
+                task=dummy_task,
+                session_id=sess.id,
+                user_id=MEMBER_A_OID,
+                started_at=time.monotonic(),
+                source="scheduled",
+            )
+            r_sched = await client.post(
+                "/api/messages",
+                json={"session_id": sess.id, "client_msg_id": "steer-sched-1", "text": "定时忙消息"},
+                headers=_headers(),
+            )
+            assert r_sched.status_code == 202
+            await _flush_background_tasks()
+
+        evs = [e for e in _drain_queue(sub) if e is not None]
+        assert [e.event for e in evs] == ["notice", "notice", "notice"]
+        assert [e.data["client_msg_id"] for e in evs] == ["steer-off-1", "steer-full-1", "steer-sched-1"]
+        for ev in evs:
+            assert "level" not in ev.data
+            NoticeEvent.model_validate(ev.data)
+        assert "处理中" in evs[0].data["text"]
+        assert "处理中" in evs[1].data["text"]
+        assert "定时任务" in evs[2].data["text"]
+    finally:
+        chat_service.chat_state._waiting_followups.pop(MEMBER_A_OID, None)
+        chat_service.chat_state._current_turns.pop(MEMBER_A_OID, None)
+        dummy_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await dummy_task
+        lock.release()

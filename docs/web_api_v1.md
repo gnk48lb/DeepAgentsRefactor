@@ -75,6 +75,7 @@
 
 - 同一用户同一时刻只允许一个写操作/回合持有用户锁；不同用户互不阻塞。
 - `POST /api/sessions`、`POST /api/sessions/{sid}/activate` **必须**在用户锁内执行；锁被占用时立即返回 `409`（`BusyErrorResponse`：`{"error": "busy", ...}`），不排队等待、不强杀在途回合。
+- `POST /api/messages` 在用户锁被占用时**不**预检返回 `409 busy`，而是受理返回 `202` 并交由 `process_message` 处理：在 `cloud` 且开启 `STEERING_ENABLED`、当前运行回合为聊天/网页回合时，由 `process_message` 走运行中插话（steering）排队并入（见 5.7）；其余情况（steering 关闭、定时任务占锁或队满）以 `notice` 通知前端。
 - 只读查询（`GET /api/state`、`GET /api/sessions`、`GET /api/sessions/{sid}/messages`、`GET /api/sessions/{sid}/export`、`GET /api/files/{artifact_id}`、`GET /api/sessions/{sid}/stream`）**不受用户锁影响**。
 - 当 `GET /api/state` 返回 `active_session_id: null`（无活动会话）时，前端须先调用 `POST /api/sessions` 创建会话，再调用 `POST /api/messages` 发送消息。
 
@@ -162,7 +163,7 @@
 - **去重与校验顺序（关键）**：
   - `client_msg_id` 必填（非空字符串，最大 128 字符）；
   - 服务端按 `(user_id, client_msg_id)` 在内存中去重 **10 分钟**；
-  - **去重查表必须放在鉴权 + CSRF 校验之后、会话存在性 `404` / 活动会话或锁冲突 `409` 之前**；
+  - **去重查表必须放在鉴权 + CSRF 校验之后、会话存在性 `404` / 活动会话冲突 `409 session_changed` 之前**；
   - 命中重复记录时直接返回相同的 `202` 响应，且 `duplicate: true`。
 - **202 响应体**（`SendMessageResponse`）：
   ```json
@@ -176,6 +177,9 @@
   ```
 - **后台任务执行语义**：
   - 调用 `process_message(...)` 紧邻前同步做二次 `peek_active_session_id` 校验：若活动会话已变（与请求 `session_id` 不一致），立即清理本次去重记录、向该会话推送 `notice` 并放弃执行；
+  - **运行中插话（steering）**：`submit_message` 不预检 `is_user_busy`，而是受理返回 `202` 并交由 `process_message` 处理（切会话仍由用户锁拦住，因此运行中活动指针不变，仅活动会话不匹配时返 `409 session_changed`）：
+    - 当 `cloud` 且 `STEERING_ENABLED=true`、当前在途为普通聊天或网页回合（含 QQ 回合运行中从网页补充）时，`process_message` 走 `_queue_followup` 将补充写入事件日志（网页来源记 `origin: "web"`）并等待并入；被在途回合合并后返回 `None`，后台任务收到 `None` **不发 `notice`**（若在途回合未吃到而由该补充接管，则以 `_finalize_round` 落盘 `persisted=True`）；
+    - 当 `STEERING_ENABLED=false`、定时任务占用锁或补充队列已满（`STEERING_MAX_QUEUED`）时，`process_message` 返回的忙提示为 `persisted=False`，后台任务通过 `notice`（含 `client_msg_id`）推送给前端；
   - `ChatReply`（`app/services/chat_types.py`）末尾后续步骤新增 `persisted: bool = field(default=False, compare=False)`，在 `chat_round._finalize_round` 的**三处返回**（HITL 挂起、有文件、普通）全部置 `True`；
   - 后台任务收到非 `None` 且 `persisted is False` 的 `ChatReply`（例如参数校验、封禁、忙提示、图片加载失败、未初始化、异常兜底回复等未写入事件日志的回复）时，通过 `notice` 推送给前端；
   - 后台任务 `finally` 中必须调用 `chat_service.reset_progress_sink(token)`。

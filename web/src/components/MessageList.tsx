@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { MessageParts } from "@/components/MessageParts";
 import { Button } from "@/components/ui/button";
+import type { PendingMessage } from "@/lib/chatState";
 import { formatMessageTime } from "@/lib/utils";
 import type { Message, NoticeEvent } from "@/types/api";
 
@@ -15,6 +16,7 @@ interface PreviewPayload {
 interface MessageListProps {
   sessionId: string | null;
   messages: Message[];
+  pendingMessages: PendingMessage[];
   hasMore: boolean;
   loading: boolean;
   loadingMore: boolean;
@@ -28,6 +30,7 @@ interface MessageListProps {
 export function MessageList({
   sessionId,
   messages,
+  pendingMessages,
   hasMore,
   loading,
   loadingMore,
@@ -85,7 +88,7 @@ export function MessageList({
     if (prevScrollHeightRef.current == null && stickBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [sessionId, messages.length, progressText, notices.length]);
+  }, [sessionId, messages.length, pendingMessages.length, progressText, notices.length]);
 
   const handleLoadMoreClick = async () => {
     const el = scrollRef.current;
@@ -123,7 +126,7 @@ export function MessageList({
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               <span>正在加载历史记录…</span>
             </div>
-          ) : messages.length === 0 ? (
+          ) : messages.length === 0 && pendingMessages.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
               <p className="text-base font-medium text-zinc-800">有什么可以帮你的？</p>
               <p className="text-sm text-muted-foreground">支持 Markdown、图片发送、文件下载与跨端 QQ 同步。</p>
@@ -188,6 +191,42 @@ export function MessageList({
               );
             })
           )}
+
+          {pendingMessages.map((pending) => {
+            const parts = [
+              ...(pending.text ? [{ type: "text" as const, text: pending.text, format: "plain" as const }] : []),
+              ...(pending.imageCount > 0
+                ? [
+                    {
+                      type: "image" as const,
+                      artifact_id: null,
+                      count: pending.imageCount,
+                      qq_only: false,
+                      alt: "用户上传图片",
+                    },
+                  ]
+                : []),
+            ];
+            const statusLabel =
+              pending.status === "sending"
+                ? pending.isFollowup
+                  ? "补充发送中…"
+                  : "发送中…"
+                : pending.isFollowup
+                  ? "已发送 · 等待并入"
+                  : "已发送";
+            return (
+              <article key={pending.client_msg_id} className="flex flex-col items-end gap-1 opacity-80">
+                <div className="max-w-[88%] rounded-2xl rounded-tr-sm bg-zinc-900 px-4 py-2.5 text-zinc-50 shadow-xs sm:max-w-[78%]">
+                  <MessageParts parts={parts} isUser onPreviewImage={onPreviewImage} />
+                </div>
+                <span className="inline-flex items-center gap-1 px-1 text-[11px] text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>{statusLabel}</span>
+                </span>
+              </article>
+            );
+          })}
 
           {progressText ? (
             <div className="flex items-center gap-2 self-start rounded-xl border bg-muted/60 px-3.5 py-2 text-xs text-muted-foreground">

@@ -10,6 +10,18 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useRunningTimer, useSessionStream } from "@/hooks/useSessionStream";
 import { ApiError, api } from "@/lib/api";
+import {
+  type PendingMessage,
+  applyActiveSession,
+  createPendingMessage,
+  latestMessageSeq,
+  markPendingAccepted,
+  mergeMessages,
+  reconcilePendingMessages,
+  removePendingByClientId,
+  removePendingForSession,
+  resolveSessionChangedBanner,
+} from "@/lib/chatState";
 import { formatElapsed, makeClientMsgId } from "@/lib/utils";
 import type { Message, NoticeEvent, Role, RunningTurn, SessionSummary } from "@/types/api";
 
@@ -17,13 +29,6 @@ interface PreviewPayload {
   src: string;
   alt: string;
   downloadUrl: string;
-}
-
-function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
-  const bySeq = new Map<number, Message>();
-  for (const msg of existing) bySeq.set(msg.seq, msg);
-  for (const msg of incoming) bySeq.set(msg.seq, msg);
-  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
 }
 
 export function App() {
@@ -36,6 +41,7 @@ export function App() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<Message[]>([]);
+  const [pendingMessages, setPendingMessages] = useState<PendingMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -54,6 +60,13 @@ export function App() {
 
   const elapsedSeconds = useRunningTimer(running && running.session_id === selectedSessionId ? running : null);
   const streamSetLatestSeqRef = useRef<(seq: number | null) => void>(() => {});
+  const messagesRef = useRef<Message[]>(messages);
+  messagesRef.current = messages;
+
+  // 每当持久消息或选中会话更新时，按 FIFO 核销对应的 pending 气泡（涵盖普通发送与运行中插话）
+  useEffect(() => {
+    setPendingMessages((prev) => reconcilePendingMessages(prev, messages, selectedSessionId));
+  }, [messages, selectedSessionId]);
 
   const forceLogout = useCallback((reason?: string) => {
     setAuthState("unauth");
@@ -61,6 +74,7 @@ export function App() {
     setActiveSessionId(null);
     setSelectedSessionId(null);
     setMessages([]);
+    setPendingMessages([]);
     setRunning(null);
     setProgressText(null);
     setNotices([]);
@@ -117,7 +131,13 @@ export function App() {
       }
     },
     onProgress: (text) => setProgressText(text),
-    onNotice: (evt) => setNotices((prev) => [...prev.slice(-4), evt]),
+    onNotice: (evt) => {
+      if (evt.client_msg_id) {
+        const cid = evt.client_msg_id;
+        setPendingMessages((prev) => removePendingByClientId(prev, cid));
+      }
+      setNotices((prev) => [...prev.slice(-4), evt]);
+    },
     onArtifact: () => {
       // 紧随其后的 assistant_message 会带完整 artifact_id；此处保持静默等待或触发状态提示
       setProgressText((prev) => prev ?? "正在保存生成结果…");
@@ -133,15 +153,16 @@ export function App() {
     },
     onActiveSession: (aid) => {
       setActiveSessionId(aid);
-      setSessions((prev) => prev.map((s) => ({ ...s, is_active: s.id === aid })));
-      if (aid && selectedSessionId && aid !== selectedSessionId) {
+      setSessions((prev) => applyActiveSession(prev, aid, selectedSessionId).sessions);
+      if (applyActiveSession([], aid, selectedSessionId).shouldNotifySwitch) {
         setNotices((prev) => [
           ...prev.slice(-4),
-          { session_id: selectedSessionId, text: "活动会话已在其他端（如 QQ）切换，发送前将自动切换回当前会话。" },
+          { session_id: selectedSessionId!, text: "活动会话已在其他端（如 QQ）切换，发送前将自动切换回当前会话。" },
         ]);
       }
     },
-    onSessionGone: () => {
+    onSessionGone: (evt) => {
+      setPendingMessages((prev) => removePendingForSession(prev, evt.session_id));
       setErrorBanner("当前会话已被归档或删除。");
       void refreshSessionsAndState()
         .then(({ stateRes, listRes }) => {
@@ -298,6 +319,7 @@ export function App() {
   const handleSend = async (text: string, images: File[]): Promise<boolean> => {
     setSending(true);
     setErrorBanner(null);
+    let clientMsgId: string | null = null;
     try {
       let targetSid = activeSessionId;
       if (!targetSid) {
@@ -313,23 +335,44 @@ export function App() {
         setSessions((prev) => prev.map((s) => ({ ...s, is_active: s.id === targetSid })));
       }
 
+      clientMsgId = makeClientMsgId();
+      const pending = createPendingMessage({
+        clientMsgId,
+        sessionId: targetSid,
+        text,
+        imageCount: images.length,
+        initialAfterSeq: targetSid === selectedSessionId ? latestMessageSeq(messagesRef.current) : 0,
+        isFollowup: running != null && running.session_id === targetSid,
+      });
+      setPendingMessages((prev) => [...prev, pending]);
+
       const payload = {
         session_id: targetSid,
-        client_msg_id: makeClientMsgId(),
+        client_msg_id: clientMsgId,
         text,
       };
-      if (images.length > 0) {
-        await api.sendMultipartMessage(payload, images);
-      } else {
-        await api.sendJsonMessage(payload);
-      }
+      const accepted =
+        images.length > 0 ? await api.sendMultipartMessage(payload, images) : await api.sendJsonMessage(payload);
+      const settledSid = targetSid;
+      const settledClientId = clientMsgId;
+      setPendingMessages((prev) =>
+        reconcilePendingMessages(
+          markPendingAccepted(prev, settledClientId, accepted.base_seq),
+          messagesRef.current,
+          settledSid,
+        ),
+      );
       return true;
     } catch (err) {
+      if (clientMsgId) {
+        const failedClientId = clientMsgId;
+        setPendingMessages((prev) => removePendingByClientId(prev, failedClientId));
+      }
       if (err instanceof ApiError) {
         if (err.status === 401 || err.status === 403) {
           forceLogout(err.message);
         } else if (err.code === "session_changed") {
-          setErrorBanner("活动会话已在其他端切换，正在同步最新状态…");
+          setErrorBanner(resolveSessionChangedBanner(err.activeSessionId, selectedSessionId));
           void refreshSessionsAndState().catch(() => {});
         } else if (err.code === "busy") {
           if (err.running) setRunning(err.running);
@@ -423,6 +466,7 @@ export function App() {
         <MessageList
           sessionId={selectedSessionId}
           messages={messages}
+          pendingMessages={pendingMessages.filter((item) => item.session_id === selectedSessionId)}
           hasMore={hasMore}
           loading={loadingMessages}
           loadingMore={loadingMore}

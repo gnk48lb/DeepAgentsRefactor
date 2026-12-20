@@ -809,8 +809,6 @@ async def submit_message(
         raise SessionNotFoundError()
     if status == "session_changed":
         raise SessionChangedError(active_sid)
-    if chat_service.is_user_busy(uid):
-        raise BusyError(current_running_turn(uid))
 
     now = time.monotonic()
     _dedup_put(
