@@ -658,6 +658,7 @@ DeepAgentsRefactor/
 │   │   ├── images.py         # 图像压缩、MIME 类型推导与 Base64 编码
 │   │   ├── context.py        # 请求上下文（RequestContext，基于 contextvars）与 require_owner 门控（只用标准库）
 │   │   ├── logctx.py         # 日志上下文字段 sid / uid / turn：log_scope()、new_turn_id()（只用标准库）
+│   │   ├── redact.py         # 日志与轨迹共用的脱敏函数与 git 短 sha（从 logging_config 抽出，只用标准库）
 │   │   ├── identity.py       # 用户身份：平台 openid / CLI 名字 -> 内部 user_id，validate_user_id 白名单
 │   │   ├── schedule_time.py  # 定时任务的时间解析与计算：业务时区、in_minutes / run_at / cron 校验（cronsim）、next_fire、describe（只用标准库与 cronsim）
 │   │   └── delivery.py       # 文件成果交付（cloud）：/work/outputs/ 里哪些文件可以交给用户的判定规则（白名单、静默忽略、说明、大小与笼统文件名），调用时现读 config
@@ -667,7 +668,8 @@ DeepAgentsRefactor/
 │   │   ├── steering.py       # 运行中插话（cloud）：SteerSession、pull_pending、SteeringMiddleware（步骤边界并入补充）
 │   │   ├── progress.py       # 阶段性进度汇报（cloud）：ProgressChannel（延迟 / 委派门控 / 护栏 / 熔断）、sanitize 与模板兜底、contextvars 绑定、ProgressMiddleware（只用 awrap_model_call，不增加图节点）
 │   │   ├── image_stash.py    # 用户图片的进程内暂存（LRU + 空闲滑动 TTL）、水合窗口规则与 VisionHydrationMiddleware（发给模型的瞬间还原图片，图状态里只有文字占位）
-│   │   └── cli_logger.py     # Agent 执行脉络（LLM / 工具 / 委派 / HITL / 回合）的 logging 记录与角色识别：文件写全文，终端画框线预览
+│   │   ├── cli_logger.py     # Agent 执行脉络（LLM / 工具 / 委派 / HITL / 回合）的 logging 记录与角色识别：文件写全文，终端画框线预览
+│   │   └── trace_recorder.py # 按回合落盘的结构化轨迹（JSONL）：新增消息去重、checkpoint_ns 归属、逐字段脱敏截断、容量清理（见 2.18）
 │   ├── infra/                # L1: 基础设施与外设服务
 │   │   ├── models.py         # LLM / 向量模型 / 重排器惰性单例
 │   │   ├── milvus_client.py  # Milvus 客户端单例工厂
@@ -770,6 +772,7 @@ DeepAgentsRefactor/
 ├── scripts/                  # 运维与工具脚本
 │   ├── login_setup.py        # 浏览器自动化持久化登录引导脚本
 │   ├── log_view.py           # 日志查看：按 sid / uid / turn / 级别 / 时间 / 关键字过滤 logs/bot.log*，--list-sessions（纯标准库）
+│   ├── trace_view.py         # 轨迹查看：list 列出回合（默认隐藏纯斜杠命令）、show 导出单轮 Markdown 时间线（纯标准库）
 │   ├── manage_memory.py      # Milvus 长期记忆管理工具 (list/delete/restore，--user 选择操作谁的记忆)
 │   ├── manage_sessions.py    # 会话管理工具 (list/show/unarchive/delete，list 支持 --user 与 --archived；看到并恢复用户 /archive 的会话；彻底删除会话与其 checkpoint)
 │   ├── build_modal_image.py  # 构建并发布 Modal 云端沙箱镜像，并在临时沙箱里验收（手动运行；--check-only 只验收）
@@ -830,6 +833,9 @@ DeepAgentsRefactor/
 │   ├── test_logging_config.py # 日志装配（2.18）：模式矩阵、幂等、轮转与容量、第三方过滤、脱敏、截断、终端渲染（共享道）
 │   ├── test_logging_context.py # 日志上下文 sid / uid / turn：并发用户分开、跨线程 / 回调 / 后台任务、/stop 还原（隔离道）
 │   ├── test_log_view.py # scripts/log_view.py：过滤、--sid 带同 turn、折叠宽度、--list-sessions（共享道）
+│   ├── test_trace_recorder.py # app/runtime/trace_recorder.py：并行归属、超时与第 0 步承接、撞额度、去重、脱敏 JSON、清理（共享道）
+│   ├── test_trace_view.py # scripts/trace_view.py：list 过滤与隐藏斜杠命令、show 时间线导出、未结束/撞额度/未执行标记（共享道）
+│   ├── test_failed_turn_context.py # 失败回合承接（2.11）：单专家超时、并行保留结果、/stop、steering 接管、/reset 不注入（隔离道）
 │   ├── test_cli_logger_characterization.py # cli_logger 改道前钉住的信息项（共享道）
 │   ├── test_cli_logger_logging.py # cli_logger 改道后：文件全文 / 终端预览、不写输入侧、思考、工具耗时（共享道）
 │   ├── test_memory_logging.py # 记忆模块的级别与内容（假 Milvus client，共享道）
@@ -1163,6 +1169,9 @@ uv run --group test python -m pytest tests/smoke_knowledge.py
 - `tests/test_logging_config.py`（126 个用例，共享道）：日志装配（2.18）：各模式的默认值矩阵与幂等；文件里没有 `\x1b`；非法 `APP_LOG_LEVEL` 回落；`prune_logs` 从最旧删起、不删当天、异常被吞；`APP_LOG_VERBOSE` / `APP_LOG_THINKING`；记录超限截断带标记、设 0 不截；脱敏正反例（锚定前缀的 openid 只留 8 位，会话号原样）；第三方 INFO 被挡、WARNING 通过，模拟 uvicorn 的 `dictConfig` 重设之后依然被挡；显式 `extra={"sid": …}` 不抛 `KeyError`；终端 formatter 渲染 `extra["ui"]`。
 - `tests/test_logging_context.py`（11 个用例，**隔离道**，已登记在 `tests/_lanes.py`）：两个用户交错的回合日志按 sid / uid 完全分开；字段穿过 `asyncio.to_thread`、LangChain 同步回调与后台 `create_task`；`/stop` 之后上下文还原；`_failure_reply` 在会话 scope 里且 ERROR 带真实异常；「新请求」也带 sid（只读 peek，peek 失败不影响消息）。
 - `tests/test_log_view.py`（62 个用例，共享道）：`scripts/log_view.py`：按 sid / uid / turn / 级别 / 时间 / 关键字过滤、TAB 续行归上一条、`--sid` 带上同 turn 的记录、80 / 120 列下的折叠与标注、`--list-sessions` 对齐。
+- `tests/test_trace_recorder.py`（8 个用例，共享道）：`app/runtime/trace_recorder.py`：并行委派按 `checkpoint_ns` 归属、thinking 与派活正文、超时与 `unended`、下一轮文件可见第 0 步补的 `ToolMessage`、撞额度拦截可见、消息 id 与系统提示哈希去重、逐字段脱敏且每行合法 JSON、头尾截断、写盘失败只 WARNING 一次、`APP_TRACE=0` 不写、`prune_traces` 保留天数与总量上限（不删当天）、`end_turn` 幂等与 `MemoryExtractor` 归属。
+- `tests/test_trace_view.py`（6 个用例，共享道）：`scripts/trace_view.py`：`list` 默认隐藏纯斜杠命令与 `--all` / `--since` / `--outcome` / `--grep`、`show` 的主管上下文（旧历史仅条数、注入块与工具结果全文）、按 agent 缩进、未结束 / 撞额度 / 未执行标记、`--full` 与 `-o`、缺失 `turn_end` 与坏 JSON 行兜底。
+- `tests/test_failed_turn_context.py`（17 个用例，**隔离道**，已登记在 `tests/_lanes.py`）：失败回合承接（2.11）：单专家超时（含镜像 `expert_report` 状态修正）、并行一完成一超时保留已完成结果、`/stop` 措辞区分、超时期间插话后接管、`turn_failed` 后 `/reset` 与成功回合后不注入、无 `tool_calls` 失败回合不泄露异常原文、边界事件判定、异常降级、固定文案映射、多模态内容兼容。
 - `tests/test_cli_logger_characterization.py`（22 个用例，共享道）：`cli_logger` 改道（print → logging）之前先在旧代码上钉住的信息项（agent 名、model、耗时、tokens、工具名与参数、返回、委派目标、HITL、最终回复），改道后一字未改仍全绿。
 - `tests/test_cli_logger_logging.py`（29 个用例，共享道）：改道之后：4000–200000 字的工具返回在文件里完整、终端截到 600 字；「LLM 调用开始」的记录与文件里都没有输入侧内容；`APP_LOG_THINKING=0` 时文件里没有思考文本；`CLI_DEBUG=0` 时终端无 INFO 而文件照写；文件里没有 `\x1b` 与框线字符；一次“主管 → 子专家 → 工具 → HITL 挂起 → 恢复 → 回复”在文件里按序出现且 turn 相同；`CLI_DEBUG=0` 下仍算得出工具耗时；子专家战报摘要。
 - `tests/test_memory_logging.py`（32 个用例，共享道）：记忆模块（假 Milvus client，不需要 milvus-lite）：ADD / UPDATE / DELETE / RESTORE 各一条 INFO、逐候选打分 DEBUG、失败 ERROR 带栈、回滚 WARNING 不带栈、两条 INFO 摘要（阶段 1 护栏、阶段 2 对账计划）。
