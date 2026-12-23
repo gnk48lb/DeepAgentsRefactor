@@ -511,7 +511,7 @@ async def test_stop_restores_context_and_next_message_gets_a_new_turn(stack, mon
     install(stack, model("A", "慢回复", "新回复", gate=gate, parked=parked))
     starts: list[tuple[str, logctx.LogFields]] = []
     monkeypatch.setattr(
-        cli_logger, "log_turn_start", lambda text, image=None: starts.append((text, logctx.current_fields()))
+        cli_logger, "log_turn_start", lambda text, image=None, **_k: starts.append((text, logctx.current_fields()))
     )
     ends = _capture_turn_end(monkeypatch)
 

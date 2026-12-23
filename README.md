@@ -252,7 +252,8 @@ QQ 私聊里可以先发文件、再用文字提问（QQ 会把每个文件作�
 - 同时终止的副作用（**仅 owner 的 `/stop`**）：`host_shell.kill_all_running()` 杀掉所有在跑的宿主机命令的整个进程树，`sandbox.interrupt_sandbox()` 杀掉 Docker 沙箱里沙箱用户的全部进程（不销毁容器、不清 `/work`）。这两个终止原语是进程级全局的，而宿主机命令与沙箱只有 owner 能用，所以 member 的 `/stop` 绝不触发它们（否则会杀掉 owner 正在跑的命令）。member 的云端命令改由 `modal_sandbox.interrupt_session_nowait(user_id, session_id)` 中断：只中断它自己那个会话的沙箱，起守护线程、立即返回；回合因超时 / 递归上限 / 异常失败时也会同样中断（`/stop` 引起的失败不重复）。asyncio 的 cancel 只放弃 await、杀不死线程，所以这两步对 owner 是必须的；线程里的其它同步工具（rag、SQL、图谱检索等）会自然跑完，结果被丢弃。
 - 不回滚：已经点过的击、已写入的文件、已跑完的命令都不回滚，`/stop` 的回复里会明说。
 - 被中止的那条请求返回 `None`：`plugins/chat.py` 对 `None` 直接 return，所以原消息不会再多发一条回复，`/stop` 自己的回复才是确认；CLI 也不会打印“(空)”。
-- 日志与游标：事件日志追加 `turn_failed{reason:"user_stop"}`，其余未处理事件写 `turn_abandoned`，处理游标照常推进，锁释放，下一条消息正常处理。悬空的 `task` 调用由 deepagents 默认的 `PatchToolCallsMiddleware` 在下一轮开头补一条 “…was cancelled…” 的 ToolMessage（由 O2 钉死）。
+- 日志与游标：事件日志追加 `turn_failed{reason:"user_stop"}`，其余未处理事件写 `turn_abandoned`，处理游标照常推进，锁释放，下一条消息正常处理。
+- 失败回合的如实承接：下一轮进入 `chat_round._run_user_message`（第一次 `agent.ainvoke` 之前）会检查本会话边界事件（`turn_failed`、`turn_abandoned`、`assistant_message`、`approval_request`、`session_reset`，倒序扫描，不做 `seq < ev.seq` 过滤；跳过非 `process_restart` 的 `turn_abandoned` 与 `no_pending_approval`）。判定上一轮未正常收场（`turn_failed` 或 `turn_abandoned(process_restart)`）时：1) 从 `agent.aget_state(cfg)` 取出最后一条 `HumanMessage` 之后、最后一条带 `tool_calls` 的 `AIMessage`，对其**每一个** `tool_call`，已有 `ToolMessage` 就原样带上（保留 `id`，防止并行已完成结果只留在 pending writes 里而在下一轮丢失），缺失的补一条 `ToolMessage(status="error", ...)` 写明真实原因（固定文案映射，`timeout` 只提取秒数，不拼异常原文）；2) 用 `file_staging.inject_files_block` 在本轮 `HumanMessage` 前置 `<previous_turn_status>` 背景块（`user_stop` 注明“由用户发送 /stop 主动中止，不是被本条新消息打断”，其余原因注明“不是用户打断”）。整段异常降级为不注入，不挡住本轮。
 - 等待中的补充（cloud 且开了运行中插话，见 2.14）：`/stop`、忙时 `/reset`、`/block` 与关闭服务都经 `_stop_current_turn`，它会在 cancel 之前先丢弃这一轮还没并入、正站在锁外等的补充：每条写一个 `turn_abandoned{reason:"user_stop", event_seq}` 并推进游标，它们拿到锁后静默退出，不会在中止之后又开一轮。
 - 不清理：`/stop` 不清 checkpoint（嵌套 checkpoint 留给下一次正常结束时的清理，与超时路径一致），不写 `assistant_message`，不触发记忆提取，不调用 `adelete_thread`。
 - 等待时限：`AGENT_STOP_WAIT_SECONDS`（默认 15 秒）内被取消的那一轮没有收尾，回复“任务还在收尾”，可再发一次 `/stop`。
@@ -589,7 +590,22 @@ uv run python scripts/log_view.py --file logs/cli.log --tail 50  # 看本机 CLI
 
 **测试**：`tests/conftest.py` 让 `setup_logging` 在测试进程里成为空操作，并装上 `tests/_support.py` 的 `StdoutLogHandler`（项目 logger 的输出落到当前 `sys.stdout`，旧测试的 `redirect_stdout` / `capsys` 断言照旧成立）。新测试收记录时直接把 handler 挂在被测 logger 上，不用 `caplog`（它的捕获 handler 在 `app` 与 root 上各有一份，打开 `propagate` 会把同一条记录收两次）。对应的测试文件见第 8 节。
 
-**刻意不做**：JSON 格式、运行时热切换级别、输入 prompt / messages 落盘、NoneBot / loguru 桥接、异步 QueueHandler、日志压缩、每用户独立的日志文件。
+**刻意不做**：JSON 格式（运行日志本身）、运行时热切换级别、NoneBot / loguru 桥接、异步 QueueHandler、日志压缩、每用户独立的日志文件。
+
+**结构化轨迹（`app/runtime/trace_recorder.py`）**：
+- **记录什么**：独立于 `bot.log` 的逐回合 JSONL，路径 `{APP_LOG_DIR}/traces/YYYY-MM-DD/HHMMSS-<turn>.jsonl`（一回合一个文件，逐事件追加并 `flush`，进程中途死掉也能保留已发生的部分）。包含 `turn_start`（时间、turn、sid、uid 前 8 位、渠道 `chat / web / scheduled`、部署形态、git 短 sha、用户原话、图片张数）、`llm_start`（run_id、parent_run_id、ns、agent、模型、本次新增输入消息——按 message `id` 去重，系统提示无 `id` 时按内容哈希去重）、`llm_end` / `llm_error`（正文含派活时顺带说的话、thinking——不受 `APP_LOG_THINKING` 限制、`tool_calls`、stop reason、用量、耗时）、`tool_start` / `tool_end` / `tool_error`（名称、`tool_call_id`、按 `checkpoint_ns` 归属的 agent、参数或结果、status、耗时）、`turn_end`（`outcome`、耗时、回复正文、未结束调用列表）。记忆提取调用也挂在同一回合文件里，归属为 `MemoryExtractor`。脱敏与头尾截断（`APP_TRACE_FIELD_MAX_CHARS`）逐个作用在字符串值上，确保每行都是合法 JSON；写盘或脱敏出错只 `WARNING` 一次，绝不影响回合。
+- **隐私提醒**：轨迹记录了**完整模型输入**，因此也包含成员消息、注入的文件/背景块与长期记忆内容；默认位于被 git 忽略的 `logs/traces/`，拷出或分享前请留意。
+- **配置与保留期**：`APP_TRACE`（默认 `1`，`0` 关闭）、`APP_TRACE_RETENTION_DAYS`（默认 `30` 天）、`APP_TRACE_MAX_TOTAL_MB`（默认 `500` MB）、`APP_TRACE_FIELD_MAX_CHARS`（默认 `20000`）。服务启动与日期目录切换时按保留天数和总量上限从最旧的日期目录删起，永不删当天；与 `prune_logs` 各自独立。
+- **怎么看**：`scripts/trace_view.py`（纯标准库，不 import `app.*`，Windows / Linux 都能跑；默认读 `logs/traces/`，也可 `--dir` 指向从服务器拷回来的目录）：
+
+```bash
+uv run python scripts/trace_view.py list --since 2d              # 列出回合（默认隐藏“正常结束且没调过模型”的斜杠命令，--all 显示）
+uv run python scripts/trace_view.py list --outcome timeout       # 按结局过滤，另有 --grep
+uv run python scripts/trace_view.py show <turn>                  # 导出单轮 Markdown 时间线（按 agent 缩进；--full 不截断，-o 写文件）
+uv run python scripts/trace_view.py --dir ./server_traces list   # 读取从服务器拷回本地的轨迹目录
+```
+
+- **从服务器拷回本地**：在本地终端执行 `scp -r <user>@<host>:<项目目录>/logs/traces ./server_traces`（或只拷某一天：`scp -r <user>@<host>:<项目目录>/logs/traces/2026-12-23 ./server_traces/2026-12-23`），再用 `--dir ./server_traces` 浏览或导出。
 
 ### 2.19 网页登录（/web，cloud）
 第 0 步只提供网页登录与身份确认占位页（**目前只有登录没有聊天**），用于锁定认证契约：后续前端无论采用何种技术栈，均只靠以下三个接口与 cookie 认人。

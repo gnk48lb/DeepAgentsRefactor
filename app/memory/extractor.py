@@ -15,7 +15,7 @@ from app.memory.guards import (
     validate_statement,
 )
 from app.memory.injector import strip_memory_block
-from app.runtime import cli_logger
+from app.runtime import cli_logger, trace_recorder
 from app.utils.identity import validate_user_id
 from app.utils.text import extract_text
 
@@ -119,7 +119,7 @@ async def _invoke_structured(prompt: str, schema: type[T]) -> T | None:
 
         res = await models.extractor_llm.ainvoke(
             final_prompt,
-            config={"callbacks": [cli_logger.CLIDebugCallbackHandler()]},
+            config={"callbacks": [cli_logger.CLIDebugCallbackHandler(), trace_recorder.TraceCallbackHandler()]},
         )
         content = extract_text(res.content)
         return parser.parse(content)

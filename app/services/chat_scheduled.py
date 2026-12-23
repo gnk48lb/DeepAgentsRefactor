@@ -10,7 +10,7 @@ from langgraph.errors import GraphRecursionError
 
 from app import config
 from app.infra import session_store
-from app.runtime import hitl, outbox
+from app.runtime import hitl, outbox, trace_recorder
 from app.services import (
     chat_state,
     file_staging,
@@ -71,17 +71,69 @@ async def run_scheduled_turn(
     thread_id = f"sched-{job_id[:8]}-{run_ref}"
     # 日志上下文：_run_cancellable 创建任务时复制这里的 context，_scheduled_body 与 finally 里的日志都带 sid / uid / turn
     with log_scope(user_id=user_id, session_id=thread_id, turn=new_turn_id()):
+        turn_start = time.perf_counter()
+        sched_text = _scheduled_input(title, prompt, timezone)
+        trace_recorder.start_turn(sched_text, image_count=0, channel="scheduled")
         try:
-            turn_start = time.perf_counter()
             result = await _run_cancellable(
-                _scheduled_body(agent, user_id, target_openid, thread_id, _scheduled_input(title, prompt, timezone)),
+                _scheduled_body(agent, user_id, target_openid, thread_id, sched_text),
                 user_id,
                 thread_id,
                 turn_start,
                 source="scheduled",
             )
-            # 被 /stop 取消的那一轮 _run_cancellable 返回 None
-            return result if result is not None else scheduler_service.AgentRunResult(False, "", "stopped")
+            # 被 /stop 取消的那一轮 _run_cancellable 返回 None（且已调用 log_turn_end -> trace_recorder.end_turn）
+            if result is None:
+                trace_recorder.end_turn(
+                    reply_text="（已被用户中止）",
+                    image_count=0,
+                    awaiting_approval=False,
+                    elapsed=time.perf_counter() - turn_start,
+                    outcome="user_stop",
+                )
+                return scheduler_service.AgentRunResult(False, "", "stopped")
+            if result.ok:
+                trace_recorder.end_turn(
+                    reply_text=result.text,
+                    image_count=0,
+                    awaiting_approval=False,
+                    elapsed=time.perf_counter() - turn_start,
+                    outcome="ok",
+                )
+            elif result.error == "timeout":
+                trace_recorder.end_turn(
+                    reply_text="",
+                    image_count=0,
+                    awaiting_approval=False,
+                    elapsed=time.perf_counter() - turn_start,
+                    outcome="timeout",
+                )
+            elif result.error == "hitl":
+                trace_recorder.end_turn(
+                    reply_text="",
+                    image_count=0,
+                    awaiting_approval=True,
+                    elapsed=time.perf_counter() - turn_start,
+                    outcome="ok",
+                )
+            else:
+                trace_recorder.end_turn(
+                    reply_text=f"({result.error})" if result.error else "",
+                    image_count=0,
+                    awaiting_approval=False,
+                    elapsed=time.perf_counter() - turn_start,
+                    outcome="error",
+                )
+            return result
+        except BaseException:
+            trace_recorder.end_turn(
+                reply_text="",
+                image_count=0,
+                awaiting_approval=False,
+                elapsed=time.perf_counter() - turn_start,
+                outcome="error",
+            )
+            raise
         finally:
             lock.release()
             if chat_state._checkpointer is not None:

@@ -34,6 +34,7 @@ from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage
 from langgraph.types import Command
 
 from app import config
+from app.runtime import trace_recorder
 from app.utils import logctx
 from app.utils.text import extract_text
 
@@ -818,13 +819,14 @@ def _image_count(image_url: Any) -> int:
         return 1
 
 
-def log_turn_start(text: str, image_url: Any = None) -> None:
+def log_turn_start(text: str, image_url: Any = None, *, channel: str = "chat") -> None:
     """记录新一轮请求开始（含时间戳、用户原话、是否附带图片及张数）；文件里是用户原话全文，终端预览 300 字"""
     try:
+        n_images = _image_count(image_url)
+        trace_recorder.start_turn(text, image_count=n_images, channel=channel)
         if not _turn_log.isEnabledFor(_INFO):
             return
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        n_images = _image_count(image_url)
         has_img = f"是 ({n_images} 张图片)" if n_images else "否"
         head = f"📥 [新请求] {timestamp} | 附带图片: {has_img}"
         full = _format_full(text, None)
@@ -889,6 +891,13 @@ def log_turn_end(
 ) -> None:
     """记录本轮处理完毕的总耗时、发件箱图片数、结局与最终回复；文件里是回复全文，终端预览 400 字"""
     try:
+        trace_recorder.end_turn(
+            reply_text=reply_text,
+            image_count=int(image_count or 0),
+            awaiting_approval=bool(awaiting_approval),
+            elapsed=float(elapsed),
+            outcome=outcome,
+        )
         fields = logctx.current_fields()
         _append_metric(
             {

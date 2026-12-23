@@ -266,9 +266,9 @@ async def _install(steps=None, *, handler=None, tools=(), subagents=()) -> Steer
     _starts.clear()
     real_start = cs.cli_logger.log_turn_start
 
-    def record_start(text, image_url=None):
+    def record_start(text, image_url=None, **kwargs):
         _starts.append(text)
-        return real_start(text, image_url)
+        return real_start(text, image_url, **kwargs)
 
     _patch(cs.cli_logger, "log_turn_start", record_start)
     # Modal 钩子换成空操作（cloud 下 /stop、/reset、失败的轮、/block 都会碰到它们）

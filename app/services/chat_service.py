@@ -43,7 +43,7 @@ from app import config
 from app.agents import orchestrator
 from app.infra import checkpointer, modal_sandbox, models, schedule_store, session_store
 from app.memory import injector  # noqa: F401  re-export：测试经 chat_service.injector 打补丁
-from app.runtime import cli_logger, hitl, image_stash, progress
+from app.runtime import cli_logger, hitl, image_stash, progress, trace_recorder
 from app.services import (
     chat_commands,
     chat_state,
@@ -331,6 +331,10 @@ async def init_service() -> None:
                     logger.info(f"🧹 [chat_service] 清理过期 inbox 目录 {removed} 个")
             except Exception as e:
                 logger.warning(f"⚠️ 警告：清理过期 inbox 失败 (非致命): {type(e).__name__}")
+        try:
+            await asyncio.to_thread(trace_recorder.prune_traces)
+        except Exception as e:
+            logger.warning(f"⚠️ 警告：清理过期轨迹失败 (非致命): {type(e).__name__}")
         chat_state._initialized = True
     except Exception:
         chat_state._agents = {}
@@ -756,7 +760,8 @@ async def _process_unblocked(text: str, image_url: str | Sequence[str] | None, i
     # /stop 必须在用户锁之外：锁被正在运行的那一轮占着，等锁就永远停不下来
     if parsed is not None and parsed[0] == "/stop":
         stop_start = time.perf_counter()
-        cli_logger.log_turn_start(text, None)  # 附带的图片忽略
+        channel = "web" if chat_state._turn_source.get() == "web" else "chat"
+        cli_logger.log_turn_start(text, None, channel=channel)  # 附带的图片忽略
         return await _cmd_stop(identity, stop_start)
 
     lock = _user_lock(uid)
@@ -784,7 +789,8 @@ async def _process_unblocked(text: str, image_url: str | Sequence[str] | None, i
 
     async with lock:
         turn_start = time.perf_counter()
-        cli_logger.log_turn_start(text, image_url)
+        channel = "web" if chat_state._turn_source.get() == "web" else "chat"
+        cli_logger.log_turn_start(text, image_url, channel=channel)
         sid: str | None = None
         try:
             # 斜杠命令：放在 HITL 判断之前，这样 /reset 能一并丢弃挂起中的授权，/switch 也能在授权挂起时使用

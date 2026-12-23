@@ -8,7 +8,7 @@ from typing import Any
 
 from app import config
 from app.infra import session_store
-from app.runtime import cli_logger, hitl, image_stash
+from app.runtime import cli_logger, hitl, image_stash, trace_recorder
 from app.services import (
     file_staging,
     session_log,
@@ -125,7 +125,7 @@ def _run_config(session_id: str, user_id: str) -> dict:
         # （实测：当前 langchain-core 只带 model / checkpoint_ns；thread_id 是 LangGraph 自己加的），必须显式写；
         # metadata 会被子图 / 子专家的调用继承
         "metadata": {"user_id": user_id},
-        "callbacks": [cli_logger.CLIDebugCallbackHandler()],
+        "callbacks": [cli_logger.CLIDebugCallbackHandler(), trace_recorder.TraceCallbackHandler()],
     }
 
 

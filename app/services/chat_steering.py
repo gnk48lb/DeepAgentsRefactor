@@ -10,6 +10,7 @@ from langgraph.errors import GraphRecursionError
 from app import config
 from app.infra import session_store
 from app.runtime import cli_logger, hitl
+from app.services import chat_state
 from app.services.chat_round import _emit_user_message, _prepare_images, wake
 from app.services.chat_state import _agent_for, _current_turns, _run_cancellable, _state_config, _waiting_followups
 from app.services.chat_types import _BLOCKED_TEXT, ChatReply, _TurnHandle
@@ -117,7 +118,8 @@ async def _queue_followup(
                 # 前一轮没吃到我（撞补跑上限 / 前一轮失败 / 到得太晚）：自己接管
                 logger.info(f"💬 [steering] 补充 seq {my_seq} 没有被前一轮并入，接管并开新一轮")
                 turn_start = time.perf_counter()
-                cli_logger.log_turn_start(text, image_url)
+                channel = "web" if chat_state._turn_source.get() == "web" else "chat"
+                cli_logger.log_turn_start(text, image_url, channel=channel)
                 try:
                     return await _run_cancellable(
                         _run_taken_over(uid, sid, my_seq, turn_start, identity.raw_id), uid, sid, turn_start

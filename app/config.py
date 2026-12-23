@@ -572,6 +572,13 @@ APP_LOG_RECORD_MAX_CHARS = _env_log_record_max("APP_LOG_RECORD_MAX_CHARS", 20000
 APP_LOG_THINKING = (os.getenv("APP_LOG_THINKING") or "0").strip().lower() in ("1", "true", "yes", "on")
 APP_LOG_VERBOSE = _env_name_list("APP_LOG_VERBOSE")  # 排障用：把这些第三方 logger 放开到 DEBUG
 
+# ── 结构化轨迹（app/runtime/trace_recorder.py；文件在 APP_LOG_DIR/traces/YYYY-MM-DD/HHMMSS-<turn>.jsonl）──
+# 默认开启；写盘或脱敏异常只 WARNING 一次、绝不影响回合。保留天数与总容量上限独立于 prune_logs。
+APP_TRACE = (os.getenv("APP_TRACE") or "1").strip().lower() not in ("0", "false", "no", "off")
+APP_TRACE_RETENTION_DAYS = _env_clamped_int("APP_TRACE_RETENTION_DAYS", 30, 1, 365)
+APP_TRACE_MAX_TOTAL_MB = _env_clamped_int("APP_TRACE_MAX_TOTAL_MB", 500, 10, 10240)
+APP_TRACE_FIELD_MAX_CHARS = _env_clamped_int("APP_TRACE_FIELD_MAX_CHARS", 20000, 200, 2000000)
+
 
 # ── 网页登录（第 0 步：仅 cloud 形态挂载，见 README 2.19）──
 # 非法值平滑回落到默认值，不得在 import 时崩溃；登录码有效期与会话时长为服务层常量，不暴露成配置。
