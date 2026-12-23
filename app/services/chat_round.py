@@ -7,7 +7,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from langchain_core.messages import AIMessage, RemoveMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
@@ -319,6 +319,7 @@ async def _run_user_message(
     messages = await _attach_uploaded_files(messages, session_id, user_id, ev)
     messages = await _attach_scheduled_context(messages, session_id, user_id, ev)
     messages = _attach_channel_context(messages)
+    messages = await _attach_previous_turn_context(messages, session_id, agent, cfg)
     steer = steering.current()
     n0 = len(steer.injected_texts) if steer is not None else 0  # 必须在第一次 ainvoke 之前取
     t0 = time.perf_counter()
@@ -379,6 +380,129 @@ def _attach_channel_context(messages: list) -> list:
     if chat_state._turn_source.get() != "web":
         return messages
     return file_staging.inject_files_block(messages, _WEB_CHANNEL_CONTEXT)
+
+
+_TURN_BOUNDARY_TYPES = ("turn_failed", "turn_abandoned", "assistant_message", "approval_request", "session_reset")
+
+
+def _previous_turn_failure(session_id: str) -> Any | None:
+    """判定上一轮是否没正常收场；不做 seq 过滤（超时期间排队、之后接管的插话 seq 会小于 turn_failed）。"""
+    events = session_store.get_store().get_last_events(session_id, limit=200, types=_TURN_BOUNDARY_TYPES)
+    for ev in reversed(events):
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        if ev.type == "turn_abandoned":
+            if payload.get("reason") == "process_restart":
+                return ev
+            continue
+        if ev.type == "turn_failed":
+            if payload.get("reason") == "no_pending_approval":
+                continue
+            return ev
+        return None
+    return None
+
+
+def _format_previous_turn_reason(reason: str, detail: Any) -> str:
+    """固定文案映射，不把异常原文放进模型上下文；timeout 只提取秒数。"""
+    if reason == "timeout":
+        m = re.search(r"超过\s*(\d+)\s*秒", str(detail or ""))
+        return f"整轮超时被中止（超过 {m.group(1)} 秒）" if m else "整轮超时被中止"
+    if reason == "user_stop":
+        return "用户发送 /stop 中止"
+    if reason == "recursion_limit":
+        return "步骤超过上限"
+    if reason == "cancelled":
+        return "任务被取消"
+    if reason == "process_restart":
+        return "服务重启，没处理完"
+    return "内部出错"
+
+
+def _format_previous_turn_block(reason: str, reason_text: str) -> str:
+    if reason == "user_stop":
+        interrupt_note = "上一轮由用户发送 /stop 主动中止，不是被本条新消息打断。"
+    else:
+        interrupt_note = "不是用户打断（也不是被本条新消息打断）。"
+    return (
+        "<previous_turn_status>\n"
+        f"上一轮没完成。原因：{reason_text}。{interrupt_note}\n"
+        "这是系统记录，仅作背景，用户的原话在本块之后。\n"
+        "</previous_turn_status>"
+    )
+
+
+def _repair_interrupted_tool_calls(state_msgs: Sequence[Any], reason_text: str) -> list[Any]:
+    """取出最后一条 HumanMessage 之后、最后一条带 tool_calls 的 AIMessage，按顺序补齐每一个 tool_call。
+
+    已有 ToolMessage 原样保留（含 id，避免并行完成的结果只在 pending writes 里而在下一轮丢失）；
+    缺失的新建带真实原因的 error ToolMessage。
+    """
+    if not state_msgs:
+        return []
+    last_human_idx = -1
+    for idx in range(len(state_msgs) - 1, -1, -1):
+        if isinstance(state_msgs[idx], HumanMessage):
+            last_human_idx = idx
+            break
+    tail = state_msgs[last_human_idx + 1 :] if last_human_idx >= 0 else state_msgs
+    last_ai_idx = -1
+    for idx in range(len(tail) - 1, -1, -1):
+        msg = tail[idx]
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            last_ai_idx = idx
+            break
+    if last_ai_idx < 0:
+        return []
+    ai_msg = tail[last_ai_idx]
+    existing_by_call_id: dict[str, Any] = {}
+    for msg in tail[last_ai_idx + 1 :]:
+        if isinstance(msg, ToolMessage):
+            cid = getattr(msg, "tool_call_id", None)
+            if cid:
+                existing_by_call_id[cid] = msg
+    repaired: list[Any] = []
+    error_content = f"该工具调用未完成：{reason_text}。"
+    for tc in getattr(ai_msg, "tool_calls", None) or []:
+        if not isinstance(tc, dict):
+            continue
+        cid = tc.get("id")
+        if not cid:
+            continue
+        existing = existing_by_call_id.get(cid)
+        if existing is not None:
+            repaired.append(existing)
+        else:
+            repaired.append(
+                ToolMessage(
+                    content=error_content,
+                    tool_call_id=cid,
+                    name=str(tc.get("name") or ""),
+                    status="error",
+                )
+            )
+    return repaired
+
+
+async def _attach_previous_turn_context(messages: list, session_id: str, agent: Any, cfg: dict) -> list:
+    """上一轮非正常收场时，补齐被打断的 tool_calls 并前置 <previous_turn_status> 背景块。永不抛异常。"""
+    try:
+        ev = _previous_turn_failure(session_id)
+        if ev is None:
+            return messages
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        reason = str(payload.get("reason") or "")
+        reason_text = _format_previous_turn_reason(reason, payload.get("detail", ""))
+        block = _format_previous_turn_block(reason, reason_text)
+        state = await agent.aget_state(cfg)
+        state_msgs = (state.values or {}).get("messages", []) if state is not None and state.values else []
+        repaired = _repair_interrupted_tool_calls(state_msgs, reason_text)
+        updated = file_staging.inject_files_block(messages, block)
+        if repaired and updated:
+            return [*updated[:-1], *repaired, updated[-1]]
+        return updated
+    except Exception as e:  # CancelledError 是 BaseException，不会被吞：/stop 照常生效
+        logger.warning(f"⚠️ [session] 注入上一轮失败背景失败（非致命）: {type(e).__name__}")
+        return messages
 
 
 async def _attach_uploaded_files(messages: list, session_id: str, user_id: str, ev: Any) -> list:

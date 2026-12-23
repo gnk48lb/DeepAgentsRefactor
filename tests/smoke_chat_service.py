@@ -828,10 +828,11 @@ async def test_o2_stop_in_subagent_tool():
         failed = _env.store.get_events(sid, types=["turn_failed"])
         assert [e.payload["reason"] for e in failed] == ["user_stop"], (variant, failed)
 
-        # P1：悬空的 task 调用在下一轮开头被补成 "...was cancelled..." 的 ToolMessage，会话能继续
+        # P1：悬空的 task 调用在下一轮开头被如实补成带真实中止原因的 ToolMessage（不再出现 PatchToolCallsMiddleware 的假文案）
         r = await cs.process_message("中止之后继续", identity=ID)
         assert r is not None and r.text == "继续好了", (variant, r)
-        assert "cancelled" in mm.seen[-1], f"P1 不成立：下一轮主模型输入里没有 cancelled\n{mm.seen[-1][-400:]}"
+        assert "用户发送 /stop 中止" in mm.seen[-1], f"下一轮主模型输入里没有真实中止原因\n{mm.seen[-1][-400:]}"
+        assert "another message came in" not in mm.seen[-1], f"下一轮主模型输入里仍出现假取消文案\n{mm.seen[-1][-400:]}"
         if variant == "sync":
             await asyncio.sleep(2.2)  # 让被放弃的线程结束再清理
         await _teardown()
