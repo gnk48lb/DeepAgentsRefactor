@@ -276,6 +276,41 @@ def test_metrics_are_written_with_or_without_debug_output(handler, monkeypatch, 
     assert llm["has_tool_calls"] is True and llm["tool_names"] == ["maps_direction"]
     assert turn["type"] == "turn" and turn["dur"] == 3.21 and turn["image_count"] == 1
     assert turn["awaiting_approval"] is True and turn["reply_chars"] == 2
+    assert turn["outcome"] == "ok" and turn["sid"] == "" and turn["turn"] == ""
+    assert llm["turn"] == ""
+
+
+def test_metrics_include_sid_turn_and_outcome(handler, monkeypatch, tmp_path):
+    from app.utils import logctx
+
+    path = tmp_path / "llm_metrics.jsonl"
+    monkeypatch.setattr(config, "LLM_METRICS_PATH", str(path))
+    monkeypatch.setattr(config, "CLI_METRICS", "1")
+    with logctx.log_scope(session_id="sess-full-1234", user_id="owner", turn="a1b2c3"):
+        run = start_llm(handler, MAP_SYSTEM, SUB_MD)
+    # 模拟 on_llm_end 在另一个 context 回调：turn 已在 start 阶段捕获
+    handler.on_llm_end(result("done"), run_id=run)
+    with logctx.log_scope(session_id="sess-full-1234", user_id="owner", turn="a1b2c3"):
+        cli_logger.log_turn_end("超时", 0, False, 12.5, outcome="timeout")
+    llm, turn = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert llm["turn"] == "a1b2c3"
+    assert turn["outcome"] == "timeout" and turn["sid"] == "sess-full-1234" and turn["turn"] == "a1b2c3"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "awaiting", "expected_status"),
+    [
+        ("ok", False, "状态: 正常结束"),
+        ("timeout", False, "状态: 超时中止"),
+        ("user_stop", False, "状态: 用户中止"),
+        ("recursion_limit", False, "状态: 步骤超限"),
+        ("error", False, "状态: 异常结束"),
+        ("timeout", True, "状态: 等待人工授权"),
+    ],
+)
+def test_log_turn_end_status_label_matches_outcome(capsys, outcome, awaiting, expected_status):
+    cli_logger.log_turn_end("msg", 0, awaiting, 1.0, outcome=outcome)
+    assert expected_status in shown(capsys)
 
 
 # ── 6 一整个回合：各阶段按顺序出现 ──

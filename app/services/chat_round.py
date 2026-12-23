@@ -77,7 +77,7 @@ async def _prepare_images(
     try:
         return await image_intake.load_images(sources), None
     except image_intake.ImageIntakeError as e:
-        cli_logger.log_turn_end(e.user_message, 0, False, time.perf_counter() - turn_start)
+        cli_logger.log_turn_end(e.user_message, 0, False, time.perf_counter() - turn_start, outcome="error")
         return None, ChatReply(e.user_message, [])
 
 

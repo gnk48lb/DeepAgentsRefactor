@@ -37,12 +37,12 @@ def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
     if getattr(exc, "vision_rejected", False):
         logger.warning(f"⚠️ [vision] 模型拒收图片，本轮结束: {type(exc).__name__}", exc_info=exc)
         msg = "当前模型无法处理这张图片，请换一张图片或用文字描述后再试。"
-        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
+        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start, outcome="error")
         return ChatReply(msg, [])
     if isinstance(exc, GraphRecursionError):
         logger.warning(f"[WARN] 任务步骤超限 (GraphRecursionError): {exc}")
         msg = "这个任务步骤太多，我先停下了，可以拆成几步再试。"
-        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
+        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start, outcome="recursion_limit")
         return ChatReply(
             text=msg,
             images=[],
@@ -52,14 +52,14 @@ def _failure_reply(exc: BaseException, turn_start: float) -> ChatReply:
         timeout_minutes = max(1, config.AGENT_TURN_TIMEOUT_SECONDS // 60)
         logger.warning(f"[WARN] 任务运行超时 (超过 {config.AGENT_TURN_TIMEOUT_SECONDS} 秒)")
         msg = f"这次处理超过 {timeout_minutes} 分钟还没完成，我先停下了，可以换个说法或拆成几步再试。"
-        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start)
+        cli_logger.log_turn_end(msg, 0, False, time.perf_counter() - turn_start, outcome="timeout")
         return ChatReply(
             text=msg,
             images=[],
             awaiting_approval=False,
         )
     logger.error(f"❌ [回合失败] 本轮处理出错: {type(exc).__name__}", exc_info=exc)
-    cli_logger.log_turn_end("处理时出了点问题，请稍后再试", 0, False, time.perf_counter() - turn_start)
+    cli_logger.log_turn_end("处理时出了点问题，请稍后再试", 0, False, time.perf_counter() - turn_start, outcome="error")
     return ChatReply("处理时出了点问题，请稍后再试", [])
 
 

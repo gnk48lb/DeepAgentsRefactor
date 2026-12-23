@@ -34,6 +34,7 @@ from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage
 from langgraph.types import Command
 
 from app import config
+from app.utils import logctx
 from app.utils.text import extract_text
 
 # 确保 Windows 控制台启用 ANSI 与 UTF-8 编码
@@ -455,6 +456,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                 "ns": ns,
                 "thread": thread,
                 "user": user,
+                "turn": logctx.current_turn() or "",
                 "start": time.perf_counter(),
             }
 
@@ -500,6 +502,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                 "ns": ns,
                 "thread": thread,
                 "user": user,
+                "turn": logctx.current_turn() or "",
                 "start": time.perf_counter(),
             }
 
@@ -565,6 +568,7 @@ class CLIDebugCallbackHandler(BaseCallbackHandler):
                     "ns": info.get("ns", ""),
                     "thread": info.get("thread", ""),
                     "user": info.get("user", ""),
+                    "turn": info.get("turn", ""),
                     "run_id": str(run_id),
                     "parent_run_id": str(parent_run_id) if parent_run_id else "",
                     "has_tool_calls": bool(tool_calls),
@@ -864,9 +868,28 @@ def log_hitl_status(event_type: str, detail: str = "") -> None:
         pass
 
 
-def log_turn_end(reply_text: str, image_count: int, awaiting_approval: bool, elapsed: float) -> None:
-    """记录本轮处理完毕的总耗时、发件箱图片数与最终回复；文件里是回复全文，终端预览 400 字"""
+_TURN_OUTCOME_STATUS: dict[str, str] = {
+    "ok": "正常结束",
+    "timeout": "超时中止",
+    "user_stop": "用户中止",
+    "recursion_limit": "步骤超限",
+    "error": "异常结束",
+}
+_TURN_OUTCOME_COLORS: dict[str, str] = {
+    "ok": "green",
+    "timeout": "yellow",
+    "user_stop": "yellow",
+    "recursion_limit": "yellow",
+    "error": "red",
+}
+
+
+def log_turn_end(
+    reply_text: str, image_count: int, awaiting_approval: bool, elapsed: float, *, outcome: str = "ok"
+) -> None:
+    """记录本轮处理完毕的总耗时、发件箱图片数、结局与最终回复；文件里是回复全文，终端预览 400 字"""
     try:
+        fields = logctx.current_fields()
         _append_metric(
             {
                 "type": "turn",
@@ -875,15 +898,18 @@ def log_turn_end(reply_text: str, image_count: int, awaiting_approval: bool, ela
                 "image_count": int(image_count or 0),
                 "awaiting_approval": bool(awaiting_approval),
                 "reply_chars": len(reply_text or ""),
+                "outcome": outcome,
+                "sid": fields.session_id or "",
+                "turn": fields.turn or "",
             }
         )
         if not _turn_log.isEnabledFor(_INFO):
             return
-        status_str = "等待人工授权" if awaiting_approval else "正常结束"
+        status_str = "等待人工授权" if awaiting_approval else _TURN_OUTCOME_STATUS.get(outcome, str(outcome))
         head = f"📤 [回合收尾] 总耗时: {elapsed:.2f}s | 发件箱图片: {image_count} 张 | 状态: {status_str}"
         full = _format_full(reply_text, None)
         shown = _format_preview(reply_text, max_chars=400)
-        color = "yellow" if awaiting_approval else "green"
+        color = "yellow" if awaiting_approval else _TURN_OUTCOME_COLORS.get(outcome, "yellow")
         _emit_banner(_turn_log, _INFO, [head, f"回复内容: {full}"], [head, f"回复内容: {shown}"], color)
     except Exception:
         pass

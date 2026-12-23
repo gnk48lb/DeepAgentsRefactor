@@ -162,7 +162,7 @@ async def _run_cancellable(
         me = asyncio.current_task()
         if handle.stop_requested and me is not None and me.cancelling() == 0:
             # 是内层 task 被 /stop 取消，而不是调用方自己被取消
-            cli_logger.log_turn_end("（已被用户中止）", 0, False, time.perf_counter() - turn_start)
+            cli_logger.log_turn_end("（已被用户中止）", 0, False, time.perf_counter() - turn_start, outcome="user_stop")
             return None
         raise
     finally:
